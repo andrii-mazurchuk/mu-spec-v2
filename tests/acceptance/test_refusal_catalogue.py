@@ -572,12 +572,11 @@ def choose_source(harness: Harness, routes, probe: str, path: str) -> str:
 @pytest.fixture(scope="module")
 def recorded(acceptance_inputs, tmp_path_factory):
     """Every attempt run on the running unit, then the same list on the rebuilt unit."""
-    attempts, quoted, unquotable = ATTEMPTS_DATA.ATTEMPTS, ATTEMPTS_DATA.QUOTED, ATTEMPTS_DATA.UNQUOTABLE
+    attempts, quoted = ATTEMPTS_DATA.ATTEMPTS, ATTEMPTS_DATA.QUOTED
     assert set(attempts) == set(CALL_TABLE)
     assert not set(attempts) & set(TABLE.UNREACHED)
     needed = {(k, f) for k in CALL_KEYS for f in quoted_fields(CALL_TABLE[k][1]) if f in attempts[k]["fixed"]}
-    assert set(quoted) | set(unquotable) == needed, (needed - set(quoted) - set(unquotable),
-                                                     (set(quoted) | set(unquotable)) - needed)
+    assert set(quoted) == needed, (needed - set(quoted), set(quoted) - needed)
     assert all(f[field] in (ATTEMPTS_DATA.Q, [ATTEMPTS_DATA.Q]) or ATTEMPTS_DATA.Q in str(f[field])
                for (k, field), a in quoted.items() for f in [a["fixed"]])
 

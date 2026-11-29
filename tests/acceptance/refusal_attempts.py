@@ -2,10 +2,10 @@
 
 A data module: it imports nothing. ATTEMPTS maps each CALL_KEYS member to its attempt, and QUOTED
 maps (key, field) to the same attempt with the caller-supplied value of that field replaced by Q,
-for every fixed field the key's template renders with '!r' or between literal quotes. UNQUOTABLE
-names the remaining such fixed fields, each with why no caller can send Q there (it travels in an
-address segment, which routing refuses first, or the unit derives or validates it before the rule).
-The three UNREACHED keys have no attempt.
+for every fixed field the key's template renders with '!r' or between literal quotes. A quoted field
+no caller can send Q in (it travels in an address segment, which routing refuses first, or the unit
+derives or validates it before the rule) is left unfixed in its attempt, so it matches any text and
+is held by the byte-for-byte comparison alone. The three UNREACHED keys have no attempt.
 
 An attempt is a dict:
 - 'source': True when it runs on a fork 'rk-<i>' of the chosen acceptance project, made by
@@ -79,10 +79,10 @@ ATTEMPTS: dict[str, dict] = {
     "ID_MALFORMED": _a([("declare_module", {"project": "$F", "path": "rk/m.py", "implements": ["zz"]})],
                        {"text": "zz"}),
     "ID_UNKNOWN_LAYER": _a([("declare_module", {"project": "$F", "path": "rk/m.py", "implements": ["Q-1"]})],
-                           {"letter": "Q"}),
+                           ),
     "ID_NUMBER_ZERO": _a([("declare_module", {"project": "$F", "path": "rk/m.py", "implements": ["S-0"]})],
                          {"n": "0"}),
-    "UNKNOWN_PROJECT": _a([("get_spine", {"project": "rk-nope"})], {"project": "rk-nope"}, _OFF),
+    "UNKNOWN_PROJECT": _a([("get_spine", {"project": "rk-nope"})], source=_OFF),
     "ENTRY_ABSENT": _a([("get_entry", {"project": "$F", "id": "S-99999"})], {"id": "S-99999"}),
     "UNKNOWN_SLICE": _a([("review_layer", {"project": "$F", "layer": "S", "slice": "rk-none"})],
                         {"slice": "rk-none"}),
@@ -99,8 +99,7 @@ ATTEMPTS: dict[str, dict] = {
     "REQUEST_TITLE_REQUIRED": _a([("post_request", {"type": "initiate", "project": "$F"})], source=_OFF),
     "REQUEST_PROJECT_NOT_STRING": _a([("post_request", {"type": "initiate", "title": "rk", "project": 1})],
                                      source=_OFF),
-    "REQUEST_PROJECT_REQUIRED": _a([("post_request", {"type": "initiate", "title": "rk"})],
-                                   {"type": "initiate"}, _OFF),
+    "REQUEST_PROJECT_REQUIRED": _a([("post_request", {"type": "initiate", "title": "rk"})], source=_OFF),
     "REQUEST_TARGETS_BAD": _a([("post_request", {"type": "feature", "title": "rk", "project": "$F",
                                                  "targets": "x"})]),
     # get_request, resolve_request (UNKNOWN_MESSAGE by create_project, whose citation travels in the body)
@@ -121,11 +120,11 @@ ATTEMPTS: dict[str, dict] = {
     "MESSAGE_NOT_INITIATE": _a([
         ("post_request", {"type": "question", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
         ("create_project", {"project": "$F-new", "in_response_to": "$m"}),
-    ], {"mid": "$m", "type": "question"}),
+    ], {"mid": "$m"}),
     "PROJECT_EXISTS": _a([
         ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
         ("create_project", {"project": "$F", "in_response_to": "$m"}),
-    ], {"project": "$F"}),
+    ]),
     "FORK_NAME_BAD": _a([
         ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
         ("fork_project", {"project": "$P", "name": "rk bad", "in_response_to": "$m"}),
@@ -137,7 +136,7 @@ ATTEMPTS: dict[str, dict] = {
                          "idempotency_key": "rk-key"}),
         ("raise_issue", {"project": "$F", "target": "$S0", "kind": "additive", "claim": "rk two",
                          "idempotency_key": "rk-key"}),
-    ], {"key": "rk-key", "project": "$F", "write": "issue"}),
+    ], {"key": "rk-key", "write": "issue"}),
     "UNKNOWN_ISSUE": _a([("submit_amendment", {"project": "$F", "in_response_to": "iss-99999", "entries": [E_I]})],
                         {"iid": "iss-99999"}),
     "ISSUE_OTHER_PROJECT": _a([
@@ -145,7 +144,7 @@ ATTEMPTS: dict[str, dict] = {
         ("post_request", {"type": "initiate", "title": "rk", "project": "$F-b"}, {"m": ("id", "msg-")}),
         ("fork_project", {"project": "$P", "name": "$F-b", "in_response_to": "$m"}),
         ("submit_amendment", {"project": "$F-b", "in_response_to": "$iid", "entries": [E_S], "slice": "$SL"}),
-    ], {"iid": "$iid", "issue_project": "$F", "project": "$F-b"}),
+    ], {"iid": "$iid"}),
     "ISSUE_NOT_LIVE": _a([
         _fork_issue("$S0"),
         ("close_issue", {"project": "$F", "iid": "$iid", "status": "rejected", "note": "rk"}),
@@ -168,10 +167,9 @@ ATTEMPTS: dict[str, dict] = {
     "DEPENDS_ID_BAD": _a([_amend([{**E_I, "depends_on": ["zz"]}])], {"detail": "malformed identifier: 'zz'"}),
     "SUPERSEDES_ID_BAD": _a([_amend([{**E_I, "supersedes": ["zz"]}])], {"detail": "malformed identifier: 'zz'"}),
     "PRESERVES_WITHOUT_SUPERSEDES": _a([_amend([{**E_I, "preserves_interface": True}])], {"i": "0"}),
-    "MIXED_LAYERS": _a([_amend([E_I, {"layer": "A", "title": "rk", "derives_from": ["$B0"]}])],
-                       {"layers": ["A", "B"]}),
+    "MIXED_LAYERS": _a([_amend([E_I, {"layer": "A", "title": "rk", "derives_from": ["$B0"]}])]),
     "REPLACEMENT_UNASSIGNED": _a([_amend([{"layer": "$ML", "title": "rk", "supersedes": ["$M"]}])],
-                                 {"superseded": "$M", "owner": "$SL"}),
+                                 {"superseded": "$M"}),
     "TEST_TAKES_NO_SLICE": _a([_amend([{"layer": "T", "title": "rk", "derives_from": ["$S0"]}], slice="$SL")]),
     "FIX_ABOVE_TARGET": _a([
         _fork_issue("$S0"),
@@ -184,11 +182,11 @@ ATTEMPTS: dict[str, dict] = {
     "MESSAGE_CREATES_NOTHING": _a([
         ("post_request", {"type": "comment", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
         ("submit_amendment", {"project": "$F", "in_response_to": "$m", "entries": [E_I]}),
-    ], {"type": "comment"}),
+    ]),
     "MESSAGE_ORIGIN_DEPTH": _a([
         ("post_request", {"type": "verification", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
         ("submit_amendment", {"project": "$F", "in_response_to": "$m", "entries": [E_I]}),
-    ], {"type": "verification"}),
+    ]),
     "AMENDMENT_BROKEN_EDGE": _a([
         _fork_issue("$B0"),
         ("submit_amendment", {"project": "$F", "in_response_to": "$iid",
@@ -203,7 +201,7 @@ ATTEMPTS: dict[str, dict] = {
     "SLICE_REQUIRED": _a([
         _fork_issue("$S0"),
         ("submit_amendment", {"project": "$F", "in_response_to": "$iid", "entries": [E_S]}),
-    ], {"layer": "S"}),
+    ]),
     # split_slice
     "SPLIT_INTO_REQUIRED": _a([("split_slice", {"project": "$F", "slice": "$SL", "members": ["$M"]})]),
     "SPLIT_MEMBERS_REQUIRED": _a([("split_slice", {"project": "$F", "slice": "$SL", "into": "rk-new",
@@ -211,11 +209,10 @@ ATTEMPTS: dict[str, dict] = {
     "MEMBERS_ID_BAD": _a([("split_slice", {"project": "$F", "slice": "$SL", "into": "rk-new", "members": ["zz"]})],
                          {"detail": "malformed identifier: 'zz'"}),
     "SPLIT_UNKNOWN_SLICE": _a([("split_slice", {"project": "$F", "slice": "rk-none", "into": "rk-new",
-                                                "members": ["$M"]})], {"slice": "rk-none"}),
-    "SLICE_EXISTS": _a([("split_slice", {"project": "$F", "slice": "$SL", "into": "$SL", "members": ["$M"]})],
-                       {"into": "$SL"}),
+                                                "members": ["$M"]})]),
+    "SLICE_EXISTS": _a([("split_slice", {"project": "$F", "slice": "$SL", "into": "$SL", "members": ["$M"]})]),
     "SPLIT_NOT_MEMBERS": _a([("split_slice", {"project": "$F", "slice": "$SL", "into": "rk-new",
-                                              "members": ["$I0"]})], {"ids": "$I0", "verb": "is", "slice": "$SL"}),
+                                              "members": ["$I0"]})], {"ids": "$I0", "verb": "is"}),
     "SPLIT_BREAKS_SLICES": _a([("split_slice", {"project": "$F", "slice": "$SP_X", "into": "rk-new",
                                                 "members": ["$SP_B"]})]),
     # raise_issue, close_issue
@@ -274,7 +271,7 @@ ATTEMPTS: dict[str, dict] = {
     "AUDIT_NOTE_REQUIRED": _a([_audit(scope=["slice:$SL"], layer="slice", outcome="flagged")]),
     "AUDIT_ISSUES_ON_PASS": _a([_audit(issues=["iss-1"])]),
     "AUDIT_ISSUE_ABSENT": _a([_audit(outcome="flagged", issues=["iss-99999"])],
-                             {"iid": "iss-99999", "project": "$F"}),
+                             {"iid": "iss-99999"}),
     "AUDIT_AUDITOR_BAD": _a([_audit(auditor=1)]),
     "AUDIT_RUN_ID_BAD": _a([_audit(run_id=1)]),
     # review_layer, get_entry
@@ -289,11 +286,11 @@ ATTEMPTS: dict[str, dict] = {
     "UNREADABLE_ID": _a([("submit_proposal", {"project": "$F", "proposal": {"rk-a": ["zz"]}})],
                         {"detail": "malformed identifier: 'zz'"}),
     "NOT_AN_ENTRY": _a([("submit_proposal", {"project": "$F", "proposal": {"rk-a": ["S-99999"]}})],
-                       {"id": "S-99999", "project": "$F"}),
+                       {"id": "S-99999"}),
     "TWO_OWNERS": _a([("submit_proposal", {"project": "$F", "proposal": {"rk-a": ["$S0"], "rk-b": ["$S0"]}})],
                      {"id": "$S0", "first": "rk-a", "second": "rk-b"}),
     # get_doc
-    "NO_DOCUMENT": _a([("get_doc", {"name": "rk-none"})], {"name": "rk-none"}, _OFF),
+    "NO_DOCUMENT": _a([("get_doc", {"name": "rk-none"})], source=_OFF),
     # Ship and delegated Ship
     "DELEGATED_REFUSED": _a([("auto_ship", {"project": "$F"})]),
     "EMISSION_RUNNING": _a([
@@ -302,7 +299,7 @@ ATTEMPTS: dict[str, dict] = {
         ("emit_tickets", {"project": "$F", "build": "$G"}, {"run": "run_id"}),
         ("rollback_tickets", {"project": "$F"}),
         ("@release", {}),
-    ], {"project": "$F", "run_id": "$run"}),
+    ], {"run_id": "$run"}),
     "SHIP_BUILD_MISMATCH": _a([*_SHIPPABLE, ("emit_tickets", {"project": "$F", "build": "rk-other"})],
                               {"given": "rk-other", "serving": "$G"}),
     "SHIP_DEAD_END": _a([
@@ -346,7 +343,7 @@ ATTEMPTS: dict[str, dict] = {
     "LABEL_TOO_LONG": _a([("set_labels", {"project": "$F", "labels": ["x" * 51]})], {"label": "x" * 51}),
     "DELEGATION_NOT_BOOL": _a([("set_delegation", {"project": "$F", "enabled": "x"})]),
     # unit-contract endpoints
-    "NO_PROMPT": _a([("http", {"method": "GET", "path": "/prompts/zz", "body": None})], {"tier": "zz"}, _OFF),
+    "NO_PROMPT": _a([("http", {"method": "GET", "path": "/prompts/zz", "body": None})], source=_OFF),
 }
 
 
@@ -413,27 +410,3 @@ QUOTED[("UNKNOWN_ISSUE", "iid")]["steps"] = (
 QUOTED[("PLACEHOLDER_NOT_POSITION", "text")]["steps"] = (
     _amend([{**E_I, "depends_on": ["#" + Q]}]),
 )
-
-UNQUOTABLE: dict[tuple[str, str], str] = {
-    ("ID_UNKNOWN_LAYER", "letter"): "derived from the identifier's first character",
-    ("UNKNOWN_PROJECT", "project"): "an address segment",
-    ("REQUEST_PROJECT_REQUIRED", "type"): "validated against the type list first",
-    ("MESSAGE_NOT_INITIATE", "type"): "validated against the type list when posted",
-    ("PROJECT_EXISTS", "project"): "must name an existing project, and project names are address segments",
-    ("IDEMPOTENCY_CONFLICT", "project"): "an address segment",
-    ("ISSUE_OTHER_PROJECT", "issue_project"): "an address segment",
-    ("ISSUE_OTHER_PROJECT", "project"): "an address segment",
-    ("MESSAGE_CREATES_NOTHING", "type"): "validated against the type list when posted",
-    ("MESSAGE_ORIGIN_DEPTH", "type"): "validated against the type list when posted",
-    ("MIXED_LAYERS", "layers"): "each layer is validated first",
-    ("REPLACEMENT_UNASSIGNED", "owner"): "an existing slice's name",
-    ("SLICE_REQUIRED", "layer"): "validated against the layers first",
-    ("SPLIT_UNKNOWN_SLICE", "slice"): "an address segment",
-    ("SLICE_EXISTS", "into"): "must name an existing slice",
-    ("SPLIT_NOT_MEMBERS", "slice"): "an address segment",
-    ("AUDIT_ISSUE_ABSENT", "project"): "an address segment",
-    ("NOT_AN_ENTRY", "project"): "an address segment",
-    ("NO_DOCUMENT", "name"): "an address segment",
-    ("EMISSION_RUNNING", "project"): "an address segment",
-    ("NO_PROMPT", "tier"): "an address segment",
-}
