@@ -223,7 +223,7 @@ class Prompts:
     directory: pathlib.Path
 
     def read(self, name: str) -> str | None:
-        path = _under(self.directory, name + ".md")
+        path = _under(self.directory, name)
         if path is None:
             return None
         try:
