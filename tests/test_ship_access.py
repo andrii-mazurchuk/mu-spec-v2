@@ -1,118 +1,185 @@
-"""mu_spec.ship.access: the pre-Ship access check and learn_login (T-94).
+"""mu_spec.ship.access: the pre-Ship access check, answer_message and learn_login (T-538).
 
-Both are driven through a fake Sender answering from a script in order and
-recording every send; no request leaves the process.
+All of them are driven through a fake Sender answering each path from a script and recording
+every send; no request leaves the process.
 """
 
-import re
+import json
+import string
 from types import SimpleNamespace
 
-USER = {"login": "octo", "type": "User"}
+USER = json.dumps({"login": "octo", "type": "User"}).encode()
+TOKEN_UNCONFIRMED = "GitHub could not confirm the token: "
+
+
+def ans(status, raw, reason_phrase="", headers=None):
+    """An answer as the sender gives it: body is raw decoded, None when raw is empty or not JSON."""
+    try:
+        body = json.loads(raw) if raw else None
+    except ValueError:
+        body = None
+    return SimpleNamespace(status=status, raw=raw, reason_phrase=reason_phrase,
+                           headers=headers if headers is not None else {}, body=body)
+
+
+def js(obj, status=200):
+    return ans(status, json.dumps(obj).encode())
+
+
+def unreachable(reason, timed_out=False):
+    from mu_spec.github import GitHubUnreachable
+
+    return GitHubUnreachable(reason, timed_out)
 
 
 class FakeSender:
-    """Answers send() from outcomes in order: an exception is raised, anything else returned as an answer."""
+    """Answers each path from its script: an exception is raised, anything else returned."""
 
-    def __init__(self, outcomes):
-        self.outcomes = list(outcomes)
+    def __init__(self, script):
+        self.script = dict(script)
         self.sends = []
 
     def send(self, method, path, body=None):
         self.sends.append((method, path))
-        assert len(self.sends) <= len(self.outcomes), f"unscripted send {method} {path}"
-        outcome = self.outcomes[len(self.sends) - 1]
+        assert path in self.script, f"unscripted send {method} {path}"
+        outcome = self.script[path]
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
 
 
-def answer(status, body=None):
-    return SimpleNamespace(status=status, body=body if body is not None else {}, headers={})
-
-
-def unreachable(reason):
-    from mu_spec.github import GitHubUnreachable
-
-    return GitHubUnreachable(reason, False)
+def R(a):
+    return a["reason"]
 
 
 def test_access_check_and_learn_login():
-    from mu_spec.ship.access import ACCESS_REASONS, Identity, access_check, learn_login
+    from mu_spec.ship.access import (
+        ACCESS_REASONS,
+        PUSH_UNKNOWN,
+        REASON_FIELDS,
+        WHO_FALLBACK,
+        Identity,
+        access_check,
+        answer_message,
+        learn_login,
+    )
 
     senders = []
 
-    def check(repo, token, outcomes):
-        sender = FakeSender(outcomes)
+    def sender_of(script):
+        sender = FakeSender(script)
         senders.append(sender)
-        result, identity = access_check("p", repo, token, sender)
-        return result, identity, sender.sends
+        return sender
 
-    def reason_is(result, key):
-        template = ACCESS_REASONS[key]
-        head = re.split(r"[{%]", template)[0]
-        assert result["reason"] == template or (head and result["reason"].startswith(head)), (key, result)
+    def c(script):
+        sender = sender_of(script)
+        answer, identity = access_check("p", "o/r", "t", sender)
+        return answer, identity, sender.sends
 
-    assert set(ACCESS_REASONS) >= {"no_token", "no_repo", "token_refused", "repo_unseen", "no_push", "unreachable"}
+    # 1. Tables.
+    assert len(ACCESS_REASONS) == 10
+    assert set(ACCESS_REASONS) == {
+        "no_token", "no_repo", "no_client", "token_refused", "token_unconfirmed", "token_unreachable",
+        "repo_unseen", "repo_refused", "repo_unreachable", "no_push"}
+    assert "unreachable" not in ACCESS_REASONS
+    assert REASON_FIELDS == ("who", "repo", "exc", "status")
+    for text in [*ACCESS_REASONS.values(), PUSH_UNKNOWN]:
+        for _, field, _, _ in string.Formatter().parse(text):
+            assert field is None or field in REASON_FIELDS, (field, text)
+    assert WHO_FALLBACK == "the token's account"
 
-    # 1. No token: the answer alone, nothing sent.
-    result, identity, sends = check("o/r", None, [])
-    assert result["ok"] is False
-    assert result["reason"] == ACCESS_REASONS["no_token"]
+    # 2. Before any send: token, then repository, then client.
+    no_token = "No GitHub token is set (MU_SPEC_GITHUB_TOKEN in the unit's environment)."
+    for repo, token, reason in (
+        ("o/r", None, no_token),
+        (None, None, no_token),
+        (None, "t", "No repository is set for this project."),
+    ):
+        sender = sender_of({})
+        answer, identity = access_check("p", repo, token, sender)
+        assert answer["ok"] is False, (repo, token)
+        assert R(answer) == reason, (repo, token)
+        assert identity is None
+        assert sender.sends == []
+    answer, identity = access_check("p", "o/r", "t", None)
+    assert answer["ok"] is False
+    assert R(answer) == "No GitHub client is available to check the token."
     assert identity is None
-    assert sends == []
 
-    # 2. A token but no repository: nothing sent.
-    result, identity, sends = check(None, "t", [])
-    assert result["ok"] is False
-    assert result["reason"] == ACCESS_REASONS["no_repo"]
-    assert sends == []
+    # 3. GET /user failures: one send each, no identity.
+    errors_422 = json.dumps({"message": "Validation Failed",
+                             "errors": [{"code": "custom", "message": "x"}, {"code": "missing"}, "plain"]}).encode()
+    for outcome, reason in (
+        (ans(401, b'{"message": "Bad credentials"}'),
+         "GitHub does not accept the token (401): it is expired, revoked or mistyped."),
+        (ans(404, b'{"message": "Not Found"}'), TOKEN_UNCONFIRMED + "GitHub answered 404: Not Found (404)."),
+        (ans(500, b'{"message": "Server Error"}'), TOKEN_UNCONFIRMED + "GitHub answered 500: Server Error (500)."),
+        (ans(502, b"", "Bad Gateway"), TOKEN_UNCONFIRMED + "GitHub answered 502: Bad Gateway (502)."),
+        (ans(400, b"{}", "Bad Request"), TOKEN_UNCONFIRMED + "GitHub answered 400: Bad Request (400)."),
+        (ans(422, errors_422, "Unprocessable Entity"),
+         TOKEN_UNCONFIRMED + "GitHub answered 422: Validation Failed | x | missing | plain (422)."),
+        (unreachable("timed out", False), TOKEN_UNCONFIRMED + "GitHub was unreachable: timed out (None)."),
+        (unreachable("timed out", True), TOKEN_UNCONFIRMED + "GitHub did not answer in time: timed out (None)."),
+        (ans(200, b"<html>"), TOKEN_UNCONFIRMED + "GitHub's answer was not JSON: b'<html>' (None)."),
+        (ValueError("cut off"), "Could not reach GitHub to check the token: cut off"),
+    ):
+        answer, identity, sends = c({"/user": outcome})
+        assert answer["ok"] is False, outcome
+        assert R(answer) == reason, outcome
+        assert identity is None, outcome
+        assert sends == [("GET", "/user")], outcome
 
-    # 3. The token refused: one send, of /user.
-    result, identity, sends = check("o/r", "t", [answer(401)])
-    assert result["ok"] is False
-    assert result["reason"] == ACCESS_REASONS["token_refused"]
-    assert identity is None
-    assert sends == [("GET", "/user")]
+    # 4. GET /user, then GET /repos/o/r.
+    for outcome, ok, reason in (
+        (ans(404, b'{"message": "Not Found"}'), False,
+         "octo cannot see o/r: it does not exist or the token has no access to it."),
+        (js({"permissions": {"push": False}}), False,
+         "octo can read o/r but not write to it; issues carry labels, which need write access."),
+        (js({"permissions": {"push": True}}), True, ""),
+        (js({"id": 1}), True, "GitHub did not report octo's permissions on o/r; the token is live."),
+        (ans(401, b'{"message": "Bad credentials"}'), False,
+         "GitHub refused to show o/r to octo: GitHub answered 401: Bad credentials (401)."),
+        (ValueError("cut off"), False, "Could not reach GitHub to check o/r: cut off"),
+    ):
+        answer, identity, sends = c({"/user": ans(200, USER), "/repos/o/r": outcome})
+        assert answer["ok"] is ok, outcome
+        assert R(answer) == reason, outcome
+        assert sends == [("GET", "/user"), ("GET", "/repos/o/r")], outcome
+        assert identity == Identity("octo", "User"), outcome
 
-    # 4. /user before /repos; no push permission.
-    result, identity, sends = check("o/r", "t", [answer(200, USER), answer(200, {"permissions": {"push": False}})])
+    # 5. {who} falls back to the token's account when the login is empty or missing.
+    answer, identity, sends = c({"/user": js({"login": ""}), "/repos/o/r": js({"permissions": {"push": False}})})
+    assert answer["ok"] is False
+    assert R(answer) == "the token's account can read o/r but not write to it; issues carry labels, which need write access."
     assert sends == [("GET", "/user"), ("GET", "/repos/o/r")]
-    assert result["ok"] is False
-    assert result["reason"] == ACCESS_REASONS["no_push"]
-    assert identity == Identity("octo", "User")
-
-    # 5. Push allowed: ok. Permissions missing: ok, with the note.
-    pushed, identity, sends = check("o/r", "t", [answer(200, USER), answer(200, {"permissions": {"push": True}})])
-    assert pushed["ok"] is True
-    assert identity == Identity("octo", "User")
-    assert sends == [("GET", "/user"), ("GET", "/repos/o/r")]
-    missing, identity, sends = check("o/r", "t", [answer(200, USER), answer(200, {"name": "r"})])
-    assert missing["ok"] is True
-    assert missing != pushed, "a missing permissions field is answered with the running unit's note"
+    answer, identity, sends = c({"/user": js({"type": "User"}), "/repos/o/r": unreachable("timed out", False)})
+    assert answer["ok"] is False
+    assert R(answer) == "GitHub refused to show o/r to the token's account: GitHub was unreachable: timed out (None)."
     assert sends == [("GET", "/user"), ("GET", "/repos/o/r")]
 
-    # 6. The repository unseen; GitHub unreachable carrying its reason.
-    result, identity, sends = check("o/r", "t", [answer(200, USER), answer(404)])
-    assert result["ok"] is False
-    assert result["reason"] == ACCESS_REASONS["repo_unseen"]
-    assert sends == [("GET", "/user"), ("GET", "/repos/o/r")]
-    result, identity, sends = check("o/r", "t", [unreachable("x")])
-    assert result["ok"] is False
-    reason_is(result, "unreachable")
-    assert any("x" in str(value) for value in result.values()), result
-    assert sends == [("GET", "/user")]
-
-    # 7. Nothing about issues is ever asked.
-    for sender in senders:
-        assert not any("/issues" in path for _, path in sender.sends), sender.sends
+    # 7. answer_message directly.
+    messages = [
+        (answer_message(500, None, "Internal Server Error", b"x" * 1000), "x" * 400),
+        (answer_message(502, None, "Bad Gateway", b""), "Bad Gateway"),
+        (answer_message(400, {}, "Bad Request", b"{}"), "Bad Request"),
+        (answer_message(404, {"message": "Not Found"}, "Not Found", b'{"message": "Not Found"}'), "Not Found"),
+    ]
+    for got, expected in messages:
+        assert got == expected
+        assert not got.startswith("HTTP Error")
 
     # 8. learn_login: exactly one GET /user, None on any failure.
-    for outcomes, expected in (
-        ([answer(200, USER)], Identity("octo", "User")),
-        ([answer(401), answer(200, USER)], None),
-        ([answer(500), answer(200, USER)], None),
-        ([unreachable("x"), answer(200, USER)], None),
+    for outcome, expected in (
+        (ans(200, USER), Identity("octo", "User")),
+        (ans(401, b'{"message": "Bad credentials"}'), None),
+        (ans(500, b'{"message": "Server Error"}'), None),
+        (unreachable("x"), None),
+        (ValueError("x"), None),
     ):
-        sender = FakeSender(outcomes)
-        assert learn_login(sender) == expected, outcomes[0]
-        assert sender.sends == [("GET", "/user")], outcomes[0]
+        sender = sender_of({"/user": outcome})
+        assert learn_login(sender) == expected, outcome
+        assert sender.sends == [("GET", "/user")], outcome
+
+    # 6. Nothing about issues is ever asked, in any case above.
+    for sender in senders:
+        assert not any("/issues" in path for _, path in sender.sends), sender.sends
