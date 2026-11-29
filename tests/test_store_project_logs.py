@@ -1,4 +1,4 @@
-"""Project logs held beside the manifest, and append_lines as one durable, single-write append (T-418).
+"""Project logs held beside the manifest, and append_lines as one durable, single-write append (T-524).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. Manifests and log
 lines are encoded in process by the rebuilt codec; lines are asserted by their raw bytes and docs,

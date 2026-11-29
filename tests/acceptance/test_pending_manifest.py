@@ -1,4 +1,4 @@
-"""A pending manifest left by the running unit killed mid-save is settled as the running unit settles it (T-416).
+"""A pending manifest left by the running unit killed mid-save is settled as the running unit settles it (T-526).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start, on a copy restored before
@@ -25,7 +25,8 @@ KILL_STATUS = 9
 END_WAIT_S = 15.0
 T0 = 10**18
 # Ends the process at once when a pending manifest is about to be renamed onto its manifest, then
-# starts the unit from argv[1] as the runner's BOOTSTRAP does; argv[2] is the marker made first.
+# runs the install's mu_spec.main from argv[1] as __main__, as the runner's bootstrap starts a unit;
+# argv[2] is the marker made first.
 KILL = (
     "import os, runpy, sys\n"
     "def _guard(real):\n"

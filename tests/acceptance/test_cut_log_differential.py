@@ -1,4 +1,4 @@
-"""A cut on a fork appends one line to one file and leaves the rest untouched, as on the running unit (T-419).
+"""A cut on a fork appends one line to one file and leaves the rest untouched, as on the running unit (T-525).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on

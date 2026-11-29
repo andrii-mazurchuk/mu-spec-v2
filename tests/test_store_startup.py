@@ -1,4 +1,4 @@
-"""Store start-up: listing under the store root, undecodable records, the projects location (T-508).
+"""Store start-up: listing under the store root, undecodable records, the projects location (T-523).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. Every record is
 encoded in process by the rebuilt codec from a literal document. Modules under test are imported
@@ -14,7 +14,7 @@ import pytest
 
 
 def doc(n):
-    return {"name": n, "entries": [{"id": "I-28 (was I-01)", "title": "t-" + n, "tags": ["x"]}], "counters": {"I": 1}}
+    return {"name": n, "entries": [{"id": "I-1", "title": "t-" + n, "tags": ["x"]}], "counters": {"I": 1}}
 
 
 class Recorder:

@@ -1,10 +1,11 @@
-"""append_log: one lock across calls, one write call per line, each record reported once (T-415).
+"""append_log: one lock across calls, one write call per line, each record reported once (T-522).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. The project record is
 encoded in process by the rebuilt codec from a literal document. Modules under test are imported
 inside the test, so a module not yet written fails only the tests that need it.
 
-interception and check_coverage are also used by tests/test_store_project_logs.py.
+interception and check_coverage are also used by tests/test_store_project_logs.py and
+tests/test_store_inbox.py.
 """
 
 import builtins
