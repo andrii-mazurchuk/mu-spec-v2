@@ -1,0 +1,303 @@
+"""Lossless decode and encode of every stored record, in the running unit's exact form (S-524).
+
+A project's manifest, its cut log and Ship log, the request inbox and the one lifecycle log are
+decoded into a deeply immutable form (objects FrozenDoc in stored key order, arrays tuples) and
+encoded back to the bytes the running unit writes, so an unchanged record re-encodes to its stored
+bytes. The line files are split on b'\\n' only and appended to, never rewritten; which lines are kept
+and how they are numbered follow the running unit's readers of those files.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import pathlib
+import types
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+FrozenDoc = types.MappingProxyType
+
+MANIFEST_NAME = "manifest.json"
+CUT_LOG_NAME = "units.jsonl"
+SHIP_LOG_NAME = "emissions.jsonl"
+PROJECT_LOGS: tuple[str, ...] = (CUT_LOG_NAME, SHIP_LOG_NAME)
+INBOX_NAME = "inbox.jsonl"
+LOG_NAME = "lifecycle.jsonl"
+
+TEMP_PREFIX = "."
+TEMP_SUFFIX = ".tmp"
+
+
+class RecordUnreadable(Exception):
+    """Stored bytes that cannot be decoded; path names what was read, reason the parser's detail."""
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(f"{path}: {reason}")
+        self.path = path
+        self.reason = reason
+
+
+# -- the frozen form ------------------------------------------------------------------------------
+
+
+def freeze(value: object) -> object:
+    if isinstance(value, Mapping):
+        return FrozenDoc({k: freeze(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(freeze(v) for v in value)
+    return value
+
+
+def thaw_value(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {k: thaw_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [thaw_value(v) for v in value]
+    return value
+
+
+def _dumps(doc: object, **form: Any) -> bytes:
+    """doc, frozen or thawed, through the json module's encoder in the given form, as UTF-8."""
+    return json.dumps(thaw_value(doc), **form).encode("utf-8")
+
+
+# -- line files -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ProjectLine:
+    n: int
+    raw: bytes
+    doc: object | None
+    detail: str | None
+
+
+@dataclass(frozen=True)
+class ProjectLog:
+    location: str
+    lines: tuple[ProjectLine, ...]
+
+
+EMPTY_LOGS: Mapping[str, ProjectLog] = types.MappingProxyType({})
+
+
+@dataclass(frozen=True)
+class InboxLine:
+    n: int
+    raw: bytes
+    doc: object | None
+    detail: str | None
+
+
+@dataclass(frozen=True)
+class Inbox:
+    data: bytes
+    lines: tuple[InboxLine, ...]
+
+
+EMPTY_INBOX = Inbox(b"", ())
+
+
+def _pieces(data: bytes, first: int) -> list[tuple[int, bytes, object | None, str | None]]:
+    """(n, raw, doc, detail) of each kept piece, as the running unit's line readers keep them.
+
+    Those readers split the text on '\\n', count every piece from 1, skip a piece that is blank once
+    stripped and parse the rest; a final piece with no terminator is read like any other.
+    """
+    out = []
+    for n, piece in enumerate(data.split(b"\n"), first):
+        if piece.endswith(b"\r"):
+            piece = piece[:-1]
+        if not piece.decode("utf-8", "replace").strip():
+            continue
+        try:
+            doc: object | None = freeze(json.loads(piece))
+            detail = None
+        except ValueError as exc:
+            doc, detail = None, str(exc)
+        out.append((n, piece, doc, detail))
+    return out
+
+
+def decode_project_log(location: str, data: bytes) -> ProjectLog:
+    return ProjectLog(location, tuple(ProjectLine(*p) for p in _pieces(data, 1)))
+
+
+def encode_project_line(doc: Mapping[str, object]) -> bytes:
+    return _dumps(doc, ensure_ascii=False) + b"\n"
+
+
+def with_lines(log: ProjectLog | None, location: str, docs: Sequence[Mapping[str, object]]) -> ProjectLog:
+    held = log.lines if log is not None else ()
+    first = held[-1].n + 1 if held else 1
+    added = b"".join(encode_project_line(d) for d in docs)
+    return ProjectLog(location, held + tuple(ProjectLine(*p) for p in _pieces(added, first)[: len(docs)]))
+
+
+def inbox_path(state_dir: pathlib.Path) -> pathlib.Path:
+    return state_dir / INBOX_NAME
+
+
+def decode_inbox(data: bytes) -> Inbox:
+    return Inbox(data, tuple(InboxLine(*p) for p in _pieces(data, 1)))
+
+
+def encode_inbox_line(doc: Mapping[str, object]) -> bytes:
+    return _dumps(doc) + b"\n"
+
+
+def with_inbox_lines(inbox: Inbox | None, docs: Sequence[Mapping[str, object]]) -> Inbox:
+    held = inbox if inbox is not None else EMPTY_INBOX
+    added = b"".join(encode_inbox_line(d) for d in docs)
+    if held.data and not held.data.endswith(b"\n"):
+        # the held bytes end in a piece with no terminator, which the appended bytes join
+        return decode_inbox(held.data + added)
+    first = held.data.count(b"\n") + 1
+    lines = tuple(InboxLine(*p) for p in _pieces(added, first)[: len(docs)])
+    return Inbox(held.data + added, held.lines + lines)
+
+
+# -- the project record ---------------------------------------------------------------------------
+
+
+def _empty_logs() -> Mapping[str, ProjectLog]:
+    return EMPTY_LOGS
+
+
+@dataclass(frozen=True)
+class ProjectRecord:
+    name: str
+    doc: Mapping[str, object]
+    logs: Mapping[str, ProjectLog] = field(default_factory=_empty_logs)
+
+    def thaw(self) -> dict:
+        return thaw_value(self.doc)  # type: ignore[return-value]
+
+    @staticmethod
+    def from_doc(name: str, doc: Mapping[str, object], logs: Mapping[str, ProjectLog] | None = None) -> ProjectRecord:
+        held = EMPTY_LOGS if logs is None else types.MappingProxyType({k: logs[k] for k in PROJECT_LOGS if k in logs})
+        return ProjectRecord(name, freeze(doc), held)  # type: ignore[arg-type]
+
+
+def record_path(state_dir: pathlib.Path, project: str) -> pathlib.Path:
+    return state_dir / project / MANIFEST_NAME
+
+
+def project_name_of(path: pathlib.Path) -> str | None:
+    if path.name != MANIFEST_NAME:
+        return None
+    return path.parent.name
+
+
+def temp_path(final: pathlib.Path) -> pathlib.Path:
+    return final.with_name(TEMP_PREFIX + final.name + TEMP_SUFFIX)
+
+
+def decode_record(project: str, data: bytes) -> ProjectRecord:
+    try:
+        doc = json.loads(data)
+    except ValueError as exc:
+        raise RecordUnreadable(project, str(exc)) from exc
+    if not isinstance(doc, Mapping):
+        raise RecordUnreadable(project, "the manifest is not a JSON object")
+    return ProjectRecord(project, freeze(doc))  # type: ignore[arg-type]
+
+
+def encode_record(record: ProjectRecord) -> bytes:
+    # the running unit's Manifest.to_json: indent 2, non-ASCII escaped, no trailing newline
+    return _dumps(record.doc, indent=2)
+
+
+# -- the time of a call ---------------------------------------------------------------------------
+
+
+def format_time(at: datetime.datetime) -> float:
+    return at.timestamp()
+
+
+# -- the lifecycle log ----------------------------------------------------------------------------
+
+LOG_FIELDS: tuple[str, ...] = ("seq", "at", "project", "kind", "refs", "facts")
+MUTATION_KIND = "mutation"
+# the running unit's lifecycle.KINDS
+EVENT_KINDS: frozenset[str] = frozenset(
+    {
+        "request",
+        "derivation",
+        "correction",
+        "refusal",
+        "slicing",
+        "classification",
+        "issue_raised",
+        "issue_closed",
+        "plan",
+        "audit",
+        "work_units",
+        "tickets_emitted",
+        "tickets_rolled_back",
+        "ship_failed",
+        MUTATION_KIND,
+        "delegation",
+        "auto_ship",
+        "forked",
+    }
+)
+
+
+@dataclass(frozen=True)
+class LogRecord:
+    doc: Mapping[str, object]
+
+    @property
+    def seq(self) -> int | None:
+        return self.doc.get("seq")  # type: ignore[return-value]
+
+    @property
+    def kind(self) -> str:
+        return self.doc["kind"]  # type: ignore[return-value]
+
+    @property
+    def project(self) -> str | None:
+        return self.doc["project"]  # type: ignore[return-value]
+
+
+def new_log_record(
+    kind: str, project: str | None, refs: object, facts: Mapping[str, object], at: datetime.datetime
+) -> LogRecord:
+    if kind not in EVENT_KINDS:
+        raise ValueError(f"{kind!r} is not a lifecycle kind")
+    return LogRecord({"at": format_time(at), "project": project, "kind": kind, "refs": refs, "facts": facts})
+
+
+def with_seq(record: LogRecord, seq: int) -> LogRecord:
+    fields = {**record.doc, "seq": seq}
+    doc = {k: fields[k] for k in LOG_FIELDS if k in fields}
+    doc.update((k, v) for k, v in fields.items() if k not in doc)
+    return LogRecord(doc if isinstance(record.doc, dict) else FrozenDoc(doc))
+
+
+def log_path(state_dir: pathlib.Path) -> pathlib.Path:
+    return state_dir / LOG_NAME
+
+
+def encode_log_line(record: LogRecord) -> bytes:
+    if record.doc.get("seq") is None:
+        raise ValueError("a log record is encoded only once it has a seq")
+    return _dumps(record.doc, ensure_ascii=False, default=str) + b"\n"
+
+
+def split_log(data: bytes) -> tuple[tuple[bytes, ...], bytes]:
+    *whole, tail = data.split(b"\n")
+    return tuple(line[:-1] if line.endswith(b"\r") else line for line in whole), tail
+
+
+def decode_log_line(line: bytes) -> LogRecord:
+    try:
+        doc = json.loads(line)
+    except ValueError as exc:
+        raise RecordUnreadable(LOG_NAME, str(exc)) from exc
+    if not isinstance(doc, Mapping):
+        raise RecordUnreadable(LOG_NAME, "the log line is not a JSON object")
+    return LogRecord(freeze(doc))  # type: ignore[arg-type]
