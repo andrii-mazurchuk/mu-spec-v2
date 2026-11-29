@@ -15,13 +15,14 @@ PAGE = "dashboard.html"
 
 
 def test_clock_and_readers(tmp_path, monkeypatch):
-    import mu_spec
+    from mu_spec import outside
     from mu_spec.outside import FixedClock, InstallAssets, Prompts
 
-    t = datetime.datetime(2026, 11, 25, 12, 0, tzinfo=datetime.timezone.utc)
+    t = datetime.datetime(2026, 11, 25, 12, 0, tzinfo=datetime.UTC)
     second = datetime.timedelta(seconds=1)
     clk = FixedClock(t, second)
-    package = pathlib.Path(mu_spec.__file__).resolve().parent
+    # the package directory, from a module's own file: the package itself may carry no __init__
+    package = pathlib.Path(outside.__file__).resolve().parent
     pkg = tmp_path / "pkg"
     shutil.copytree(package, pkg)
     (tmp_path / "x").write_bytes(b"OUTSIDE")
@@ -64,11 +65,12 @@ def test_clock_and_readers(tmp_path, monkeypatch):
     assert r.read(pages) == first
     assert a.read(pages) == committed
 
-    # 5. prompts: a prompt named without its '.md', no escape, bytes that are not UTF-8 raise
+    # 5. prompts: the whole file name joined as given (its caller passes tier + '.md'), no escape,
+    # bytes that are not UTF-8 raise
     pr = Prompts(P)
-    assert pr.read("default") == "hello\n"
-    assert pr.read("../default") is None
-    assert pr.read(str(tmp_path / "default")) is None
-    assert pr.read("absent") is None
+    assert pr.read("default.md") == "hello\n"
+    assert pr.read("../default.md") is None
+    assert pr.read(str(tmp_path / "default.md")) is None
+    assert pr.read("absent.md") is None
     with pytest.raises(UnicodeDecodeError):
-        pr.read("bad")
+        pr.read("bad.md")
