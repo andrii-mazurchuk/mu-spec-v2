@@ -1,6 +1,7 @@
 """The Ship check's stand-in and launcher, shipcheck.standin and shipcheck.launch: a scripted TLS
-stand-in for GitHub that records every request on arrival and indexes its faults over every request
-but GET /user, and a launcher that starts an unmodified unit under the runner's seeded -s launch.
+stand-in for GitHub that records every request on arrival, indexes its faults over every request
+but GET /user and digests the state it holds, and a launcher that starts an unmodified unit by
+running its install's mu_spec.main as __main__ under the runner's seeded -s launch.
 
 Modules under test are imported inside each test, so a module not yet written fails only the tests
 that need it. The client here reaches the stand-in over TLS through socket.getaddrinfo wrapped the
@@ -8,14 +9,18 @@ way SHIP_BOOTSTRAP wraps it in a unit: GITHUB_HOST goes to the stand-in, loopbac
 any other name fails.
 """
 
+import dataclasses
 import http.client
 import json
 import os
+import re
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 import pytest
 
@@ -235,43 +240,134 @@ def test_identity_request_is_not_indexed(github):
     assert len(box) == 1 and box[0][:2] == ("ok", 200), box
 
 
-# A fake unit: writes its environment, argv, working directory and how each name resolved, then
-# serves GET /health on the healthy port (or never answers it).
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def _digest_fields():
+    return {
+        "issues": ({"number": 1, "id": 11, "state": "open", "state_reason": None,
+                    "title": "S-396 (was S-04) — a.py", "body": "b",
+                    "labels": ["mu-spec:S-396 (was S-04)"]},),
+        "links": ((1, 99),), "next_number": 2, "next_id": 12,
+        "user": {"login": "octo", "type": "User"}, "push": True,
+        "refuse": {}, "unanswered": frozenset(), "hold": None,
+    }
+
+
+def test_digest_follows_held_state(github):
+    from shipcheck.standin import Script, script_digest
+
+    standin, context = github
+    base = Script(**_digest_fields())
+    replace = dataclasses.replace
+    new = {"title": "t", "body": "b", "labels": []}
+
+    # 1. Right after reset the held state digests as the script; both are 64 lower-case hex.
+    standin.reset(base)
+    assert standin.state_digest() == script_digest(base)
+    assert _DIGEST.fullmatch(script_digest(base)), script_digest(base)
+    assert _DIGEST.fullmatch(standin.state_digest()), standin.state_digest()
+
+    # 2. refuse, hold and silent are not digested.
+    for other in (replace(base, refuse={1: (500, "x")}), replace(base, hold=1),
+                  replace(base, silent=frozenset({1}))):
+        assert script_digest(other) == script_digest(base), other
+
+    # 3. push False and None differ; one issue's title moves it.
+    assert script_digest(replace(base, push=False)) != script_digest(replace(base, push=None))
+    retitled = dict(base.issues[0], title="S-396 (was S-04) — b.py")
+    assert script_digest(replace(base, issues=(retitled,))) != script_digest(base)
+
+    # 4. Key order and tuple-against-list do not move it.
+    reversed_issue = dict(reversed(list(base.issues[0].items())))
+    assert next(iter(reversed_issue)) == "labels" and list(reversed_issue)[-1] == "number"
+    assert script_digest(replace(base, issues=(reversed_issue,))) == script_digest(base)
+    assert script_digest(replace(base, issues=list(base.issues))) == script_digest(base)
+
+    # 5. A refused create and GET /user leave the held state as scripted.
+    refused = replace(base, refuse={1: (422, "nope")})
+    standin.reset(refused)
+    assert _send(context, "POST", "/repos/o/r/issues", new) == (422, {"message": "nope"})
+    assert standin.state_digest() == script_digest(refused)
+    assert _send(context, "GET", "/user")[0] == 200
+    assert standin.state_digest() == script_digest(refused)
+
+    # 6. An answered create moves the held state.
+    standin.reset(base)
+    status, created = _send(context, "POST", "/repos/o/r/issues", new)
+    assert (status, created["number"]) == (201, 2), created
+    assert standin.state_digest() != script_digest(base)
+
+    # 7. reset puts the created issue and the counters back.
+    standin.reset(base)
+    assert standin.state_digest() == script_digest(base)
+
+    # 8. Another process under another hash seed prints the same text.
+    child = ("from shipcheck.standin import Script, script_digest; "
+             f"print(script_digest(Script(**{_digest_fields()!a})))")
+    env = {"PYTHONHASHSEED": "1"}
+    if sys.platform == "win32":
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    done = subprocess.run([sys.executable, "-s", "-c", child], check=False, cwd=here, env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == script_digest(base), (done.stdout, done.stderr)
+
+    # 9. A value outside JSON's types or a non-finite float raises as json.dumps raises it.
+    with pytest.raises(TypeError):
+        script_digest(replace(base, user={"login": {"octo"}}))
+    with pytest.raises(ValueError):
+        script_digest(replace(base, user={"n": float("inf")}))
+    with pytest.raises(TypeError):
+        script_digest(replace(base, user={"b": b"x"}))
+
+
+# A fake unit's start module: nothing at import; under its __main__ block it writes its name, argv,
+# environment and working directory and how each name resolved, then serves GET /health on the
+# healthy port (or never answers it).
 _FAKE_MAIN = """\
 import json, os, socket, sys, time
-looked = {{}}
-for name in {names!r}:
-    try:
-        socket.getaddrinfo(name, 443)
-        looked[name] = 'resolved'
-    except socket.gaierror:
-        looked[name] = 'gaierror'
-with open({dump!r}, 'w') as f:
-    f.write(json.dumps({{'env': dict(os.environ), 'argv': sys.orig_argv, 'cwd': os.getcwd(),
-                        'looked': looked}}))
-if not {serve!r}:
-    time.sleep(20)
-    sys.exit(0)
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200 if self.path == '/health' else 404)
-        self.send_header('Content-Length', '0')
-        self.end_headers()
+if __name__ == '__main__':
+    looked = {{}}
+    for name in {names!r}:
+        try:
+            socket.getaddrinfo(name, 443)
+            looked[name] = 'resolved'
+        except socket.gaierror:
+            looked[name] = 'gaierror'
+    with open({dump!r}, 'w') as f:
+        f.write(json.dumps({{'name': __name__, 'args': sys.argv[1:], 'argv': sys.orig_argv,
+                            'cwd': os.getcwd(), 'env': dict(os.environ), 'looked': looked}}))
+    if not {serve!r}:
+        time.sleep(30)
+        sys.exit(0)
+    from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    def log_message(self, *args):
-        pass
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == '/health' else 404)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
 
-HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()
+        def log_message(self, *args):
+            pass
+
+    HTTPServer(({host!r}, {port}), Handler).serve_forever()
 """
 
 
 def _fake_install(root, main):
-    """A fake install root holding an empty mu_spec/__init__.py and the given mu_spec/__main__.py."""
+    """A fake install: mu_spec holding an empty init module and main at the runner's ENTRY_FILE."""
+    from startcheck.runner import ENTRY_FILE
+
     (root / "mu_spec").mkdir(parents=True)
     (root / "mu_spec" / "__init__.py").write_text("")
-    (root / "mu_spec" / "__main__.py").write_text(main)
+    with open(os.path.join(root, *ENTRY_FILE), "w", encoding="utf-8") as f:
+        f.write(main)
+    assert os.path.isfile(os.path.join(root, "mu_spec", "main.py"))
+    assert not os.path.exists(os.path.join(root, "mu_spec", "__main__.py"))
     return root
 
 
@@ -283,6 +379,7 @@ def _env_of(env):
 def test_launch_environment_and_foreign_names(tmp_path, monkeypatch):
     import shipcheck.launch
     import startcheck.runner
+    from mu_spec.github import API_ROOT
     from mu_spec.outside import ENV_NAMES
     from shipcheck.launch import (
         LAUNCH_VARIANT,
@@ -293,16 +390,21 @@ def test_launch_environment_and_foreign_names(tmp_path, monkeypatch):
         launch,
     )
     from shipcheck.standin import CERT_FIXTURE, GITHUB_HOST, StandIn
-    from startcheck.runner import UnitCommand, start_env, stop
+    from startcheck.runner import ENTRY_MODULE, REACH_HOST, UnitCommand, start_env, stop
     from startcheck.variants import HEALTHY_PORT, WORK
 
+    # 0. The bootstrap runs the runner's start module as __main__, never the package.
+    assert "run_module('mu_spec.main', run_name='__main__', alter_sys=True)" in SHIP_BOOTSTRAP
+    assert "run_module('mu_spec'," not in SHIP_BOOTSTRAP
+    assert ENTRY_MODULE == "mu_spec.main"
     assert LAUNCH_VARIANT == "hhhhhh"
     assert TOKEN_VARIABLE == ENV_NAMES["github_token"]
-    assert GITHUB_HOST == "api.github.com"
+    assert GITHUB_HOST == "api.github.com" == urllib.parse.urlsplit(API_ROOT).hostname
 
     def fake(name, names, serve=True):
         dump = tmp_path / f"{name}.json"
-        main = _FAKE_MAIN.format(names=tuple(names), dump=str(dump), serve=serve, port=HEALTHY_PORT)
+        main = _FAKE_MAIN.format(names=tuple(names), dump=str(dump), serve=serve,
+                                 host=REACH_HOST, port=HEALTHY_PORT)
         return str(_fake_install(tmp_path / "fakes" / name, main)), dump
 
     foreign, foreign_dump = fake("foreign", ["example.com"])
@@ -316,16 +418,19 @@ def test_launch_environment_and_foreign_names(tmp_path, monkeypatch):
     try:
         standin.reset(_script())
 
-        # 1. -s, the seeded start_env plus SSL_CERT_FILE, the variant's token, cwd root/WORK.
+        # 1. mu_spec.main as __main__ with both bootstrap values popped; -s, the seeded start_env
+        # plus SSL_CERT_FILE, the variant's token, cwd root/WORK.
         cmd = UnitCommand("rebuilt", foreign)
         expected = start_env(cmd, LAUNCH_VARIANT, root, own_env)
         started = launch(cmd, root, own_env, standin, token=True)
         first = json.loads(foreign_dump.read_text())
         env = _env_of(first["env"])
-        assert first["argv"][1:] == ["-s", "-c", SHIP_BOOTSTRAP, str(standin.port), cmd.install_root], first["argv"]
-        assert os.path.normcase(os.path.basename(first["argv"][0])) == \
-            os.path.normcase(os.path.basename(sys.executable)), first["argv"]
-        assert "-I" not in first["argv"][1:3] and "-E" not in first["argv"][1:3]
+        assert first["name"] == "__main__"
+        assert first["args"] == [], first["args"]
+        assert first["argv"] == [sys.executable, "-s", "-c", SHIP_BOOTSTRAP, str(standin.port),
+                                 cmd.install_root], first["argv"]
+        flags = first["argv"][1:first["argv"].index("-c")]
+        assert "-I" not in flags and "-E" not in flags, flags
         assert first["cwd"] == os.path.join(root, WORK)
         assert env == {**expected, "SSL_CERT_FILE": CERT_FIXTURE}
         assert set(env) - set(expected) == {"SSL_CERT_FILE"}
@@ -342,7 +447,8 @@ def test_launch_environment_and_foreign_names(tmp_path, monkeypatch):
         assert seeded_env["PYTHONHASHSEED"] == "7"
         assert {k: v for k, v in seeded_env.items() if k != "PYTHONHASHSEED"} == \
             {k: v for k, v in env.items() if k != "PYTHONHASHSEED"}
-        assert (seeded["argv"], seeded["cwd"]) == (first["argv"], first["cwd"])
+        assert {k: seeded[k] for k in ("name", "args", "argv", "cwd", "looked")} == \
+            {k: first[k] for k in ("name", "args", "argv", "cwd", "looked")}
 
         # 3. token=False removes the token variable and nothing else.
         stop(started)
