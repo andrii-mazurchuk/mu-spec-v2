@@ -1,7 +1,7 @@
-"""After start-up, reads come from the held map alone and hand out one frozen object (T-413).
+"""After start-up, reads come from the held map alone and hand out one frozen object (T-530).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. Records, project log
-lines and the inbox are encoded in process by the rebuilt codec from literal documents. Modules under
+lines and inbox lines are encoded in process by the rebuilt codec from literal documents. Modules under
 test are imported inside the test, so a module not yet written fails only the tests that need it.
 """
 
@@ -13,7 +13,7 @@ import pytest
 
 
 def doc(n):
-    return {"name": n, "entries": [{"id": "I-28 (was I-01)", "title": "a", "tags": ["x"], "meta": {"k": "v"}}],
+    return {"name": n, "entries": [{"id": "I-1", "title": "a", "tags": ["x"], "meta": {"k": "v"}}],
             "counters": {"I": 1}}
 
 
@@ -25,7 +25,7 @@ def test_reads_from_map_only(tmp_path, monkeypatch):
     from mu_spec.codec import (
         CUT_LOG_NAME,
         ProjectRecord,
-        encode_inbox,
+        encode_inbox_line,
         encode_project_line,
         encode_record,
         inbox_path,
@@ -44,9 +44,13 @@ def test_reads_from_map_only(tmp_path, monkeypatch):
         record_path(R, n).write_bytes(encode_record(ProjectRecord(n, doc(n))))
     cut_log = record_path(R, "a").parent / CUT_LOG_NAME
     cut_log.write_bytes(encode_project_line({"seq": 1, "units": [{"key": "u"}]}))
-    inbox_path(R).write_bytes(encode_inbox({"requests": [{"id": "msg-0001", "type": "initiate", "body": "b"}]}))
+    IB = (encode_inbox_line({"id": "msg-0001", "type": "initiate", "body": "b", "tags": ["x"]})
+          + encode_inbox_line({"id": "msg-0001", "status": "accepted"}))
+    inbox_path(R).write_bytes(IB)
     s = Store(c)
     assert s.read_inbox() is not None
+    assert len(s.read_inbox().lines) == 2
+    assert all(line.doc is not None for line in s.read_inbox().lines)
     assert list(s.read("a").logs) == [CUT_LOG_NAME]
     assert s.read("a").logs[CUT_LOG_NAME].lines[0].doc is not None
 
@@ -65,7 +69,7 @@ def test_reads_from_map_only(tmp_path, monkeypatch):
         i2 = s.read_inbox()
         assert i1 is i2
 
-    # 2. the held copy is frozen at every depth, project log lines included
+    # 2. the held copy is frozen at every depth, project log lines and inbox lines included
     def change(f):
         with pytest.raises((TypeError, AttributeError)):
             f()
@@ -76,8 +80,10 @@ def test_reads_from_map_only(tmp_path, monkeypatch):
     ld = r1.logs[CUT_LOG_NAME].lines[0].doc
     change(lambda: ld.__setitem__("x", 1))
     change(lambda: ld["units"][0].__setitem__("key", "z"))
-    change(lambda: i1.__setitem__("x", 1))
-    change(lambda: i1["requests"][0].__setitem__("body", "z"))
+    md = i1.lines[0].doc
+    change(lambda: md.__setitem__("x", 1))
+    change(lambda: md["tags"].append("y"))
+    change(lambda: i1.lines[1].doc.__delitem__("status"))
 
     # 3. later reads equal a fresh Store's and the files
     stored = record_path(R, "a").read_bytes()
@@ -86,7 +92,9 @@ def test_reads_from_map_only(tmp_path, monkeypatch):
     assert encode_record(ProjectRecord.from_doc("a", s.read("a").thaw())) == stored
     assert s.read("a").logs == fresh.read("a").logs
     assert encode_project_line(s.read("a").logs[CUT_LOG_NAME].lines[0].doc) == cut_log.read_bytes()
-    assert encode_inbox(s.read_inbox()) == inbox_path(R).read_bytes()
+    assert s.read_inbox().data == IB == inbox_path(R).read_bytes()
+    assert s.read_inbox() == fresh.read_inbox()
+    assert b"".join(encode_inbox_line(line.doc) for line in s.read_inbox().lines) == IB
 
     # 4. an outside change is seen at the next start only
     record_path(R, "a").unlink()

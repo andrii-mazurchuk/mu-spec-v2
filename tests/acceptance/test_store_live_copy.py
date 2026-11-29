@@ -1,4 +1,4 @@
-"""On restored acceptance copies the rebuilt unit numbers its first log record as the running unit does (T-417).
+"""On restored acceptance copies the rebuilt unit numbers its first log record as the running unit does (T-527).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on

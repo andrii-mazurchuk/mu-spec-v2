@@ -1,4 +1,4 @@
-"""create_project: a project appears by its manifest, last, under the store root, with no project log (T-410).
+"""create_project: a project appears by its manifest, last, under the store root, with no project log (T-519).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. Records are encoded
 in process by the rebuilt codec from literal documents. Modules under test are imported inside the
@@ -9,7 +9,7 @@ import os
 
 import pytest
 
-PDOC = {"name": "p", "entries": [{"id": "I-28 (was I-01)", "title": "a", "tags": ["x"]}], "counters": {"I": 1}}
+PDOC = {"name": "p", "entries": [{"id": "I-1", "title": "a", "tags": ["x"]}], "counters": {"I": 1}}
 
 
 class Recorder:

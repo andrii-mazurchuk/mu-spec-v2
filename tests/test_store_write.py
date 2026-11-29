@@ -1,4 +1,4 @@
-"""write_record: the manifest replaced atomically under the store root, reported under the map lock (T-412).
+"""write_record: the manifest replaced atomically under the store root, reported under the map lock (T-520).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. The record is encoded
 in process by the rebuilt codec from a literal document. Modules under test are imported inside the
@@ -12,7 +12,7 @@ import threading
 
 import pytest
 
-PDOC = {"name": "p", "title": "old", "entries": [{"id": "I-28 (was I-01)", "title": "a", "tags": ["x"]}],
+PDOC = {"name": "p", "title": "old", "entries": [{"id": "I-1", "title": "a", "tags": ["x"]}],
         "counters": {"I": 1}}
 T0 = 10**18  # nanoseconds, a fixed past instant
 

@@ -1,4 +1,4 @@
-"""read_log over whole lines only, and the next seq after the last whole line (T-414).
+"""read_log over whole lines only, and the next seq after the last whole line (T-521).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. The project record
 and the log lines are built in process by the rebuilt codec. Modules under test are imported inside
