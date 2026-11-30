@@ -8,38 +8,48 @@ exception propagates to the Ship part, which ends the run 'failed'.
 
 A delegated run differs from the person's in one step only: it never creates an issue for a unit
 that has none.
+
+Every ticket is the render module's: this module renders nothing itself.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from mu_spec.github import GitHubUnreachable
+from mu_spec.ship.render import (  # noqa: F401 -- the render constants are re-exported unchanged
+    BODY_LIMIT,
+    CONTRACT_PREFIX,
+    FINGERPRINT_EXCLUDES,
+    FINGERPRINT_LEN,
+    KEY_LABEL_PREFIX,
+    KIND_LABELS,
+    MACHINE_FIELDS,
+    MACHINE_HEADING,
+    SLICE_LABEL,
+    TEST_SUFFIX,
+    TITLE_LIMIT,
+    RenderRefused,
+    Ticket,
+    contract_of,
+    render_ticket,
+)
 from mu_spec.ship.runs import Run, RunRegistry
 from mu_spec.ship.sender import WRITE_METHODS, Answer, Sender
 
-TEST_SUFFIX = "-T"
 ORDER_SEP = "<-"
 SHIP_LINE_FIELDS = ("seq", "at", "cut_seq", "repo", "issues", "wired", "keys")        # keys only when lineage_keyed; 7
 ROLLBACK_LINE_FIELDS = ("kind", "seq", "at", "cut_seq", "repo", "undone", "closed", "failed")   # 8
 ISSUE_FIELDS = ("id", "number", "url", "fingerprint", "contract", "batch", "labels")       # always present; 7
 ISSUE_OPTIONAL = ("follow_up_of", "retest", "root", "linked", "settled")                  # present only when set; 5
 SHIP_SEQ_START = 1      # the seq of the first line of an empty Ship log
-FINGERPRINT_LEN = 64    # a worked-out ticket fingerprint: exactly 64 characters of 0-9a-f, lower case, no prefix
-CONTRACT_PREFIX = "5:"  # a worked-out contract value: CONTRACT_PREFIX + 64 lower-case hex characters
+ROLLBACK_KIND = "rollback"
+COMPLETED = "completed" # the settled state_reason that puts a key in completed_keys
 
-TITLE_LIMIT = 120
-KEY_LABEL_PREFIX = "mu-spec:"
-KIND_LABELS = ("kind:implementation", "kind:test")
-SLICE_LABEL = "slice:{name}"
-MACHINE_HEADING = "## Machine-readable"
-MACHINE_FIELDS = ("key", "project", "anchor", "kind", "repo", "cut_seq", "batch", "slices", "write_set", "blocked_by")
-FINGERPRINT_EXCLUDES = ("cut_seq", "batch")   # the MACHINE_FIELDS members a ticket fingerprint leaves out; 2
 FOLLOW_UP_TITLE = "{title} (follow-up to #{number})"
 PAGE = 100
 CLOSE_NOT_PLANNED = {"state": "closed", "state_reason": "not_planned"}
@@ -88,19 +98,12 @@ RUN_REASONS: Mapping[str, str] = {
     "rb_nothing": "nothing to withdraw: no issue on {repo} is still recorded as open by this unit",
 }
 
-BODY_LIMIT = 65536      # the tracker's body ceiling, as the running unit measures it
-_ROLLBACK = "rollback"
+_ROLLBACK = ROLLBACK_KIND
 _LINEAGE = "lineage"
 _WITHDRAWN = "not_planned"
 _MERGE = "merge"
-_KIND_NAMES = ("implementation", "test")
-_AFTER_CONTRACT = "\n## Files you may write"
-_MACHINE_NOTE = ("The same facts as above, for a consumer that should not parse prose. "
-                 "A heading can be reworded; these field names are a contract.")
-_IDENT = re.compile(r"\b[IBAST][\-·]\d+(?:" + re.escape(TEST_SUFFIX) + r")?\b")
-_WAS = re.compile(rf"({_IDENT.pattern}) \(was {_IDENT.pattern}\)")
-_ENTRY_HEAD = re.compile(r"^### ([IBAST][\-·]\d+) — ", re.MULTILINE)
-_WRITE_PATH = re.compile(r"^- `([^`]+)`$", re.MULTILINE)
+_FENCE_OPEN = "```json"
+_FENCE_CLOSE = "```"
 _FOLLOW_TITLE = re.compile(r"\(follow-up to #(\d+)\)\s*$")
 _ALREADY_SUB = re.compile(r"duplicate|already", re.IGNORECASE)
 
@@ -116,7 +119,7 @@ def order_text(blocked: str, blocker: str) -> str:
 
 
 def _ship_lines(ship_log: Sequence[Mapping]) -> list[Mapping]:
-    return [line for line in ship_log if "kind" not in line]
+    return [line for line in ship_log if line.get("kind") != ROLLBACK_KIND]
 
 
 def live_issues(ship_log: Sequence[Mapping], repo: str | None) -> dict[str, Mapping]:
@@ -150,6 +153,17 @@ def next_seq(ship_log: Sequence[Mapping]) -> int:
     return int(ship_log[-1]["seq"]) + 1 if ship_log else SHIP_SEQ_START
 
 
+def completed_keys(ship_log: Sequence[Mapping], repo: str | None) -> frozenset[str]:
+    """The live keys whose recorded issue was settled closed completed."""
+    return frozenset(key for key, issue in live_issues(ship_log, repo).items()
+                     if isinstance(issue.get("settled"), Mapping) and issue["settled"].get("state_reason") == COMPLETED)
+
+
+def ship_seqs(ship_log: Sequence[Mapping], repo: str | None) -> tuple[int, ...]:
+    """The seq of every Ship line on repo, ascending, whatever issues it holds."""
+    return tuple(sorted(int(line["seq"]) for line in _ship_lines(ship_log) if line.get("repo") == repo))
+
+
 # -- inputs and outcome ----------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -170,6 +184,9 @@ class ShipInputs:
     next_seq: int                     # the seq this run's Ship line takes
     waves: object                     # the press's 'waves' as given, or None
     unit: object                      # the press's 'unit' as given, or None
+    payloads: Mapping[str, Mapping] = field(default_factory=dict)   # cut member key -> its get_work_unit answer
+    retired: Mapping[str, str] = field(default_factory=dict)        # retired id -> the live end of its chain
+    completed: frozenset[str] = frozenset()                         # completed_keys(Ship log, repo)
 
 
 @dataclass(frozen=True)
@@ -183,6 +200,7 @@ class RollbackInputs:
     issues: Mapping[str, Mapping]     # live_issues(Ship log, repo)
     pickup: tuple[str, ...]
     next_seq: int
+    ship_seqs: tuple[int, ...] = ()   # ship_seqs(Ship log, repo), read at admission before any issue is closed
 
 
 @dataclass(frozen=True)
@@ -199,83 +217,29 @@ class UnknownProject(Exception):
 
 # -- markers ---------------------------------------------------------------------------------------
 
-def _cut_title(text: str) -> str:
-    return text if len(text) <= TITLE_LIMIT else text[:TITLE_LIMIT - 1] + "…"
+def ticket_of(key: str, inputs: ShipInputs) -> Ticket:
+    """The unit's ticket, as the render module renders it from the admitted inputs."""
+    return render_ticket(inputs.payloads[key], inputs.project, inputs.repo,  # type: ignore[arg-type]
+                         (inputs.cut or {})["seq"], inputs.labels, inputs.next_seq, inputs.completed, inputs.retired)
 
 
-def title_of(key: str, unit: Mapping) -> str:
-    modules = list(unit.get("modules") or ())
-    if not modules:
-        return _cut_title(key)
-    head = f"{key} — {modules[0]}"
-    if len(modules) == 1:
-        return _cut_title(head)
-    joined = f"{key} — {', '.join(modules)}"
-    if len(joined) <= TITLE_LIMIT:
-        return joined
-    return _cut_title(f"{head} (+{len(modules) - 1} more)")
-
-
-def labels_of(key: str, unit: Mapping, inputs: ShipInputs) -> list[str]:
-    labels = [KEY_LABEL_PREFIX + key, KIND_LABELS[1] if is_test(key) else KIND_LABELS[0]]
-    labels += [SLICE_LABEL.format(name=name) for name in unit.get("slices") or ()]
-    return labels + list(inputs.labels)
-
-
-def _machine(key: str, unit: Mapping, inputs: ShipInputs) -> dict:
-    cut = inputs.cut or {}
-    values = {
-        "key": key,
-        "project": inputs.project,
-        "anchor": unit.get("anchor"),
-        "kind": _KIND_NAMES[1] if is_test(key) else _KIND_NAMES[0],
-        "repo": inputs.repo,
-        "cut_seq": cut.get("seq"),
-        "batch": inputs.next_seq,
-        "slices": list(unit.get("slices") or ()),
-        "write_set": list(unit.get("modules") or ()),
-        "blocked_by": list((cut.get("edges") or {}).get(key) or ()),
-    }
-    return {name: values[name] for name in MACHINE_FIELDS}
-
-
-def _prose(key: str, unit: Mapping, inputs: ShipInputs) -> str:
-    """The body before its machine heading."""
-    out = ["## Contract"]
-    out += [f"### {entry}" for entry in unit.get("entries") or ()]
-    out.append("## Files you may write")
-    modules = list(unit.get("modules") or ())
-    if modules:
-        out.append("\n".join(f"- `{path}`" for path in modules))
-    else:
-        out.append("*Nothing is declared yet.* No module claims this contract, so there is no write set "
-                   "-- declare one before building.")
-    blockers = list(((inputs.cut or {}).get("edges") or {}).get(key) or ())
-    if blockers:
-        out.append("## Blocked by")
-        out.append("\n".join(f"- `{b}`" for b in blockers))
-    return "\n\n".join(out)
-
-
-def body_of(key: str, unit: Mapping, inputs: ShipInputs) -> str:
-    block = json.dumps(_machine(key, unit, inputs), indent=2, ensure_ascii=False)
-    return "\n\n".join([_prose(key, unit, inputs), MACHINE_HEADING, _MACHINE_NOTE,
-                        "```json\n" + block + "\n```"])
-
-
-def _fingerprint(key: str, unit: Mapping, inputs: ShipInputs) -> str:
-    """The ticket fingerprint: title, prose, the machine block without cut_seq and batch, sorted labels."""
-    stable = {k: v for k, v in _machine(key, unit, inputs).items() if k not in FINGERPRINT_EXCLUDES}
-    parts = [title_of(key, unit), _prose(key, unit, inputs), stable, sorted(labels_of(key, unit, inputs))]
-    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
-
-
-def _machine_block(body: str) -> dict:
+def machine_block(body: str) -> Mapping | None:
+    """The JSON of the fence after MACHINE_HEADING; None when absent or not JSON."""
+    _, found, rest = (body or "").partition(MACHINE_HEADING)
+    if not found:
+        return None
+    _, opened, fenced = rest.partition(_FENCE_OPEN)
+    if not opened:
+        return None
     try:
-        block = json.loads((body or "").split("```json")[-1].split("```")[0])
-    except (ValueError, IndexError):
-        return {}
-    return block if isinstance(block, dict) else {}
+        block = json.loads(fenced.split(_FENCE_CLOSE, 1)[0])
+    except ValueError:
+        return None
+    return block if isinstance(block, dict) else None
+
+
+def _block(body: object) -> Mapping:
+    return machine_block(str(body or "")) or {}
 
 
 def _names(labels: object) -> list[str]:
@@ -287,39 +251,8 @@ def adoptable(issue: Mapping, project: str, key: str) -> bool:
         return False
     if not any(name.startswith(KEY_LABEL_PREFIX) for name in _names(issue.get("labels"))):
         return False
-    block = _machine_block(str(issue.get("body") or ""))
+    block = _block(issue.get("body"))
     return block.get("project") == project and block.get("key") == key
-
-
-# -- the contract value ----------------------------------------------------------------------------
-
-def _digest(section: str) -> str:
-    section = _WAS.sub(r"\1", section)
-    return hashlib.sha256(" ".join(_IDENT.sub("#", section).split()).encode()).hexdigest()
-
-
-def _entry_digests(body: str) -> list[str]:
-    text = (body or "").replace("\r\n", "\n")
-    _, found, rest = text.partition("## Contract")
-    section = rest.split(_AFTER_CONTRACT, 1)[0] if found else ""
-    parts = _ENTRY_HEAD.split(section)
-    return [_digest(parts[0])] + sorted(_digest(parts[i + 1]) for i in range(1, len(parts) - 1, 2))
-
-
-def _write_paths(body: str) -> list[str]:
-    text = (body or "").replace("\r\n", "\n")
-    _, found, rest = text.partition(_AFTER_CONTRACT)
-    return sorted(_WRITE_PATH.findall(rest.split("\n## ", 1)[0])) if found else []
-
-
-def _contract_of(body: str) -> str:
-    return CONTRACT_PREFIX + hashlib.sha256("\n".join(_entry_digests(body) + _write_paths(body)).encode()).hexdigest()
-
-
-def _contract_moved(recorded: object, issue_body: str, ticket_body: str) -> bool:
-    if isinstance(recorded, str) and recorded.startswith(CONTRACT_PREFIX):
-        return recorded != _contract_of(ticket_body)
-    return not issue_body or _contract_of(issue_body) != _contract_of(ticket_body)
 
 
 # -- answers ---------------------------------------------------------------------------------------
@@ -585,7 +518,6 @@ class _Ship:
         self.repo = str(inputs.repo)
         self.base = f"/repos/{self.repo}"
         self.cut: Mapping = inputs.cut or {}
-        self.units: Mapping = self.cut.get("units") or {}
         self.edges: dict[str, tuple[str, ...]] = {
             k: tuple(v or ()) for k, v in (self.cut.get("edges") or {}).items()}
         order = [k for wave in inputs.cut_waves for k in wave]
@@ -722,7 +654,7 @@ class _Ship:
             labels = _names(item.get("labels"))
             if not any(name.startswith(KEY_LABEL_PREFIX) for name in labels):
                 continue
-            block = _machine_block(str(item.get("body") or ""))
+            block = _block(item.get("body"))
             if block.get("project") != self.inputs.project or not block.get("key"):
                 continue
             ours.setdefault(str(block["key"]), []).append(item)
@@ -733,10 +665,10 @@ class _Ship:
 
     def adopt_record(self, issue: Mapping) -> dict:
         """A record for an issue this unit made but did not record; its fingerprint is unknown."""
-        block = _machine_block(str(issue.get("body") or ""))
+        block = _block(issue.get("body"))
         record = {"id": issue.get("id"), "number": issue.get("number"),
                   "url": str(issue.get("html_url") or issue.get("url") or ""), "fingerprint": "",
-                  "contract": _contract_of(str(issue.get("body") or "")), "batch": block.get("batch"),
+                  "contract": contract_of(str(issue.get("body") or "")), "batch": block.get("batch"),
                   "labels": [label for label in _names(issue.get("labels")) if label not in self.pickup]}
         follow = _FOLLOW_TITLE.search(str(issue.get("title") or ""))
         if follow:
@@ -774,11 +706,15 @@ class _Ship:
         self.lists["held"] = [key for key in missing if key not in allowed]
         return [key for key in missing if key in allowed]
 
-    def ticket(self, key: str) -> tuple[str, str, list[str], str]:
-        unit = self.units[key]
+    def ticket(self, key: str) -> Ticket | None:
+        """The unit's ticket, or None with the render refusal put on failed."""
+        try:
+            ticket = ticket_of(key, self.inputs)
+        except RenderRefused as refused:
+            self.lists["failed"].append({"key": key, "reason": SHIP_FAILURE_PREFIXES[0] + refused.text})
+            return None
         self.rendered.add(key)
-        return (title_of(key, unit), body_of(key, unit, self.inputs), labels_of(key, unit, self.inputs),
-                _fingerprint(key, unit, self.inputs))
+        return ticket
 
     def withdraw(self) -> None:
         if self.only is not None:
@@ -814,22 +750,20 @@ class _Ship:
             self.lists["withdrawn"].append({"key": key, "number": number})
             self.issues.pop(key, None)
 
-    def edit(self) -> list[tuple[str, int, tuple[str, str, list[str], str], dict]]:
+    def edit(self) -> list[tuple[str, int, Ticket, dict]]:
         """Edit what changed; return the follow-ups to open, as (key, of, ticket, tree)."""
-        follow: list[tuple[str, int, tuple[str, str, list[str], str], dict]] = []
+        follow: list[tuple[str, int, Ticket, dict]] = []
         for key in self.order:
             if key not in self.live or not self.in_scope(key):
                 continue
             self.at("editing")
             recorded = self.live[key]
             number = _number(recorded)
-            try:
-                ticket = self.ticket(key)
-            except (KeyError, TypeError, ValueError) as exc:
-                self.lists["failed"].append({"key": key, "reason": SHIP_FAILURE_PREFIXES[0] + str(exc)})
+            ticket = self.ticket(key)
+            if ticket is None:
                 self.frozen.add(key)
                 continue
-            body, fingerprint = ticket[1], ticket[3]
+            body, fingerprint = ticket.body, ticket.fingerprint
             if fingerprint == recorded.get("fingerprint"):
                 self.lists["skipped"].append({"key": key, "number": number, "url": recorded.get("url", ""),
                                               "reason": UNCHANGED_SKIP.format(number=number)})
@@ -847,8 +781,8 @@ class _Ship:
                 continue
             why, state = self.look(key)
             if why is not None and state.get("state") == "closed":
-                moved = _contract_moved(recorded.get("contract"), str(state.get("body") or ""), body)
-                if not moved or state.get("state_reason") != "completed":
+                moved = contract_of(body) != recorded.get("contract")
+                if not moved or state.get("state_reason") != COMPLETED:
                     self.lists["settled"].append({"key": key, "number": number,
                                                   "reason": f"context changed, contract did not: {why}"})
                     self.settle(key, fingerprint, state)
@@ -879,9 +813,9 @@ class _Ship:
                 f"as it now stands. If what #{of} merged already satisfies it, close this as already "
                 "satisfied.\n\n" + body)
 
-    def write(self, key: str, ticket: tuple[str, str, list[str], str], state: Mapping) -> None:
+    def write(self, key: str, ticket: Ticket, state: Mapping) -> None:
         """Edit an untouched open issue in place; labels by difference, never by replacement."""
-        title, body, labels, fingerprint = ticket
+        title, body, labels, fingerprint = ticket.title, ticket.body, ticket.labels, ticket.fingerprint
         mine = self.issues[key]
         number = _number(mine)
         of = mine.get("follow_up_of")
@@ -905,48 +839,46 @@ class _Ship:
             self.frozen.add(key)
             return
         self.after(key, "edited")
-        self.issues[key] = {**mine, "fingerprint": fingerprint, "contract": _contract_of(ticket[1]),
+        self.issues[key] = {**mine, "fingerprint": fingerprint, "contract": contract_of(ticket.body),
                             "batch": self.inputs.next_seq, "labels": list(labels)}
         if not any(e["key"] == key for e in self.lists["edited"]):
             self.lists["edited"].append({"key": key, "number": number, "url": mine.get("url", "")})
 
-    def create(self, follow: list[tuple[str, int, tuple[str, str, list[str], str], dict]],
-               missing: list[str]) -> None:
+    def create(self, follow: list[tuple[str, int, Ticket, dict]], missing: list[str]) -> None:
         for key, of, ticket, tree in follow:
             self.at("creating")
             self.read(of)
-            title, body = self.follow_up_text(ticket[0], ticket[1], of)
+            title, body = self.follow_up_text(ticket.title, ticket.body, of)
             if len(body) > BODY_LIMIT:
                 self.lists["failed"].append({"key": key, "reason": FOLLOW_UP_TOO_LARGE.format(number=of, n=len(body))})
                 self.frozen.add(key)
                 continue
             answer, problem = self.call.send("POST", f"{self.base}/issues",
-                                             {"title": title, "body": body, "labels": list(ticket[2])})
+                                             {"title": title, "body": body, "labels": list(ticket.labels)})
             if problem is not None or answer is None or not isinstance(answer.body, dict):
                 self.lists["failed"].append({"key": key, "reason": SHIP_FAILURE_PREFIXES[3].format(number=of)
                                              + str(problem)})
                 self.frozen.add(key)
                 continue
             issue = answer.body
-            self.check_labels(key, issue, ticket[2])
+            self.check_labels(key, issue, ticket.labels)
             url = str(issue.get("html_url") or "")
             self.issues[key] = {"id": issue.get("id"), "number": issue.get("number"), "url": url,
-                                "fingerprint": ticket[3], "contract": _contract_of(ticket[1]),
-                                "batch": self.inputs.next_seq, "labels": list(ticket[2]), "follow_up_of": of,
+                                "fingerprint": ticket.fingerprint, "contract": contract_of(ticket.body),
+                                "batch": self.inputs.next_seq, "labels": list(ticket.labels), "follow_up_of": of,
                                 **tree}
             self.lists["follow_ups"].append({"key": key, "title": title, "number": issue.get("number"), "url": url,
-                                             "follow_up_of": of, "labels": list(ticket[2])})
+                                             "follow_up_of": of, "labels": list(ticket.labels)})
             if self.inputs.lineage_keyed:
                 self.link(key)
         if self.inputs.kind == "delegated_ship":
             return
         for key in missing:
             self.at("creating")
-            try:
-                title, body, labels, fingerprint = self.ticket(key)
-            except (KeyError, TypeError, ValueError) as exc:
-                self.lists["failed"].append({"key": key, "reason": SHIP_FAILURE_PREFIXES[0] + str(exc)})
+            made = self.ticket(key)
+            if made is None:
                 continue
+            title, body, labels, fingerprint = made.title, made.body, made.labels, made.fingerprint
             if len(body) > BODY_LIMIT:
                 self.lists["skipped"].append({"key": key, "reason": TOO_LARGE.format(n=len(body))})
                 continue
@@ -961,7 +893,7 @@ class _Ship:
             self.check_labels(key, issue, labels)
             url = str(issue.get("html_url") or "")
             self.issues[key] = {"id": issue.get("id"), "number": issue.get("number"), "url": url,
-                                "fingerprint": fingerprint, "contract": _contract_of(body),
+                                "fingerprint": fingerprint, "contract": contract_of(body),
                                 "batch": self.inputs.next_seq, "labels": list(labels)}
             self.lists["created"].append({"key": key, "title": title, "number": issue.get("number"), "url": url,
                                           "labels": list(labels)})
@@ -1134,7 +1066,7 @@ class _Ship:
                         if state is None:
                             why = f"#{number} could not be read to check it: {problem}"
                         else:
-                            carried = _machine_block(str(state.get("body") or "")).get("key") or blocker
+                            carried = _block(state.get("body")).get("key") or blocker
                             if state.get("state") == "open" or (
                                     state.get("state_reason") == "completed" and carried == blocker):
                                 why = None
@@ -1258,8 +1190,7 @@ def rollback_plan(inputs: RollbackInputs, sender: Sender, run: Run, runs: RunReg
               "skipped": skipped,
               "counts": {"targeted": len(order), "closed": len(closed), "failed": len(failed),
                          "skipped": len(skipped)}}
-    undone = sorted({int(targets[k]["batch"]) for k in closed
-                     if isinstance(targets[k].get("batch"), int) and not isinstance(targets[k]["batch"], bool)})
-    line = {"kind": _ROLLBACK, "seq": inputs.next_seq, "cut_seq": cut_seq, "repo": repo, "undone": undone,
+    line = {"kind": _ROLLBACK, "seq": inputs.next_seq, "cut_seq": cut_seq, "repo": repo,
+            "undone": list(inputs.ship_seqs),
             "closed": closed, "failed": list(failed)}
     return PlanOutcome(result, (line,))
