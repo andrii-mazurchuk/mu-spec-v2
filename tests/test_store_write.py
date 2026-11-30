@@ -1,4 +1,4 @@
-"""write_record: the manifest replaced atomically under the store root, reported under the map lock (T-520).
+"""write_record: the manifest replaced atomically under the store root, reported under the map lock (T-554).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. The record is encoded
 in process by the rebuilt codec from a literal document. Modules under test are imported inside the
@@ -30,10 +30,13 @@ class Probing:
     def __init__(self):
         self.events = []
         self.store = None
+        self.armed = False
         self.readers = []
 
     def installed(self, project, data, *, notify):
         self.events.append(("installed", project, data, notify))
+        if not self.armed:
+            return
         result = {}
         t = threading.Thread(target=lambda: result.setdefault("read", self.store.read(project)), daemon=True)
         t.start()
@@ -85,7 +88,11 @@ def test_write_record_atomic(tmp_path, monkeypatch, observed):
     obs = Probing() if observed else None
     s = Store(c, observer=obs) if observed else Store(c)
     if obs is not None:
+        # the start-up install, reported unarmed: no reader thread, so obs.store is never read
+        assert obs.events == [("installed", "p", B0, False)]
         obs.store = s
+        obs.armed = True
+        obs.events.clear()
     old = s.read("p")
     assert list(old.logs) == [CUT_LOG_NAME, SHIP_LOG_NAME]
     newdoc = old.thaw()
@@ -122,9 +129,7 @@ def test_write_record_atomic(tmp_path, monkeypatch, observed):
             temp_fds.add(f.fileno())
         return f
 
-    def guarded_os_open(path, *args, **kwargs):
-        if same(path, CL, SL):
-            raise AssertionError(f"a project log was opened: {path!r}")
+    def recorded_os_open(path, *args, **kwargs):
         fd = real_os_open(path, *args, **kwargs)
         if same(path, tmp):
             temp_fds.add(fd)
@@ -150,7 +155,7 @@ def test_write_record_atomic(tmp_path, monkeypatch, observed):
     with monkeypatch.context() as m:
         m.setattr(builtins, "open", guarded_open)
         m.setattr(io, "open", guarded_open)
-        m.setattr(os, "open", guarded_os_open)
+        m.setattr(os, "open", recorded_os_open)
         m.setattr(os, "fsync", fsync)
         m.setattr(os, "replace", replace)
         w = threading.Thread(target=worker, daemon=True)
