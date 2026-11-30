@@ -1,127 +1,27 @@
-"""Idempotency keys: a replay survives a restart, and body variants answer as the running unit does.
+"""Idempotency keys answer as on the running unit: body variants call for call, a replay after a restart,
+a torn final key line, and the key log written (T-557).
 
-The running unit is the install at MU_SPEC_REFERENCE_INSTALL; the rebuilt unit is this repository.
-Each is started as a process from its own install root with the start check's argument list and
-called over HTTP on 127.0.0.1; each tool's route comes from the unit's own tool discovery. Modules
-under test are imported inside the test, so a module not yet written fails only the tests that
-need it.
+A differential test: neither unit is imported by this process. The inputs come from S-519's
+acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
+a copy restored from the staged store, and reached only through S-519's call at the routes GET /tools
+lists. Values that are times of call agree when each lies in its own run's clock window. Modules
+under test are imported inside the test, so a module not yet written fails only the tests that need
+it.
 """
 
 import http.client
 import json
-import os
-import socket
-import subprocess
+import re
 import sys
 import time
-from pathlib import Path
 
-import pytest
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-REFERENCE_VAR = "MU_SPEC_REFERENCE_INSTALL"
-HOST = "127.0.0.1"
-DEFAULT_PORT = 9006
-START_WINDOW_S = 20.0
-STOP_WINDOW_S = 15.0
-CALL_TIMEOUT_S = 30.0
-POLL_S = 0.1
-# what the interpreter itself needs to run on the host; the same for both units
-PASS_THROUGH = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
-ROUTE_FIELDS = ("route", "path", "url", "endpoint")
-ACTOR = "a"
-
-
-def reference_install() -> str:
-    root = os.environ.get(REFERENCE_VAR)
-    if not root:
-        pytest.fail(f"{REFERENCE_VAR} is not set: it must name the running unit's install root")
-    return root
-
-
-def port_is_free(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        try:
-            s.bind((HOST, port))
-        except OSError:
-            return False
-    return True
-
-
-def free_high_port() -> int:
-    while True:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind((HOST, 0))
-            port = s.getsockname()[1]
-        if 1024 < port < 65536 and port != DEFAULT_PORT:
-            return port
-
-
-def listens(port: int) -> bool:
-    try:
-        with socket.create_connection((HOST, port), timeout=POLL_S * 5):
-            return True
-    except OSError:
-        return False
-
-
-class Unit:
-    """One unit process serving one state directory on one port."""
-
-    def __init__(self, install_root: str, state_dir: Path, cwd: Path) -> None:
-        from startcheck.runner import BOOTSTRAP
-
-        from mu_spec.outside import ENV_NAMES
-
-        self.port = free_high_port()
-        self.base = f"{HOST}:{self.port}"
-        env = {name: os.environ[name] for name in PASS_THROUGH if name in os.environ}
-        env.update({ENV_NAMES["state_dir"]: str(state_dir), ENV_NAMES["host"]: HOST,
-                    ENV_NAMES["port"]: str(self.port)})
-        self.err_path = cwd / f"unit-{self.port}.err"
-        with open(self.err_path, "wb") as err:
-            self.proc = subprocess.Popen(
-                (sys.executable, "-I", "-c", BOOTSTRAP, install_root),
-                cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-            )
-        deadline = time.monotonic() + START_WINDOW_S
-        while not listens(self.port):
-            if self.proc.poll() is not None or time.monotonic() > deadline:
-                self.stop()
-                pytest.fail(f"unit at {install_root} did not listen on {self.port}: {self.stderr()!r}")
-            time.sleep(POLL_S)
-
-    def stderr(self) -> str:
-        try:
-            return self.err_path.read_text("utf-8", "replace")
-        except OSError:
-            return ""
-
-    def stop(self) -> None:
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=STOP_WINDOW_S)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-        deadline = time.monotonic() + STOP_WINDOW_S
-        while not port_is_free(self.port):
-            if time.monotonic() > deadline:
-                pytest.fail(f"port {self.port} is still taken after the unit stopped")
-            time.sleep(POLL_S)
-
-
-def http_request(base: str, method: str, path: str, body: bytes | None = None) -> tuple[int, bytes]:
-    host, port = base.rsplit(":", 1)
-    conn = http.client.HTTPConnection(host, int(port), timeout=CALL_TIMEOUT_S)
-    try:
-        headers = {"Content-Type": "application/json"} if body is not None else {}
-        conn.request(method, path, body=body, headers=headers)
-        answer = conn.getresponse()
-        return answer.status, answer.read()
-    finally:
-        conn.close()
+START_VARIANT = "hhhhhh"  # every value healthy, reached on HEALTHY_PORT
+ACTOR = "keys-diff"
+F = "keys-diff"
+KEY_LOG = "idempotency.jsonl"  # KEY_LOG_NAME (S-554), the project's key log
+NO_ANSWER = ("no answer",)
+INTENT_ID = re.compile(r"^I-\d+$")
+MESSAGE = re.compile(r"^msg-\d+$")
 
 
 def decode(raw: bytes) -> object:
@@ -131,138 +31,221 @@ def decode(raw: bytes) -> object:
         return None
 
 
-def tool_route(base: str, tool: str) -> tuple[str, str]:
-    """(method, path) for one tool, as the unit's tool discovery names it."""
-    status, raw = http_request(base, "GET", "/tools")
-    listing = decode(raw)
-    assert status == 200, f"GET /tools answered {status}: {raw!r}"
-    if isinstance(listing, dict) and isinstance(listing.get("tools"), (list, dict)):
-        listing = listing["tools"]
-    if isinstance(listing, dict):
-        spec = listing.get(tool)
-    else:
-        spec = next((t for t in listing or () if isinstance(t, dict) and t.get("name") == tool), None)
-    assert spec is not None, f"GET /tools names no tool {tool!r}: {raw!r}"
-    method = str(spec.get("method", "POST")).upper() if isinstance(spec, dict) else "POST"
-    route = next((spec[f] for f in ROUTE_FIELDS if isinstance(spec, dict) and isinstance(spec.get(f), str)),
-                 f"/tools/{tool}")
-    return method, route
+def strings(doc: object):
+    if isinstance(doc, str):
+        yield doc
+    elif isinstance(doc, dict):
+        for k, v in doc.items():
+            yield from strings(k)
+            yield from strings(v)
+    elif isinstance(doc, list):
+        for v in doc:
+            yield from strings(v)
 
 
-def call(base: str, tool: str, args: dict) -> tuple[int, bytes, object]:
-    """Call one tool with args sent as a JSON object: (status, body bytes, decoded body)."""
-    method, route = tool_route(base, tool)
-    status, raw = http_request(base, method, route, json.dumps(args).encode("utf-8"))
-    return status, raw, decode(raw)
+def listing(raw: bytes) -> list:
+    doc = decode(raw)
+    lists = [v for v in doc.values() if isinstance(v, list)] if isinstance(doc, dict) else [doc]
+    assert len(lists) == 1 and isinstance(lists[0], list), f"the answer holds no single listing: {raw!r}"
+    return lists[0]
 
 
-def admitted(status: int, body: object) -> bool:
-    return 200 <= status < 300 and isinstance(body, dict) and "created" in body
+# --- the clock rule ---------------------------------------------------------------------------
+
+def _load(text: bytes) -> object:
+    return json.loads(text, object_pairs_hook=lambda pairs: ("obj", pairs),
+                      parse_int=lambda t: ("num", t), parse_float=lambda t: ("num", t))
 
 
-def request_id(body: object) -> object:
-    if isinstance(body, dict):
-        for field in ("request_id", "id"):
-            if field in body:
-                return body[field]
-        created = body.get("created")
-        if isinstance(created, list) and len(created) == 1:
-            return created[0]
-    pytest.fail(f"post_request answer names no request id: {body!r}")
+def _in(window: tuple[float, float], number: str) -> bool:
+    return window[0] <= float(number) <= window[1]
 
 
-def seed_project(base: str) -> tuple[object, object]:
-    """Project 'p' holding one intent entry I; returns (request id, I's id)."""
-    status, raw, body = call(base, "post_request",
-                             {"type": "initiate", "title": "keys project", "project": "p", "actor": ACTOR})
-    assert 200 <= status < 300, f"post_request refused at {base}: {status} {raw!r}"
-    rid = request_id(body)
-    status, raw, body = call(base, "create_project", {"project": "p", "in_response_to": rid, "actor": ACTOR})
-    assert 200 <= status < 300, f"create_project refused at {base}: {status} {raw!r}"
-    status, raw, body = call(base, "submit_amendment", {
-        "project": "p", "in_response_to": rid, "actor": ACTOR,
-        "entries": [{"layer": "I", "title": "keys intent", "body": "the intent the behaviour serves"}],
-    })
-    assert admitted(status, body) and body["created"], f"seeding intent refused at {base}: {status} {raw!r}"
-    return rid, body["created"][0]
+def _walk(x: object, y: object, wx, wy) -> bool:
+    if isinstance(x, tuple) and isinstance(y, tuple):
+        if x[0] == "num" and y[0] == "num":
+            return x[1] == y[1] or (_in(wx, x[1]) and _in(wy, y[1]))
+        if x[0] == "obj" and y[0] == "obj":
+            return ([k for k, _ in x[1]] == [k for k, _ in y[1]]
+                    and all(_walk(a, b, wx, wy) for (_, a), (_, b) in zip(x[1], y[1])))
+        return False
+    if isinstance(x, list) and isinstance(y, list):
+        return len(x) == len(y) and all(_walk(a, b, wx, wy) for a, b in zip(x, y))
+    return type(x) is type(y) and x == y
 
 
-def amendment(rid: object, intent: object, key: str) -> dict:
-    return {
-        "project": "p", "in_response_to": rid, "actor": ACTOR,
-        "entries": [{"layer": "B", "title": "keys behaviour", "body": "a behaviour deriving from the intent",
-                     "derives_from": [intent]}],
-        "idempotency_key": key,
-    }
+def agree(a: bytes, b: bytes, wa, wb) -> bool:
+    """Two JSON texts agree when equal, or equal but for numbers each in its own run's clock window."""
+    if a == b:
+        return True
+    try:
+        return _walk(_load(a), _load(b), wa, wb)
+    except ValueError:
+        return False
 
 
-def variants(body: dict) -> list[tuple[str, dict]]:
-    """The bodies sent second under A's key, each a variant of A."""
-    reordered = {k: body[k] for k in reversed(list(body))}
-    reordered["entries"] = [{k: e[k] for k in reversed(list(e))} for e in body["entries"]]
-    trailing = dict(body, entries=[dict(e, body=e["body"] + " ") for e in body["entries"]])
+def agree_lines(a: bytes, b: bytes, wa, wb) -> bool:
+    la, lb = a.split(b"\n"), b.split(b"\n")
+    return len(la) == len(lb) and all(agree(x, y, wa, wb) for x, y in zip(la, lb))
+
+
+def answers_agree(x: tuple, y: tuple, wx, wy) -> bool:
+    if x == NO_ANSWER or y == NO_ANSWER:
+        return x == y
+    return x[0] == y[0] and agree(x[1], y[1], wx, wy)
+
+
+# --- the units --------------------------------------------------------------------------------
+
+class Tools:
+    """The started unit's tools, as its GET /tools lists them, each called with a JSON body."""
+
+    def __init__(self, call, fill, port: int):
+        self.call, self.fill, self.port = call, fill, port
+        status, raw = call(port, "GET", "/tools", None)
+        assert status == 200, f"GET /tools answered {status}: {raw!r}"
+        self.tools = {t["name"]: t for t in decode(raw)["tools"]}
+
+    def __call__(self, name: str, args: dict) -> tuple:
+        """(status, body bytes), or NO_ANSWER when the connection closes before a status line."""
+        spec = self.tools[name]
+        params = re.findall(r"\{(\w+)\}", spec["path"])
+        path = self.fill(spec["path"], {p: str(args[p]) for p in params})
+        rest = {k: v for k, v in args.items() if k not in params}
+        method = spec["method"].upper()
+        try:
+            return self.call(self.port, method, path, rest if rest or method != "GET" else None)
+        except http.client.RemoteDisconnected:
+            return NO_ANSWER
+
+    def ok(self, name: str, **args: object) -> bytes:
+        if "actor" in self.tools[name].get("input_schema", {}).get("properties", {}):
+            args.setdefault("actor", ACTOR)
+        answer = self(name, args)
+        assert answer != NO_ANSWER and 200 <= answer[0] < 300, f"{name} {args!r} answered {answer!r}"
+        return answer[1]
+
+
+def variants(a: dict) -> list[dict]:
+    """V1 to V7, each a variant of A."""
+    entry = a["entries"][0]
     return [
-        ("field order", reordered),
-        ("another actor", dict(body, actor="b")),
-        ("dry_run true", dict(body, dry_run=True)),
-        ("dry_run false", dict(body, dry_run=False)),
-        ("trailing space", trailing),
-        ("same body", dict(body)),
+        dict(reversed(list(a.items()))),
+        dict(a, actor="someone-else"),
+        dict(a, full=True),
+        dict(a, dry_run=True),
+        dict(a, dry_run=False),
+        dict(a, entries=[dict(entry, title="kd ")]),
+        dict(a),
     ]
 
 
-def test_keys_after_restart_and_body_variants(tmp_path):
-    from mu_spec import codec
+def test_keys_after_restart_and_body_variants(request, tmp_path, record_property):
+    # S-519's session fixture, looked up in the test; its helpers are taken from the conftest module
+    # that defined it, whatever name pytest imported that module under
+    inputs = request.getfixturevalue("acceptance_inputs")
+    conftest = sys.modules[type(inputs).__module__]
+    call, fill = conftest.call, conftest.fill
 
-    running_root = reference_install()
-    rebuilt_root = str(REPO_ROOT)
+    from unitcheck.session import open_session
 
-    # 1. on the rebuilt unit, a replay survives a restart on the same directory
-    state = tmp_path / "restart"
-    (state / "projects").mkdir(parents=True)
-    record = codec.record_path(state, "p")
-    unit = Unit(rebuilt_root, state, tmp_path)
+    from startcheck.ownenv import own_env
+    from startcheck.runner import STORE, UnitCommand, restore, start, stop
+
+    root = tmp_path / "check"
+    root.mkdir()
+    PL = root / STORE / "projects"
+    KL = PL / F / KEY_LOG
+    env = own_env()
+    session = open_session(env)
+    installs = {"running": inputs.running_install, "rebuilt": inputs.rebuilt_install}
+
+    def started(label: str):
+        unit = start(UnitCommand(label, installs[label]), START_VARIANT, str(root), env, session.launcher())
+        if unit.outcome != "listening" or unit.port is None:
+            stop(unit)
+            raise AssertionError((label, unit.outcome, unit.stderr))
+        return unit
+
+    P = None
+    seen = {}
     try:
-        rid, intent = seed_project(unit.base)
-        body_a = amendment(rid, intent, "kr")
-        status, raw, first = call(unit.base, "submit_amendment", body_a)
-        assert admitted(status, first), f"A refused: {status} {raw!r}"
-        assert "replayed" not in first, raw
-        before = Path(record).read_bytes()
+        for label in ("running", "rebuilt"):
+            restore(str(root), inputs.staged_store, inputs.pristine_prompts)
+            w0 = time.time()
+            unit = started(label)
+            try:
+                tool = Tools(call, fill, unit.port)
+                if P is None:
+                    names = [p if isinstance(p, str) else p["name"] for p in listing(tool.ok("list_projects"))]
+                    assert names, "the running unit lists no project"
+                    P = names[0]
+                raw = tool.ok("post_request", type="initiate", title="keys diff", project=F)
+                mid = next((s for s in strings(decode(raw)) if MESSAGE.match(s)), None)
+                assert mid is not None, f"post_request names no request: {raw!r}"
+                tool.ok("fork_project", project=P, name=F, in_response_to=mid)
+                I0 = next((s for s in strings(decode(tool.ok("get_spine", project=F))) if INTENT_ID.match(s)), None)
+                assert I0 is not None, f"{F}'s spine names no intent entry"
+                A = {"project": F, "in_response_to": mid, "actor": ACTOR,
+                     "entries": [{"layer": "B", "title": "kd", "derives_from": [I0]}]}
+                pairs = []
+                for n, v in enumerate(variants(A), 1):
+                    key = f"kv-{n}"
+                    first = tool("submit_amendment", dict(A, idempotency_key=key))
+                    second = tool("submit_amendment", dict(v, idempotency_key=key))
+                    pairs.append((first, second))
+                r1 = tool("submit_amendment", dict(A, idempotency_key="kr"))
+            finally:
+                stop(unit)
+            assert KL.is_file(), f"{label}: {F} holds no key log after its keyed writes"
+            data = KL.read_bytes()
+            assert data.endswith(b"\n"), f"{label}: the key log does not end in a line terminator: {data[-80:]!r}"
+            KL.write_bytes(data[:-1])
+            KLb = KL.read_bytes()
+            unit = started(label)
+            try:
+                tool = Tools(call, fill, unit.port)
+                r2 = tool("submit_amendment", dict(A, idempotency_key="kr"))
+                r3 = tool("submit_amendment", dict(A, idempotency_key="kv-7"))
+            finally:
+                stop(unit)
+            w1 = time.time()
+            seen[label] = {"pairs": pairs, "r": (r1, r2, r3), "KLb": KLb, "KLa": KL.read_bytes(),
+                           "window": (w0 - 1, w1 + 1)}
     finally:
-        unit.stop()
-    unit = Unit(rebuilt_root, state, tmp_path)
-    try:
-        status, raw, replay = call(unit.base, "submit_amendment", body_a)
-        assert isinstance(replay, dict) and replay.get("replayed") is True, f"{status} {raw!r}"
-        rest = {k: v for k, v in replay.items() if k != "replayed"}
-        assert list(rest.items()) == list(first.items()), raw
-        assert Path(record).read_bytes() == before
-    finally:
-        unit.stop()
+        session.close()
 
-    # 2. two copies of one project, one per unit; every variant answers the same on both
-    units = []
-    try:
-        for name, root in (("running", running_root), ("rebuilt", rebuilt_root)):
-            copy = tmp_path / name
-            (copy / "projects").mkdir(parents=True)
-            units.append(Unit(root, copy, tmp_path))
-        seeded = [seed_project(u.base) for u in units]
-        assert seeded[0] == seeded[1], f"seeding differs: running={seeded[0]!r} rebuilt={seeded[1]!r}"
-        rid, intent = seeded[0]
+    run, reb = seen["running"], seen["rebuilt"]
+    wr, wb = run["window"], reb["window"]
 
-        for n in range(len(variants(amendment(rid, intent, "kv")))):
-            body_a = amendment(rid, intent, f"kv-{n}")
-            label, body_v = variants(body_a)[n]
-            answers = [(call(u.base, "submit_amendment", body_a), call(u.base, "submit_amendment", body_v))
-                       for u in units]
-            (run_first, run_second), (reb_first, reb_second) = answers
-            seen = f"variant {label!r}: running={run_second[:2]!r} rebuilt={reb_second[:2]!r}"
-            assert admitted(run_first[0], run_first[2]), f"A refused by the running unit: {run_first[:2]!r}"
-            assert reb_first[:2] == run_first[:2], f"variant {label!r} first answers: {run_first[:2]!r} {reb_first[:2]!r}"
-            assert reb_second[0] == run_second[0], seen
-            assert reb_second[1] == run_second[1], seen
-    finally:
-        for u in units:
-            u.stop()
+    # 4. which variants the running unit replays and which it refuses, reported only
+    report = {}
+    for n in (1, 2, 3, 5):
+        second = run["pairs"][n - 1][1]
+        doc = decode(second[1]) if second != NO_ANSWER else None
+        report[f"V{n}"] = ("replayed" if isinstance(doc, dict) and doc.get("replayed") is True
+                           else "409" if second[0] == 409 else repr(second[:1]))
+    record_property("running_variants", json.dumps(report))
+    print(f"running unit on the body variants: {report}")
+
+    # 2. preconditions on the running unit's answers
+    for n, (first, _) in enumerate(run["pairs"], 1):
+        assert first != NO_ANSWER and 200 <= first[0] < 300, f"A under kv-{n}: {first!r}"
+    assert run["r"][0] != NO_ANSWER and 200 <= run["r"][0][0] < 300, f"A under kr: {run['r'][0]!r}"
+    v4, v6, v7 = (run["pairs"][n - 1][1] for n in (4, 6, 7))
+    assert v7 != NO_ANSWER and (decode(v7[1]) or {}).get("replayed") is True, f"V7: {v7!r}"
+    assert v6 != NO_ANSWER and v6[0] == 409, f"V6: {v6!r}"
+    assert v4 != NO_ANSWER and v4[0] == 200, f"V4: {v4!r}"
+    v4_doc = decode(v4[1])
+    assert isinstance(v4_doc, dict) and "admitted" in v4_doc and "replayed" not in v4_doc, f"V4: {v4!r}"
+
+    # 1. every recorded answer agrees, call for call
+    for n, ((rf, rs), (bf, bs)) in enumerate(zip(run["pairs"], reb["pairs"]), 1):
+        assert answers_agree(rf, bf, wr, wb), f"A under kv-{n}: running={rf!r} rebuilt={bf!r}"
+        assert answers_agree(rs, bs, wr, wb), f"V{n} under kv-{n}: running={rs!r} rebuilt={bs!r}"
+    for name, x, y in zip(("r1", "r2", "r3"), run["r"], reb["r"]):
+        assert answers_agree(x, y, wr, wb), f"{name}: running={x!r} rebuilt={y!r}"
+
+    # 3. the key logs: the same torn form, then equal line for line
+    assert run["KLb"].count(b"\n") == reb["KLb"].count(b"\n"), (run["KLb"], reb["KLb"])
+    assert agree_lines(run["KLa"], reb["KLa"], wr, wb), (run["KLa"], reb["KLa"])
