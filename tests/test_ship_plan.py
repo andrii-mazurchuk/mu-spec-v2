@@ -1,14 +1,16 @@
-"""mu_spec.ship.plan: Ship's and rollback's fixed request plans, markers and Ship-log reading (T-392..T-398).
+"""mu_spec.ship.plan: Ship's and rollback's fixed request plans, tickets and Ship-log reading.
 
-Every plan runs over a fake Sender that records each (method, path, body) it is handed and answers like a
-small GitHub holding issues in memory, unless the case scripts a request's answer; no request leaves the
-process. The module under test is imported inside each test, so a module not yet written fails only the
-tests that need it.
+T-392, T-396, T-397, T-542, T-558, T-559 and T-560. Every plan runs over a fake Sender that records each
+(method, path, body) it is handed and answers like a small GitHub holding issues in memory, unless the case
+scripts a request's answer; no request leaves the process. Every expected title, body and label list is
+ticket_of's, which renders through mu_spec.ship.render; this file renders nothing itself. The modules
+under test are imported inside each test, so a module not yet written fails only the tests that need it.
 """
 
+import dataclasses
 import datetime
-import json
 import re
+from urllib.parse import unquote
 
 import pytest
 
@@ -29,7 +31,7 @@ DEP_PATH = re.compile(r"^/repos/o/r/issues/(\d+)/dependencies/blocked_by/(\d+)$"
 
 
 def gh_issue(number, labels=(), state="open", state_reason=None, title="", body="", **extra):
-    """An issue as GitHub answers it; its id is ten times its number."""
+    """An issue as GitHub answers it; its id is ten times its number unless given."""
     issue = {
         "id": number * 10,
         "number": number,
@@ -50,15 +52,17 @@ class FakeGitHub:
 
     script maps (method, path) to (status, body), an exception to raise, or a list of those taken in turn
     (the last one repeating). Unscripted requests get the default answers: push access, an empty open-issue
-    listing, creates numbered from `numbers` (the k-th create refused 422 when k is in `refuse`), issues
-    read and changed in place, and dependency links kept per blocked issue.
+    listing, creates numbered from `numbers` with ids from `ids` in send order (the k-th create refused 422
+    when k is in `refuse`), issues read and changed in place, and dependency links kept per blocked issue.
     """
 
-    def __init__(self, issues=(), script=None, refuse=(), numbers=(20, 21, 22, 23), links=None):
+    def __init__(self, issues=(), script=None, refuse=(), numbers=(20, 21, 22, 23), ids=(200, 201, 202, 203),
+                 links=None):
         self.issues = {issue["number"]: dict(issue) for issue in issues}
         self.script = dict(script or {})
         self.refuse = set(refuse)
         self.numbers = list(numbers)
+        self.ids = list(ids)
         self.links = {n: list(ids) for n, ids in (links or {}).items()}
         self.creates = 0
         self.sends = []
@@ -92,8 +96,8 @@ class FakeGitHub:
             if self.creates in self.refuse:
                 return 422, {"message": "Validation Failed"}
             number = self.numbers.pop(0)
-            self.issues[number] = gh_issue(
-                number, body.get("labels", ()), title=body.get("title", ""), body=body.get("body", ""))
+            self.issues[number] = gh_issue(number, body.get("labels", ()), title=body.get("title", ""),
+                                           body=body.get("body", ""), id=self.ids.pop(0))
             return 201, self.issues[number]
         if m := ISSUE_PATH.match(path):
             issue = self.issue(int(m.group(1)))
@@ -106,8 +110,6 @@ class FakeGitHub:
             issue["labels"] += [{"name": n} for n in body.get("labels", ()) if n not in names]
             return 200, issue["labels"]
         if method == "DELETE" and (m := LABEL_PATH.match(path)):
-            from urllib.parse import unquote
-
             issue = self.issue(int(m.group(1)))
             issue["labels"] = [label for label in issue["labels"] if label["name"] != unquote(m.group(2))]
             return 200, issue["labels"]
@@ -176,8 +178,16 @@ def roll_back(inputs, fake):
 
 
 def unit_of(anchor, module, entries=None, slices=("core",)):
+    """A stored cut unit."""
     return {"anchor": anchor, "entries": list(entries or [anchor]), "modules": [module], "slices": list(slices),
             "body_bytes": 10}
+
+
+def payload(key, anchor, path=None, slices=("core",)):
+    """A get_work_unit answer for one unit with one entry, the anchor's."""
+    return {"issued": True, "unit": {"key": key, "anchor": anchor, "slices": list(slices)},
+            "entries": [{"id": anchor, "title": "Render", "purpose": "why", "body": "Body."}],
+            "write_set": [path or key + ".py"]}
 
 
 def recorded(number, key, batch=1, fingerprint="f" * 64):
@@ -192,35 +202,17 @@ def creates(fake):
     return [body for method, path, body in fake.sends if (method, path) == ("POST", ISSUES)]
 
 
-def block_span(body):
-    """(start, end) of the json text of the one code block after the last machine heading."""
-    from mu_spec.ship.plan import MACHINE_HEADING
-
-    start = body.rindex(MACHINE_HEADING) + len(MACHINE_HEADING)
-    found = list(re.finditer(r"```json[^\n]*\n(.*?)```", body[start:], re.DOTALL))
-    assert len(found) == 1, f"expected one json code block after the machine heading, got {len(found)}"
-    return start + found[0].start(1), start + found[0].end(1)
-
-
-def machine_block(body):
-    start, end = block_span(body)
-    return json.loads(body[start:end])
-
-
-def with_block(body, **changes):
-    """body with its machine block's fields changed."""
-    start, end = block_span(body)
-    block = {**json.loads(body[start:end]), **changes}
-    return body[:start] + json.dumps(block, indent=2, ensure_ascii=False) + "\n" + body[end:]
+def created(ticket):
+    """The body of the create POST carrying ticket."""
+    return {"title": ticket.title, "body": ticket.body, "labels": list(ticket.labels)}
 
 
 def test_refusals_before_requests():
     from mu_spec.ship.plan import RUN_REASONS, render_value
 
-    key = "S-396 (was S-04)"
     base = {"project": "p", "kind": "person_ship", "repo": "o/r", "token": "t",
-            "cut": {"seq": 1, "members": [key], "units": {key: unit_of(key, "a.py")}, "edges": {key: []}},
-            "cut_waves": ((key,),), "next_seq": 1, "lineage_keyed": True}
+            "cut": {"seq": 1, "members": ["S-4"], "units": {"S-4": unit_of("S-4", "a.py")}, "edges": {"S-4": []}},
+            "cut_waves": (("S-4",),), "next_seq": 1, "lineage_keyed": True}
 
     def refused(script=None, **changes):
         fake = FakeGitHub(script=script)
@@ -276,9 +268,9 @@ def test_refusals_before_requests():
         "-- the consumer admits by label and would ingest nothing. Use a token with push access.")
 
     # 8. a unit not in the cut, decided after the push check
-    out, sends = refused(unit="S-369 (was S-09)")
+    out, sends = refused(unit="S-9")
     assert sends == [("GET", REPO, None)]
-    assert out.result["reason"] == "S-369 (was S-09) is not a work unit of cut 1, so there is nothing to ship for it"
+    assert out.result["reason"] == "S-9 is not a work unit of cut 1, so there is nothing to ship for it"
 
     # 9. render_value is repr of the decoded value
     assert render_value(0) == "0"
@@ -286,33 +278,45 @@ def test_refusals_before_requests():
     assert render_value("x") == "'x'"
 
 
-def adoption_case(kind):
-    from mu_spec.ship.plan import body_of
+def three_unit_inputs(**changes):
+    """The u1, u2, u3 cut at seq 2 (anchors S-1, S-2, S-3), one wave, next_seq 5, a payload per member."""
+    keys = ("u1", "u2", "u3")
+    units = {k: unit_of("S-" + k[1], k + ".py") for k in keys}
+    fields = {"cut": {"seq": 2, "members": list(keys), "units": units, "edges": {k: [] for k in keys}},
+              "cut_waves": (keys,), "lineage_keyed": False, "next_seq": 5,
+              "payloads": {k: payload(k, "S-" + k[1]) for k in keys}, "retired": {}, "completed": frozenset()}
+    fields.update(changes)
+    return ship_inputs(**fields)
 
-    units = {k: unit_of("S-" + k[1], k + ".py") for k in ("u1", "u2", "u3")}
-    inputs = ship_inputs(kind=kind, cut={"seq": 2, "members": ["u1", "u2", "u3"], "units": units,
-                                         "edges": {"u1": [], "u2": [], "u3": []}},
-                         cut_waves=(("u1", "u2", "u3"),), lineage_keyed=False, next_seq=5)
-    seven = gh_issue(7, ["mu-spec:u2", "kind:implementation"], body=body_of("u2", units["u2"], inputs))
-    eight = gh_issue(8, ["mu-spec:u3"], body=body_of("u3", units["u3"], inputs),
+
+def adoption_case(kind):
+    from mu_spec.ship.plan import adoptable, ticket_of
+
+    inputs = three_unit_inputs(kind=kind)
+    seven = gh_issue(7, ["mu-spec:S-2", "kind:implementation"], body=ticket_of("u2", inputs).body)
+    eight = gh_issue(8, ["mu-spec:S-3"], body=ticket_of("u3", inputs).body,
                      pull_request={"url": "https://api.github.com/repos/o/r/pulls/8"})
+    # the fixture separates the two: #7 is adoptable for u2, #8 (a pull request) is not for u3
+    assert adoptable(seven, "p", "u2") is True
+    assert adoptable(eight, "p", "u3") is False
     fake = FakeGitHub(issues=[seven, eight], script={("GET", LISTING): (200, [seven, eight])})
-    return units, inputs, fake, press(inputs, fake)
+    return inputs, fake, press(inputs, fake)
 
 
 def test_adopt_then_create_and_delegated():
-    from mu_spec.ship.plan import ISSUE_FIELDS, body_of, labels_of, title_of
+    from mu_spec.ship.plan import ISSUE_FIELDS, ticket_of
 
     # 1. the person's Ship: push check, one listing page, u2 adopted, u1 then u3 created (#8 is a pull request)
-    units, inputs, fake, out = adoption_case("person_ship")
+    inputs, fake, out = adoption_case("person_ship")
+
+    def T(k):
+        return ticket_of(k, inputs)
+
     assert fake.sends[0] == ("GET", REPO, None)
     assert fake.sends[1] == ("GET", LISTING, None)
     assert not any("page=2" in path for _, path, _ in fake.sends)
-    assert creates(fake) == [
-        {"title": title_of(k, units[k]), "body": body_of(k, units[k], inputs), "labels": labels_of(k, units[k], inputs)}
-        for k in ("u1", "u3")
-    ]
-    assert all(body["title"] != title_of("u2", units["u2"]) for body in creates(fake))
+    assert creates(fake) == [created(T("u1")), created(T("u3"))]
+    assert all(body["title"] != T("u2").title for body in creates(fake))
     assert out.result["emitted"] is True
     assert [(a["key"], a["number"]) for a in out.result["adopted"]] == [("u2", 7)]
     assert out.result["batch"] == 5
@@ -328,11 +332,12 @@ def test_adopt_then_create_and_delegated():
     assert line["issues"]["u3"]["number"] == 21
     assert line["issues"]["u2"]["number"] == 7
     assert line["issues"]["u1"]["batch"] == 5
+    assert line["issues"]["u1"]["fingerprint"] == T("u1").fingerprint
     for key, issue in line["issues"].items():
         assert list(issue)[:len(ISSUE_FIELDS)] == list(ISSUE_FIELDS), key
 
     # 3. a delegated run adopts the same way and creates nothing
-    units, inputs, fake, out = adoption_case("delegated_ship")
+    inputs, fake, out = adoption_case("delegated_ship")
     assert fake.sends[0] == ("GET", REPO, None)
     assert fake.sends[1] == ("GET", LISTING, None)
     assert creates(fake) == []
@@ -342,23 +347,29 @@ def test_adopt_then_create_and_delegated():
     assert "u3" not in issues
 
 
-def two_unit_cut():
+def two_unit_inputs(**changes):
+    """The cut u2, u1 at seq 2 where u1 waits on u2, in two waves, next_seq 5."""
     units = {k: unit_of("S-" + k[1], k + ".py") for k in ("u1", "u2")}
-    return {"seq": 2, "members": ["u2", "u1"], "units": units, "edges": {"u1": ["u2"], "u2": []}}
+    fields = {"cut": {"seq": 2, "members": ["u2", "u1"], "units": units, "edges": {"u1": ["u2"], "u2": []}},
+              "cut_waves": (("u2",), ("u1",)), "next_seq": 5,
+              "payloads": {k: payload(k, "S-" + k[1]) for k in ("u2", "u1")}, "retired": {},
+              "completed": frozenset()}
+    fields.update(changes)
+    return ship_inputs(**fields)
 
 
 def test_failures_and_reasons():
-    from mu_spec.ship.plan import order_text, unanswered_reason
+    from mu_spec.ship.plan import order_text, ticket_of, unanswered_reason
 
     # 1. the k-th create refused: listed as failed, no number, and the run goes on
-    units = {k: unit_of("S-" + k[1], k + ".py") for k in ("u1", "u2", "u3")}
-    cut = {"seq": 2, "members": ["u1", "u2", "u3"], "units": units, "edges": {"u1": [], "u2": [], "u3": []}}
     for k in (1, 2, 3):
+        inputs = three_unit_inputs()
         fake = FakeGitHub(refuse={k})
-        out = press(ship_inputs(cut=cut, cut_waves=(("u1", "u2", "u3"),), next_seq=5), fake)
+        out = press(inputs, fake)
         refused = "u" + str(k)
         assert out.result["failed"] == [{"key": refused, "reason": "GitHub answered 422: Validation Failed"}], k
-        assert len(creates(fake)) == 3, k
+        assert [body["title"] for body in creates(fake)] == [ticket_of(u, inputs).title
+                                                            for u in ("u1", "u2", "u3")], k
         assert set(out.lines[0]["issues"]) == {"u1", "u2", "u3"} - {refused}, k
 
     # 2. the one order refused or unanswered in each way, or already in place
@@ -374,9 +385,10 @@ def test_failures_and_reasons():
     }
     lines = {}
     for case, (outcome, reason) in outcomes.items():
+        inputs = two_unit_inputs()
         fake = FakeGitHub(script={("POST", order_path): outcome})
-        out = press(ship_inputs(cut=two_unit_cut(), cut_waves=(("u2",), ("u1",)), next_seq=5), fake)
-        assert creates(fake)[0]["title"].startswith("u2"), case
+        out = press(inputs, fake)
+        assert creates(fake)[0]["title"] == ticket_of("u2", inputs).title, case
         assert ("POST", order_path, {"issue_id": 200}) in fake.sends, case
         line = out.lines[0]
         assert line["issues"]["u2"]["number"] == 20, case
@@ -392,15 +404,14 @@ def test_failures_and_reasons():
     # 3. the next Ship sends again exactly the order not recorded as in place
     for case in ("a", "d"):
         line, first = lines[case]
-        links = {21: [200]} if case == "d" else {}
-        fake = FakeGitHub(issues=first.issues.values(), links=links)
-        press(ship_inputs(cut=two_unit_cut(), cut_waves=(("u2",), ("u1",)), issues=dict(line["issues"]),
-                          orders=tuple(line["wired"]), next_seq=line["seq"] + 1), fake)
+        fake = FakeGitHub(issues=first.issues.values())
+        press(two_unit_inputs(issues=dict(line["issues"]), orders=tuple(line["wired"])), fake)
         resent = [s for s in fake.sends if s[:2] == ("POST", order_path)]
         if case == "a":
             assert resent == [("POST", order_path, {"issue_id": 200})]
         else:
             assert resent == []
+        assert creates(fake) == [], case
 
     # 4. the unanswered reason depends on timed_out and the method
     assert unanswered_reason(unreachable("read timed out", True), "GET") == "GitHub did not answer in time: read timed out"
@@ -410,76 +421,73 @@ def test_failures_and_reasons():
 
     # 5. a blocker whose create was refused leaves the order undeclared
     fake = FakeGitHub(refuse={1})
-    out = press(ship_inputs(cut=two_unit_cut(), cut_waves=(("u2",), ("u1",)), next_seq=5), fake)
+    out = press(two_unit_inputs(), fake)
     assert {"blocked": "u1", "blocker": "u2", "reason": "u2 has no issue, so this order could not be declared"} in (
         out.result["unwired"])
 
 
 def test_markers_and_adoptable():
-    from mu_spec.ship.plan import (
-        MACHINE_FIELDS,
-        TITLE_LIMIT,
-        adoptable,
-        body_of,
-        is_test,
-        labels_of,
-        title_of,
-    )
+    from mu_spec.ship import plan, render
+    from mu_spec.ship.plan import MACHINE_FIELDS, adoptable, machine_block, ticket_of
 
-    unit = unit_of("S-338 (was S-05)", "a.py", slices=("beta", "alpha"))
-    cut = {"seq": 2, "members": ["k1"], "units": {"k1": unit}, "edges": {"k1": []}}
-    inputs = ship_inputs(labels=("team", "later"), next_seq=3, cut=cut, cut_waves=(("k1",),))
+    render_ticket = render.render_ticket
 
-    # 1. labels: key, kind by suffix, slices in stored order, then the project's labels
-    assert labels_of("k1", unit, inputs) == [
-        "mu-spec:k1", "kind:implementation", "slice:beta", "slice:alpha", "team", "later"]
-    assert labels_of("S-4-T", unit, inputs)[1] == "kind:test"
-    assert is_test("S-4-T") is True
-    assert is_test("S-396 (was S-04)") is False
+    cut = {"seq": 2, "members": ["k1"], "units": {"k1": unit_of("S-5", "a.py", slices=("beta", "alpha"))},
+           "edges": {"k1": []}}
+    inputs = ship_inputs(cut=cut, cut_waves=(("k1",),), labels=("team", "later"), lineage_keyed=False, next_seq=3,
+                         payloads={"k1": payload("k1", "S-5", "a.py", ["beta", "alpha"])}, retired={"S-1": "S-2"},
+                         completed=frozenset({"zz"}))
 
-    # 2. the machine block: its fields in order, and the project's name only there
-    body = body_of("k1", unit, inputs)
-    block = machine_block(body)
-    assert list(block) == list(MACHINE_FIELDS)
-    assert block["key"] == "k1"
-    assert block["project"] == "p"
-    assert block["anchor"] == "S-338 (was S-05)"
-    assert block["repo"] == "o/r"
-    assert block["cut_seq"] == 2
-    assert block["batch"] == 3
-    assert block["slices"] == ["beta", "alpha"]
-    assert block["write_set"] == ["a.py"]
-    assert block["blocked_by"] == []
-    start, end = block_span(body)
-    assert not re.search(r"\bp\b", body[:start] + body[end:]), "the project's name appears outside the machine block"
+    # 1. the render module's names, re-exported as the same objects
+    for name in ("TITLE_LIMIT", "KEY_LABEL_PREFIX", "KIND_LABELS", "MACHINE_FIELDS", "TEST_SUFFIX"):
+        assert getattr(plan, name) is getattr(render, name), name
 
-    # 3. titles
-    assert title_of("k1", unit).startswith("k1 — a.py")
-    assert TITLE_LIMIT == 120
-    assert len(title_of("k" * 130, unit)) == TITLE_LIMIT
+    # 2. ticket_of passes the cut seq as cut_seq and next_seq as batch
+    t = ticket_of("k1", inputs)
+    expected = render_ticket(inputs.payloads["k1"], "p", "o/r", 2, ("team", "later"), 3, frozenset({"zz"}),
+                             {"S-1": "S-2"})
+    for f in dataclasses.fields(t):
+        assert getattr(t, f.name) == getattr(expected, f.name), f.name
+    assert t.labels == ("mu-spec:S-5", "kind:implementation", "slice:beta", "slice:alpha", "team", "later")
+    assert t.machine["cut_seq"] == 2
+    assert t.machine["batch"] == 3
+    assert machine_block(t.body) == t.machine
+    assert list(machine_block(t.body)) == list(MACHINE_FIELDS)
+    assert machine_block("no block here") is None
 
-    # 4. an edit removes the labels this unit no longer carries, each name quoted whole
-    beta = unit_of("S-338 (was S-05)", "a.py", slices=("beta",))
-    stale_labels = ["mu-spec:k1", "kind:implementation", "slice:a b", "slice:scope/x"]
+    # 3. an edit removes the labels this unit no longer carries, each name quoted with safe ''
+    stale_labels = ["mu-spec:S-5", "kind:implementation", "slice:a b", "slice:scope/x"]
     issues = {"k1": {"id": 70, "number": 7, "url": "https://github.com/o/r/issues/7", "fingerprint": "stale",
                      "contract": "stale", "batch": 1, "labels": list(stale_labels)}}
-    edit = ship_inputs(labels=("team", "later"), next_seq=3, issues=issues, cut_waves=(("k1",),),
-                       cut={"seq": 2, "members": ["k1"], "units": {"k1": beta}, "edges": {"k1": []}})
+    edit = dataclasses.replace(inputs, issues=issues, payloads={"k1": payload("k1", "S-5", "a.py", ["beta"])})
     fake = FakeGitHub(issues=[gh_issue(7, stale_labels, title="k1 — old", body="old body")])
     press(edit, fake)
+    ticket = ticket_of("k1", edit)
+    assert ("PATCH", ISSUES + "/7", {"title": ticket.title, "body": ticket.body}) in fake.sends
+    added = [body for method, path, body in fake.sends if (method, path) == ("POST", ISSUES + "/7/labels")]
+    assert added
+    assert "slice:beta" in added[0]["labels"]
+    assert "mu-spec:S-5" not in added[0]["labels"]
+    assert "kind:implementation" not in added[0]["labels"]
     sent = [(method, path) for method, path, _ in fake.sends]
     assert ("DELETE", ISSUES + "/7/labels/slice%3Aa%20b") in sent
     assert ("DELETE", ISSUES + "/7/labels/slice%3Ascope%2Fx") in sent
-    added = [body for method, path, body in fake.sends if (method, path) == ("POST", ISSUES + "/7/labels")]
-    assert added and "slice:beta" in added[0]["labels"]
+    removed = [unquote(m.group(2)) for method, path in sent if method == "DELETE" and (m := LABEL_PATH.match(path))]
+    assert "mu-spec:S-5" not in removed
+    assert "kind:implementation" not in removed
+    assert creates(fake) == []
 
-    # 5. adoption needs a non-PR issue with a key label whose block names this project and key
-    issue = {"number": 9, "labels": [{"name": "mu-spec:k1"}], "body": body}
+    # 4. adoption needs a non-PR issue with a mu-spec: label whose block names this project and key
+    body = t.body
+    issue = {"number": 9, "labels": [{"name": "mu-spec:S-5"}], "body": body}
     assert adoptable(issue, "p", "k1") is True
     assert adoptable({**issue, "pull_request": {"url": "u"}}, "p", "k1") is False
     assert adoptable({**issue, "labels": []}, "p", "k1") is False
-    assert adoptable({**issue, "body": with_block(body, project="other")}, "p", "k1") is False
-    assert adoptable({**issue, "body": with_block(body, key="k2")}, "p", "k1") is False
+    assert adoptable({**issue, "labels": [{"name": "slice:beta"}]}, "p", "k1") is False
+    other = render_ticket(payload("k1", "S-5", "a.py", ["beta", "alpha"]), "other", "o/r", 2, (), 3, frozenset(),
+                          None).body
+    assert adoptable({**issue, "body": other}, "p", "k1") is False
+    assert adoptable(issue, "p", "k2") is False
 
 
 def rollback_fake(issues=None, script=None):
@@ -635,43 +643,47 @@ def test_ship_log_reading():
     assert next_seq(log[:3]) == 4
 
     # 6. order text
-    assert order_text("S-396 (was S-04)", "S-4-T") == "S-396 (was S-04)<-S-4-T"
+    assert order_text("S-4", "S-4-T") == "S-4<-S-4-T"
     assert ORDER_SEP == "<-"
 
 
 def lines_inputs(**changes):
-    test_key, impl_key = "S-4-T", "S-396 (was S-04)"
-    cut = {"seq": 3, "members": [test_key, impl_key],
-           "units": {test_key: unit_of(impl_key, "t.py", entries=["T-272 (was T-01)"]),
-                     impl_key: unit_of(impl_key, "a.py")},
-           "edges": {impl_key: [test_key], test_key: []}}
-    return ship_inputs(**{"cut": cut, "cut_waves": ((test_key,), (impl_key,)), "next_seq": 5, **changes})
+    """The cut S-4-T, S-4 at seq 3 where S-4 waits on S-4-T, in two waves, next_seq 5."""
+    cut = {"seq": 3, "members": ["S-4-T", "S-4"],
+           "units": {"S-4-T": unit_of("S-4", "t.py", entries=["T-1"]), "S-4": unit_of("S-4", "a.py")},
+           "edges": {"S-4": ["S-4-T"], "S-4-T": []}}
+    fields = {"cut": cut, "cut_waves": (("S-4-T",), ("S-4",)), "next_seq": 5,
+              "payloads": {"S-4-T": payload("S-4-T", "S-4", "t.py"), "S-4": payload("S-4", "S-4", "a.py")},
+              "retired": {}, "completed": frozenset()}
+    fields.update(changes)
+    return ship_inputs(**fields)
 
 
 def test_ship_lines():
-    from mu_spec.ship.plan import title_of
+    from mu_spec.ship.plan import ticket_of
 
-    test_key, impl_key = "S-4-T", "S-396 (was S-04)"
-
-    # 1. one Ship line: created units with batch next_seq, and the wired order
+    # 1. one Ship line: created units in cut_waves order with batch next_seq, and the wired order
     inputs = lines_inputs(lineage_keyed=False)
+
+    def T(k):
+        return ticket_of(k, inputs)
+
+    assert T("S-4-T").title != T("S-4").title
     fake = FakeGitHub()
     out = press(inputs, fake)
-    units = inputs.cut["units"]
-    assert [body["title"] for body in creates(fake)] == [title_of(test_key, units[test_key]),
-                                                         title_of(impl_key, units[impl_key])]
+    assert creates(fake) == [created(T("S-4-T")), created(T("S-4"))]
     assert ("POST", ISSUES + "/21/dependencies/blocked_by", {"issue_id": 200}) in fake.sends
     assert len(out.lines) == 1
     line = out.lines[0]
     assert list(line) == ["seq", "cut_seq", "repo", "issues", "wired"]
     assert line["seq"] == 5
     assert line["cut_seq"] == 3
-    assert set(line["issues"]) == {test_key, impl_key}
-    assert line["issues"][test_key]["number"] == 20
-    assert line["issues"][test_key]["batch"] == 5
-    assert line["issues"][impl_key]["number"] == 21
-    assert line["issues"][impl_key]["batch"] == 5
-    assert line["wired"] == ["S-396 (was S-04)<-S-4-T"]
+    assert set(line["issues"]) == {"S-4-T", "S-4"}
+    assert line["issues"]["S-4-T"]["number"] == 20
+    assert line["issues"]["S-4-T"]["batch"] == 5
+    assert line["issues"]["S-4"]["number"] == 21
+    assert line["issues"]["S-4"]["batch"] == 5
+    assert line["wired"] == ["S-4<-S-4-T"]
 
     # 2. lineage-keyed: 'keys' last
     out = press(lines_inputs(lineage_keyed=True), FakeGitHub())
@@ -680,9 +692,8 @@ def test_ship_lines():
     assert line["keys"] == "lineage"
 
     # 3. units that left the cut are withdrawn, highest number first, before anything is created
-    gone = {"S-410 (was S-08)": recorded(15, "S-410 (was S-08)"), "S-369 (was S-09)": recorded(12, "S-369 (was S-09)")}
-    fake = FakeGitHub(issues=[gh_issue(15, gone["S-410 (was S-08)"]["labels"]),
-                              gh_issue(12, gone["S-369 (was S-09)"]["labels"])])
+    gone = {"S-8": recorded(15, "S-8"), "S-9": recorded(12, "S-9")}
+    fake = FakeGitHub(issues=[gh_issue(15, gone["S-8"]["labels"]), gh_issue(12, gone["S-9"]["labels"])])
     out = press(lines_inputs(issues=gone, lineage_keyed=False), fake)
     first_create = next(i for i, s in enumerate(fake.sends) if s[:2] == ("POST", ISSUES))
     withdrawal = [s for s in fake.sends[:first_create] if s[1] in (ISSUES + "/15", ISSUES + "/12")]
@@ -690,18 +701,18 @@ def test_ship_lines():
         ("GET", ISSUES + "/15", None), ("PATCH", ISSUES + "/15", CLOSE), ("GET", ISSUES + "/15", None),
         ("GET", ISSUES + "/12", None), ("PATCH", ISSUES + "/12", CLOSE), ("GET", ISSUES + "/12", None),
     ]
-    assert out.result["withdrawn"] == [{"key": "S-410 (was S-08)", "number": 15},
-                                       {"key": "S-369 (was S-09)", "number": 12}]
+    assert out.result["withdrawn"] == [{"key": "S-8", "number": 15}, {"key": "S-9", "number": 12}]
     assert "closed" not in out.result
     assert len(out.lines) == 2
     ship_line, rollback_line = out.lines
-    assert "S-410 (was S-08)" not in ship_line["issues"]
-    assert "S-369 (was S-09)" not in ship_line["issues"]
+    assert "S-8" not in ship_line["issues"]
+    assert "S-9" not in ship_line["issues"]
     assert rollback_line["kind"] == "rollback"
     assert rollback_line["seq"] == 6
     assert rollback_line["cut_seq"] == 3
     assert rollback_line["repo"] == "o/r"
-    assert rollback_line["closed"] == {"S-410 (was S-08)": 15, "S-369 (was S-09)": 12}
+    assert rollback_line["undone"] == []
+    assert rollback_line["closed"] == {"S-8": 15, "S-9": 12}
     assert rollback_line["failed"] == []
     assert all("at" not in line for line in out.lines)
 
