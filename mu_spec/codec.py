@@ -1,6 +1,6 @@
-"""Lossless decode and encode of every stored record, in the running unit's exact form (S-524).
+"""Lossless decode and encode of every stored record, in the running unit's exact form (S-554).
 
-A project's manifest, its cut log and Ship log, the request inbox and the one lifecycle log are
+A project's manifest, its cut log, Ship log and key log, the request inbox and the one lifecycle log are
 decoded into a deeply immutable form (objects FrozenDoc in stored key order, arrays tuples) and
 encoded back to the bytes the running unit writes, so an unchanged record re-encodes to its stored
 bytes. The line files are split on b'\\n' only and appended to, never rewritten; which lines are kept
@@ -13,7 +13,7 @@ import datetime
 import json
 import pathlib
 import types
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,6 +23,8 @@ MANIFEST_NAME = "manifest.json"
 CUT_LOG_NAME = "units.jsonl"
 SHIP_LOG_NAME = "emissions.jsonl"
 PROJECT_LOGS: tuple[str, ...] = (CUT_LOG_NAME, SHIP_LOG_NAME)
+# the third project log, held apart in ProjectRecord.keys and appended by the writer alone
+KEY_LOG_NAME = "idempotency.jsonl"
 INBOX_NAME = "inbox.jsonl"
 LOG_NAME = "lifecycle.jsonl"
 
@@ -78,6 +80,7 @@ class ProjectLine:
 class ProjectLog:
     location: str
     lines: tuple[ProjectLine, ...]
+    data: bytes = b""
 
 
 EMPTY_LOGS: Mapping[str, ProjectLog] = types.MappingProxyType({})
@@ -121,19 +124,39 @@ def _pieces(data: bytes, first: int) -> list[tuple[int, bytes, object | None, st
     return out
 
 
+def _appended(data: bytes, added: bytes) -> list[tuple[int, bytes, object | None, str | None]] | None:
+    """The pieces added bytes give after held bytes ending in b'\\n' (or empty); None when the held
+    bytes end in a piece with no terminator, which the added bytes join, so the whole is decoded."""
+    if data and not data.endswith(b"\n"):
+        return None
+    return _pieces(added, data.count(b"\n") + 1)
+
+
 def decode_project_log(location: str, data: bytes) -> ProjectLog:
-    return ProjectLog(location, tuple(ProjectLine(*p) for p in _pieces(data, 1)))
+    return ProjectLog(location, tuple(ProjectLine(*p) for p in _pieces(data, 1)), data)
 
 
 def encode_project_line(doc: Mapping[str, object]) -> bytes:
     return _dumps(doc, ensure_ascii=False) + b"\n"
 
 
-def with_lines(log: ProjectLog | None, location: str, docs: Sequence[Mapping[str, object]]) -> ProjectLog:
-    held = log.lines if log is not None else ()
-    first = held[-1].n + 1 if held else 1
-    added = b"".join(encode_project_line(d) for d in docs)
-    return ProjectLog(location, held + tuple(ProjectLine(*p) for p in _pieces(added, first)[: len(docs)]))
+def encode_key_line(doc: Mapping[str, object]) -> bytes:
+    # the running unit's ProjectStore.remember: json.dumps in its default form
+    return _dumps(doc) + b"\n"
+
+
+def with_lines(
+    log: ProjectLog | None,
+    location: str,
+    docs: Sequence[Mapping[str, object]],
+    encode: Callable[[Mapping[str, object]], bytes] = encode_project_line,
+) -> ProjectLog:
+    data = log.data if log is not None else b""
+    added = b"".join(encode(d) for d in docs)
+    pieces = _appended(data, added)
+    if pieces is None or log is None:
+        return decode_project_log(location, data + added)
+    return ProjectLog(location, log.lines + tuple(ProjectLine(*p) for p in pieces), data + added)
 
 
 def inbox_path(state_dir: pathlib.Path) -> pathlib.Path:
@@ -151,12 +174,10 @@ def encode_inbox_line(doc: Mapping[str, object]) -> bytes:
 def with_inbox_lines(inbox: Inbox | None, docs: Sequence[Mapping[str, object]]) -> Inbox:
     held = inbox if inbox is not None else EMPTY_INBOX
     added = b"".join(encode_inbox_line(d) for d in docs)
-    if held.data and not held.data.endswith(b"\n"):
-        # the held bytes end in a piece with no terminator, which the appended bytes join
+    pieces = _appended(held.data, added)
+    if pieces is None:
         return decode_inbox(held.data + added)
-    first = held.data.count(b"\n") + 1
-    lines = tuple(InboxLine(*p) for p in _pieces(added, first)[: len(docs)])
-    return Inbox(held.data + added, held.lines + lines)
+    return Inbox(held.data + added, held.lines + tuple(InboxLine(*p) for p in pieces))
 
 
 # -- the project record ---------------------------------------------------------------------------
@@ -171,14 +192,20 @@ class ProjectRecord:
     name: str
     doc: Mapping[str, object]
     logs: Mapping[str, ProjectLog] = field(default_factory=_empty_logs)
+    keys: ProjectLog | None = None
 
     def thaw(self) -> dict:
         return thaw_value(self.doc)  # type: ignore[return-value]
 
     @staticmethod
-    def from_doc(name: str, doc: Mapping[str, object], logs: Mapping[str, ProjectLog] | None = None) -> ProjectRecord:
+    def from_doc(
+        name: str,
+        doc: Mapping[str, object],
+        logs: Mapping[str, ProjectLog] | None = None,
+        keys: ProjectLog | None = None,
+    ) -> ProjectRecord:
         held = EMPTY_LOGS if logs is None else types.MappingProxyType({k: logs[k] for k in PROJECT_LOGS if k in logs})
-        return ProjectRecord(name, freeze(doc), held)  # type: ignore[arg-type]
+        return ProjectRecord(name, freeze(doc), held, keys)  # type: ignore[arg-type]
 
 
 def record_path(state_dir: pathlib.Path, project: str) -> pathlib.Path:
