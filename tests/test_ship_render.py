@@ -1,4 +1,4 @@
-"""mu_spec.ship.render: a work unit's ticket, its fingerprint and its contract digest (T-539, T-540, T-541).
+"""mu_spec.ship.render: a work unit's ticket, its fingerprint and its contract digest (T-539, T-540, T-562).
 
 Every ticket is rendered from a small get_work_unit payload built by P. No length,
 count or digest is worked by hand: each is computed here from the module's declared
@@ -259,6 +259,11 @@ def test_levels():
         DROP_ORDER,
         LIST_JOIN,
         MAX_LEVEL,
+        PENDING_HEADING,
+        SCOPE_HEADING,
+        SCOPE_LINE,
+        SCOPE_NOTE,
+        TITLE_LINE,
         entry_text,
     )
 
@@ -277,7 +282,7 @@ def test_levels():
     t = R(with_(["T-1"]))
     assert t.level == 0
     assert t.omitted == ()
-    assert "## Specified but not yet implemented" in t.body
+    assert PENDING_HEADING in t.body
     assert "- `T-1`" in t.body
     assert "*Omitted to fit the tracker:*" not in t.body
 
@@ -292,6 +297,12 @@ def test_levels():
     assert len(t.omitted) == 1
     assert "Specified but not yet implemented" in t.omitted[0]
 
+    def C(id, title, body=None):
+        contract = {"id": id, "title": title, "unit": id}
+        if body is not None:
+            contract["body"] = body
+        return contract
+
     # 3. An other contract too large to write out is listed by title from level 1.
     big = "x" * 70000
     small = "x" * 10
@@ -299,10 +310,7 @@ def test_levels():
     assert entry_text(big, None) == big
     assert entry_text(small, None) == small
 
-    def scope(body):
-        return {"a.py": [{"id": "S-7", "title": "Other", "body": body, "unit": "S-7"}]}
-
-    t = R(with_(["T-1"], scope(big)))
+    t = R(with_(["T-1"], {"a.py": [C("S-7", "Other", big)]}))
     assert t.level == 1
     assert "x" * 100 not in t.body
     assert "- `S-7` — Other" in t.body
@@ -311,15 +319,41 @@ def test_levels():
     assert t.machine["file_scope"] == {"a.py": ["S-7"]}
     assert t.machine["context_ids"] == ["S-7"]
 
-    # 4. A small one is written out at level 0.
-    t = R(with_(["T-1"], scope(small)))
+    # 4. Level 0: one written out, one listed for having no body; context_ids stays [].
+    t = R(with_([], {"a.py": [C("S-7", "Other", small), C("S-8", "Bare")]}))
     assert t.level == 0
     assert "#### S-7 — Other" in t.body
+    assert "- `S-8` — Bare" in t.body
+    assert t.machine["file_scope"] == {"a.py": ["S-7", "S-8"]}
     assert t.machine["context_ids"] == []
 
-    # 5. A contract whose file is already on main is listed by title, at level 0.
-    t = R(with_(["T-1"], scope(big)), completed=frozenset({"S-7"}))
+    # 5. The same with the written-out body too large: level 1 lists both, and names both.
+    t = R(with_([], {"a.py": [C("S-7", "Other", big), C("S-8", "Bare")]}))
+    assert t.level == 1
+    assert "- `S-7` — Other" in t.body
+    assert "- `S-8` — Bare" in t.body
+    assert "x" * 100 not in t.body
+    assert sorted(t.machine["context_ids"]) == ["S-7", "S-8"]
+
+    # 6. A contract whose file is already on main is listed by title, at level 0.
+    t = R(with_(["T-1"], {"a.py": [C("S-7", "Other", big)]}), completed=frozenset({"S-7"}))
     assert t.level == 0
     assert "- `S-7` — Other" in t.body
     assert "x" * 100 not in t.body
     assert t.machine["context_ids"] == []
+
+    # 7. Level 7: the scope section leaves the body and is named; its machine fields stay as at level 2.
+    ids = [f"S-{n}" for n in range(10000, 10600)]
+    long_title = "x" * 100
+    assert entry_text(long_title, None) == long_title
+    assert len(LIST_JOIN.join(TITLE_LINE.format(id=i, title=long_title) for i in ids)) > BODY_LIMIT
+    assert len(LIST_JOIN.join(SCOPE_LINE.format(id=i, title=long_title, path="a.py") for i in ids)) > BODY_LIMIT
+    t = R(with_([], {"a.py": [C(i, long_title) for i in ids]}))
+    assert t.level == 7
+    assert SCOPE_HEADING not in t.body
+    assert SCOPE_NOTE not in t.body
+    assert "`S-10000`" not in t.body.split("```json")[0]
+    assert "*Omitted to fit the tracker:*" in t.body
+    assert any(SCOPE_HEADING.removeprefix("## ") in heading for heading in t.omitted)
+    assert t.machine["file_scope"] == {"a.py": ids}
+    assert sorted(t.machine["context_ids"]) == sorted(ids)
