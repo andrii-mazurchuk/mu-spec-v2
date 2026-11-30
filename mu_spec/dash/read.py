@@ -82,9 +82,10 @@ def answer_screen(published: Published, body: bytes) -> ScreenAnswer:
         return out
 
     def refused(name: str, held_list: object, run: bytes | None,
+                lead: list[tuple[str, bytes]] | None = None,
                 **values: object) -> ScreenAnswer:
-        head = [("status", _dumps("refused")), ("token", b"null"),
-                ("reason", _dumps(REASONS[name].format(**values)))]
+        head = [("status", _dumps("refused"))] + (lead or []) + [
+            ("token", b"null"), ("reason", _dumps(REASONS[name].format(**values)))]
         return _answer(REASON_STATUS[name], head + tail(held_list, run))
 
     try:
@@ -107,19 +108,19 @@ def answer_screen(published: Published, body: bytes) -> ScreenAnswer:
         lead = [("project", _dumps(project))]
 
     if project not in lst.names:
-        return refused("unknown_project", held_list, None, project=project)
+        return refused("unknown_project", held_list, None, lead, project=project)
     p = published.projection(project)
     run = p.run if p is not None else RUN_NONE
 
     if view not in VIEWS:
-        return refused("unknown_view", held_list, run, view=view)
+        return refused("unknown_view", held_list, run, lead, view=view)
     if p is None:
         return _answer(200, [("status", _dumps("preparing"))] + lead + [("token", b"null")]
                        + tail(held_list, run))
 
     v: ViewProjection = p.views[view]
     if flt is not None and flt not in v.picks and flt not in v.selections:
-        return refused("unknown_filter", held_list, run, view=view, filter=flt)
+        return refused("unknown_filter", held_list, run, lead, view=view, filter=flt)
 
     pick: str | None
     if flt is not None and flt in v.selections:
