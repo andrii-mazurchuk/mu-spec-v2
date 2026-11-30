@@ -924,7 +924,7 @@ INVARIANT_RULES = {  # S-523's, mirrored: this process imports no mu_spec module
 INV_FORK = "inv-check"
 
 
-def read_args(tool: dict, entry: str) -> dict:
+def read_args(tool: dict, entry: str, slice_: str) -> dict:
     schema = tool.get("input_schema", {})
     props = schema.get("properties", {})
     args = {}
@@ -933,6 +933,10 @@ def read_args(tool: dict, entry: str) -> dict:
         kind = next((k for k in kind if k != "null"), None) if isinstance(kind, list) else kind
         if name == "project":
             args[name] = INV_FORK
+        elif name == "layer":
+            args[name] = "B"
+        elif name == "slice":
+            args[name] = slice_
         elif kind == "string":
             args[name] = entry if name.endswith("id") or name == "entry" else "x"
         elif kind in ("integer", "number"):
@@ -948,18 +952,24 @@ def read_args(tool: dict, entry: str) -> dict:
     return args
 
 
-def every_read(unit: Unit, entry: str, record_file: Path) -> tuple:
+def every_read(unit: Unit, entry: str, slice_: str, record_file: Path) -> tuple:
+    """Every GET tool once, path parameters filled and every other argument in the query string."""
     reads = []
     for name, tool in unit.tools.items():
         if tool["method"].upper() != "GET":
             continue
-        args = read_args(tool, entry)
+        args = read_args(tool, entry, slice_)
         params = re.findall(r"\{(\w+)\}", tool["path"])
         if any(p not in args for p in params):
             continue
         path = unit.fill(tool["path"], {p: str(args.pop(p)) for p in params})
-        reads.append((name, *unit.call(unit.port, "GET", path, args or None)))
+        if args:
+            path += "?" + urllib.parse.urlencode({k: query_text(v) for k, v in args.items()})
+        reads.append((name, *unit.call(unit.port, "GET", path, None)))
     return tuple(reads), record_file.read_bytes()
+
+
+CONTENT_READS = ("review_layer", "get_slice_context")
 
 
 def test_invariant_refusals_change_nothing_and_member_collapses(acceptance_inputs, tmp_path):
@@ -1021,9 +1031,14 @@ def test_invariant_refusals_change_nothing_and_member_collapses(acceptance_input
                 }
                 answers = {}
                 for rule, (name, args) in attempts.items():
-                    before = every_read(unit, E, record_file)
+                    before = every_read(unit, E, X, record_file)
+                    if label == "running" and not answers:
+                        # the reads taking a layer or a slice reach their content, not an argument refusal
+                        for read, status, raw in before[0]:
+                            assert read not in CONTENT_READS or status == 200, \
+                                f"running unit: {read} on {INV_FORK} (layer 'B', slice {X!r}) answered {status}: {raw!r}"
                     answers[rule] = unit.send(name, args)
-                    after = every_read(unit, E, record_file)
+                    after = every_read(unit, E, X, record_file)
                     assert after == before, f"{label}: {rule}: the refused attempt changed a read or the record"
                 # the repeated member: the fork's slicing proposed again with E listed twice in X, then ratified
                 slicing: dict[str, list[str]] = {}
@@ -1033,7 +1048,7 @@ def test_invariant_refusals_change_nothing_and_member_collapses(acceptance_input
                 slicing[X] = slicing.get(X, []) + [E]
                 repeat = [unit.send("submit_proposal", {"project": INV_FORK, "proposal": slicing, "note": "inv"}),
                           unit.send("ratify", {"project": INV_FORK})]
-                reads_after = every_read(unit, E, record_file)[0]
+                reads_after = every_read(unit, E, X, record_file)[0]
                 spine = decode(unit.ok("get_spine", {"project": INV_FORK}))
             finally:
                 harness.stop()
