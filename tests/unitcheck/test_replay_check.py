@@ -1,4 +1,4 @@
-"""unitcheck.replay: the replay check's lines, cut-body rebuild and run (T-319, T-320, T-321, T-324).
+"""unitcheck.replay: the replay check's lines, cut-body rebuild and run (T-319, T-320, T-550, T-324).
 
 test_lines_classify_start_store reads a scratch pristine store's log, classifies its lines and builds a start
 store from it; test_whole_of_and_agreement and test_complete_and_rebuild judge the reading of a cut body, the
@@ -401,7 +401,19 @@ def test_whole_of_and_agreement():
     assert agrees(w, "submit_amendment", dict(copy.deepcopy(R), entries=R["entries"][:1])) is False
 
 
-def test_complete_and_rebuild():
+def without_defaults(v):
+    """v, deep-copied, with every 'default' key removed at any depth."""
+    if isinstance(v, Mapping):
+        return {k: without_defaults(x) for k, x in v.items() if k != "default"}
+    if isinstance(v, list):
+        return [without_defaults(x) for x in v]
+    return copy.deepcopy(v)
+
+
+def test_complete_and_rebuild(monkeypatch):
+    import dataclasses
+
+    from unitcheck import replay
     from unitcheck.replay import (
         CLIP_AT,
         CLIP_MARK,
@@ -419,19 +431,33 @@ def test_complete_and_rebuild():
     t = dumps(amendment_doc())
     clipped = t[:CLIP_AT]
     w = whole_of(clipped)
-    shape = BY_NAME["submit_amendment"].input_schema
-    properties = shape["properties"]
-    declared = {k: v["default"] for k, v in properties.items() if isinstance(v, Mapping) and "default" in v}
-    items = properties["entries"].get("items", {})
-    item_defaults = {k: v["default"] for k, v in items.get("properties", {}).items()
-                     if isinstance(v, Mapping) and "default" in v}
     R = stored_amendment()
-    # R holds dry_run at its declared default; a shape that declares none for it leaves R without one.
-    if "dry_run" in declared:
-        R["dry_run"] = declared["dry_run"]
+    R["dry_run"] = False
     R["idempotency_key"] = "k"
-    R["entries"][2].update(item_defaults)
+    R["entries"][2]["body"] = ""
 
+    DECL = BY_NAME["submit_amendment"]
+    SHAPE = DECL.input_schema
+    P0 = without_defaults(SHAPE)
+    P1 = copy.deepcopy(P0)
+    P1["properties"]["dry_run"]["default"] = False
+    items = P1["properties"]["entries"].setdefault("items", {})
+    items.setdefault("properties", {})["body"] = {"type": "string", "default": ""}
+
+    def expected_keys(S):
+        props = S["properties"]
+        return [k for k in props if k in R and k not in ("in_response_to", "actor", "entries")
+                and not ("default" in props[k] and R[k] == props[k]["default"])]
+
+    def after_entries(d):
+        keys = list(d)
+        return keys[keys.index("entries") + 1:]
+
+    def under(S):
+        monkeypatch.setattr(replay, "BY_NAME", {**BY_NAME, "submit_amendment": dataclasses.replace(DECL, input_schema=S)})
+        return complete(clipped, w, "submit_amendment", R)
+
+    # Under the real shape: the clipped text kept, the rest from R in the shape's order.
     c = complete(clipped, w, "submit_amendment", R)
     assert c.startswith(clipped[: w.end]), (w.end, c[: w.end + 40])
     d = json.loads(c)
@@ -440,14 +466,27 @@ def test_complete_and_rebuild():
     assert "id" not in third, third
     assert third["title"] == "x" * 3000
     assert third["depends_on"] == ["#1"], third["depends_on"]
-    assert not set(item_defaults) & set(third), (item_defaults, third)
-    assert "dry_run" not in d, d
-    after = list(d)[list(d).index("entries") + 1:]
-    want = [k for k in properties if k in R and k not in ("in_response_to", "actor", "entries")
-            and not (k in declared and R[k] == declared[k])]
-    assert after == want, (after, want)
+    assert after_entries(d) == expected_keys(SHAPE), (after_entries(d), expected_keys(SHAPE))
     assert "id" not in d and "at" not in d, d
-    assert set(d) <= set(properties), set(d) - set(properties)
+    assert set(d) <= set(SHAPE["properties"]), set(d) - set(SHAPE["properties"])
+
+    # P0 declares no default: a falsy or empty value is written all the same.
+    c0 = under(P0)
+    d0 = json.loads(c0)
+    assert d0.get("dry_run", "absent") is False, d0
+    assert d0["entries"][2].get("body", "absent") == "", d0["entries"][2]
+    assert after_entries(d0) == expected_keys(P0), (after_entries(d0), expected_keys(P0))
+    assert "dry_run" in expected_keys(P0) and "idempotency_key" in expected_keys(P0), expected_keys(P0)
+
+    # P1 declares dry_run's default False and an item default body '': both are left out, nothing else.
+    c1 = under(P1)
+    d1 = json.loads(c1)
+    assert "dry_run" not in d1, d1
+    assert "body" not in d1["entries"][2], d1["entries"][2]
+    assert "idempotency_key" in d1, d1
+    assert after_entries(d1) == expected_keys(P1), (after_entries(d1), expected_keys(P1))
+    assert c0.startswith(clipped[: w.end]) and c1.startswith(clipped[: w.end])
+    monkeypatch.setattr(replay, "BY_NAME", BY_NAME)
 
     assert REBUILDABLE == {"submit_amendment": "amendment", "raise_issue": "issue", "post_request": "request"}
     method, path = tool_route("submit_amendment", "p")
