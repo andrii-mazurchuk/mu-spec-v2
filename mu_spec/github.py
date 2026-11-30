@@ -114,7 +114,12 @@ class GitHubClient:
         except urllib.error.HTTPError as exc:
             # an answer with a status, returned as any other; a body cut short propagates
             with exc:
-                return _answer(exc.code, exc.reason, exc.read(), exc.headers)
+                try:
+                    raw = exc.read()
+                except TimeoutError as timeout:
+                    # its body was not read within TIMEOUT_SECONDS, as on the 2xx read path
+                    raise GitHubUnreachable(str(timeout), True) from None
+                return _answer(exc.code, exc.reason, raw, exc.headers)
         except urllib.error.URLError as exc:
             # not sent in full: resolve, connect, a connect that timed out, a send
             raise GitHubUnreachable(str(exc.reason), False) from None
