@@ -13,7 +13,7 @@ GitHubUnreachable is the plan's to choose; this module adds no text.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mu_spec.github import GitHubClient, GitHubResponse, GitHubUnreachable
 
@@ -33,9 +33,9 @@ ANSWER_FIELDS = ("status", "reason_phrase", "raw", "body", "headers")   # every 
 @dataclass(frozen=True)
 class Answer:
     status: int                      # GitHubResponse.status
-    reason_phrase: str               # GitHubResponse.reason_phrase: the status line's phrase as received, '' when none
-    raw: bytes                       # GitHubResponse.raw: the body bytes exactly as received, b'' for an empty body
-    body: object                     # GitHubResponse.body: decoded JSON, None for an empty body or one that is not JSON (told apart by raw)
+    reason_phrase: str = field(default="", kw_only=True)   # GitHubResponse.reason_phrase: the status line's phrase as received, '' when none
+    raw: bytes = field(default=b"", kw_only=True)          # GitHubResponse.raw: the body bytes exactly as received, b'' for an empty body
+    body: object                    # GitHubResponse.body: decoded JSON, None for an empty body or one that is not JSON (told apart by raw)
     headers: Mapping[str, str]       # GitHubResponse.headers, names lower-cased (iss-1961)
 
 
