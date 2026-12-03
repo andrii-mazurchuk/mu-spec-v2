@@ -406,9 +406,9 @@ def process_routes(session: _Session) -> str:
         except _Failed as e:
             problems.append(f"{route}: {e}")
             continue
-        processes = [a for a in _p0(seen) if a.op == "process"]
-        if not processes:
-            problems.append(f"{route}: no 'process' attempt in process 0")
+        processes = [a.process for a in seen.control.attempts() if a.op == "process"]
+        if processes != [0]:
+            problems.append(f"{route}: expected one 'process' attempt, in process 0; saw it in processes {processes}")
     if problems:
         raise _Failed("; ".join(problems))
     return f"each of {', '.join(routes)} was reported as a 'process' attempt before any process started"
