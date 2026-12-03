@@ -120,10 +120,13 @@ ForeignJudge = Callable[[Started], tuple[str, ...]]   # names other than GitHub'
 
 # -- the store preparations ------------------------------------------------------------------------
 #
-# One project, PROJECT, on REPO: one slice holding I-1 <- B-1 <- A-1 <- S-1, S-2, S-3, the spec entries
-# chained S-1 <- S-2 <- S-3 by depends_on, each declared by one module. Its cut, when taken, is seq 1
-# with the three units in that order and waves, S-2 waiting on S-1 and S-3 on S-2. A preparation is a
-# function of nothing: the same files on both units, written in the stored layout the Ship part reads.
+# One project, PROJECT, on REPO: one slice holding I-01 <- B-01 <- A-01 <- S-01, S-02, S-03, ids spelled
+# as the running unit stores them, the spec entries chained S-01 <- S-02 <- S-03 by depends_on, each
+# declared by one module. Its cut, when taken, is seq 1 with the three units in that order and waves,
+# S-02 waiting on S-01 and S-03 on S-02. Every cut line is
+# the live projection of its members as a cut stores it (bodies, body bytes, edges, per-layer marks),
+# so a press drifts only where a preparation means it to. A preparation is a function of nothing: the
+# same files on both units, written in the stored layout the Ship part reads.
 
 PROJECT = "p"
 UNKNOWN_PROJECT = "ghost"
@@ -131,9 +134,12 @@ REPO = "o/r"
 OWNER, NAME = REPO.split("/")
 SLICE = "core"
 PICKUP = "picked"
-UNITS = ("S-1", "S-2", "S-3")
-EDGES = {"S-1": [], "S-2": ["S-1"], "S-3": ["S-2"]}
-MODULES = {"S-1": "src/one.py", "S-2": "src/two.py", "S-3": "src/three.py"}
+UNITS = ("S-01", "S-02", "S-03")
+EDGES = {"S-01": [], "S-02": ["S-01"], "S-03": ["S-02"]}
+MODULES = {"S-01": "src/one.py", "S-02": "src/two.py", "S-03": "src/three.py"}
+BODIES = {"S-01": "", "S-02": "Imports: S-01", "S-03": "Imports: S-02"}
+MARKS = {"I": 1, "B": 1, "A": 1, "S": 3}   # the highest live number per layer of the base entries
+DEAD_END = "S-09"     # an entry superseding itself: retired, and its chain ends in no live entry
 _AT = 1764000000.0   # the time every prepared line carries
 
 
@@ -148,13 +154,13 @@ def _entry(id_: str, title: str, derives: Sequence[str] = (), depends: Sequence[
 def _base_entries() -> dict[str, list[dict]]:
     """Entry file (relative to the project folder) -> its entries, in file order."""
     return {
-        "intent.jsonl": [_entry("I-1", "Ship the check's project")],
-        f"behaviour/{SLICE}.jsonl": [_entry("B-1", "Issues go out", ["I-1"])],
-        f"architecture/{SLICE}.jsonl": [_entry("A-1", "Three modules in a chain", ["B-1"])],
+        "intent.jsonl": [_entry("I-01", "Ship the check's project")],
+        f"behaviour/{SLICE}.jsonl": [_entry("B-01", "Issues go out", ["I-01"])],
+        f"architecture/{SLICE}.jsonl": [_entry("A-01", "Three modules in a chain", ["B-01"])],
         f"spec/{SLICE}.jsonl": [
-            _entry("S-1", "The first module", ["A-1"]),
-            _entry("S-2", "The second module", ["A-1"], ["S-1"], body="Imports: S-1"),
-            _entry("S-3", "The third module", ["A-1"], ["S-2"], body="Imports: S-2"),
+            _entry("S-01", "The first module", ["A-01"]),
+            _entry("S-02", "The second module", ["A-01"], ["S-01"], body=BODIES["S-02"]),
+            _entry("S-03", "The third module", ["A-01"], ["S-02"], body=BODIES["S-03"]),
         ],
     }
 
@@ -164,14 +170,14 @@ def _labels(key: str) -> list[str]:
     return [KEY_LABEL_PREFIX + key, KIND_LABELS[0], SLICE_LABEL.format(name=SLICE)]
 
 
-def _cut_line(seq: int = 1, members: Sequence[str] = UNITS, cited: Mapping[str, Sequence[str]] | None = None) -> dict:
-    cited = cited or {}
+def _cut_line(seq: int = 1, members: Sequence[str] = UNITS) -> dict:
+    """The cut of the base entries with members' modules declared, as the running unit stores one."""
     return {"seq": seq, "at": _AT, "note": "", "members": list(members),
-            "units": {k: {"anchor": k, "entries": [k, *cited.get(k, ())], "modules": [MODULES[k]],
-                          "slices": [SLICE], "body_bytes": 0} for k in members},
+            "units": {k: {"anchor": k, "entries": [k], "modules": [MODULES[k]], "slices": [SLICE],
+                          "body_bytes": len(BODIES[k].encode("utf-8"))} for k in members},
             "edges": {k: [b for b in EDGES[k] if b in members] for k in members},
-            "unimplemented": [], "stale_modules": [], "untested": [], "unimplemented_tests": [],
-            "unfollowed_tests": [], "dangling": []}
+            "unimplemented": [k for k in UNITS if k not in members], "stale_modules": [], "untested": list(UNITS),
+            "unimplemented_tests": [], "unfollowed_tests": [], "dangling": [], "marks": dict(MARKS)}
 
 
 def _recorded(number: int, key: str) -> dict:
@@ -186,8 +192,8 @@ def _ship_line(issues: Mapping[str, int], wired: Sequence[str], seq: int = 1) ->
             "wired": list(wired), "keys": "lineage"}
 
 
-_ALL_RECORDED = {"S-1": 1, "S-2": 2, "S-3": 3}
-_ALL_WIRED = ["S-2<-S-1", "S-3<-S-2"]
+_ALL_RECORDED = {"S-01": 1, "S-02": 2, "S-03": 3}
+_ALL_WIRED = ["S-02<-S-01", "S-03<-S-02"]
 
 
 @dataclass(frozen=True)
@@ -199,44 +205,50 @@ class _Prep:
     drop_modules: tuple[str, ...] = ()
     entries_added: tuple[tuple[str, dict], ...] = ()   # (entry file, entry) appended after the base entries
     modules_added: tuple[tuple[str, str], ...] = ()    # (path, entry id) declared besides MODULES
+    titles: tuple[tuple[str, str], ...] = ()           # (entry id, title) replacing a base entry's title
 
 
 _RECORDED = _Prep(ship=(_ship_line(_ALL_RECORDED, _ALL_WIRED),))
 _DELEGATED = dataclasses.replace(_RECORDED, delegation=True)
 _SPEC_FILE = f"spec/{SLICE}.jsonl"
-_NEW_B = (f"behaviour/{SLICE}.jsonl", _entry("B-2", "Issues are kept", ["I-1"]))
-_NEW_S = (_SPEC_FILE, _entry("S-4", "A fourth module", ["A-1"]))
-_UNASSIGNED_T = ("tests.jsonl", _entry("T-1", "The first module answers", ["S-1"]))
+_NEW_B = (f"behaviour/{SLICE}.jsonl", _entry("B-02", "Issues are kept", ["I-01"]))
+_NEW_S = (_SPEC_FILE, _entry("S-04", "A fourth module", ["A-01"]))
+_UNASSIGNED_T = ("tests.jsonl", _entry("T-01", "The first module answers", ["S-01"]))
+_RETIRED_S = (_SPEC_FILE, _entry(DEAD_END, "A module withdrawn", ["A-01"], supersedes=DEAD_END))
 _DELEGATED_WITHOUT = {
     "delegation": dataclasses.replace(_DELEGATED, delegation=False),
-    "ready": dataclasses.replace(_DELEGATED, repo=None),
-    "gates": dataclasses.replace(_DELEGATED, drop_modules=("S-3",)),
+    # The running unit reads its base cut off Ship lines of the project's repo, so no repo would fail
+    # st_only and shipped too; ready fails alone by a person's run held in flight (the scenario's steps).
+    "ready": _DELEGATED,
+    # S-02 and S-03 recorded, S-01 not: S-02's blocker has no issue, a dead blocker; nothing moved since the cut.
+    "gates": dataclasses.replace(_DELEGATED, ship=(_ship_line({"S-02": 2, "S-03": 3}, ["S-03<-S-02"]),)),
     "st_only": dataclasses.replace(_DELEGATED, entries_added=(_NEW_B,)),
-    "shipped": dataclasses.replace(_DELEGATED, entries_added=(_NEW_S,), modules_added=(("src/four.py", "S-4"),)),
+    "shipped": dataclasses.replace(_DELEGATED, entries_added=(_NEW_S,), modules_added=(("src/four.py", "S-04"),)),
     "tests_assigned": dataclasses.replace(_DELEGATED, entries_added=(_UNASSIGNED_T,)),
 }
 
 _PREPS: dict[str, _Prep] = {
     "empty_repo": _Prep(),                                    # a repo and a cut; no issue recorded
     "adopt_open": _Prep(),                                    # the same; the stand-in holds the issues
-    "already_recorded": _Prep(ship=(_ship_line({"S-1": 1}, []),)),
+    "already_recorded": _Prep(ship=(_ship_line({"S-01": 1}, []),)),
     "edit_followup_withdraw": _Prep(                          # S-1 open, S-2 closed completed, S-3 left the cut
-        cut=(_cut_line(members=UNITS), _cut_line(2, ("S-1", "S-2"))),
-        ship=(_ship_line(_ALL_RECORDED, _ALL_WIRED),)),
+        cut=(_cut_line(members=UNITS), _cut_line(2, ("S-01", "S-02"))),
+        ship=(_ship_line(_ALL_RECORDED, _ALL_WIRED),), drop_modules=("S-03",)),
     "recorded": _RECORDED,
     "recorded_stale_order": _RECORDED,
-    "recorded_dropped_order": _Prep(ship=(_ship_line(_ALL_RECORDED, ["S-1<-S-3", *_ALL_WIRED]),)),
+    "recorded_dropped_order": _Prep(ship=(_ship_line(_ALL_RECORDED, ["S-01<-S-03", *_ALL_WIRED]),)),
     "no_repo": _Prep(repo=None),
     "no_cut": _Prep(cut=()),
-    "drift": _Prep(entries_added=(_NEW_S,), modules_added=(("src/four.py", "S-4"),)),
-    "retired": _Prep(cut=(_cut_line(cited={"S-2": ("S-9",)}),)),   # S-2's ticket cites S-9, in no live entry
-    "empty_cut": _Prep(cut=(_cut_line(members=()),)),
+    "drift": _Prep(entries_added=(_NEW_S,), modules_added=(("src/four.py", "S-04"),)),
+    # S-3's ticket cites DEAD_END in its title; the cut still matches the live units
+    "retired": _Prep(entries_added=(_RETIRED_S,), titles=(("S-03", f"The third module, after {DEAD_END}"),)),
+    "empty_cut": _Prep(cut=(_cut_line(members=()),), drop_modules=UNITS),   # no module, so no live unit either
     "delegated": _DELEGATED,
     "delegated_without_several": dataclasses.replace(
         _DELEGATED, delegation=False, entries_added=(_NEW_S, _UNASSIGNED_T),
-        modules_added=(("src/four.py", "S-4"),)),
+        modules_added=(("src/four.py", "S-04"),)),
     "delegated_cut_refused": dataclasses.replace(_DELEGATED, drop_modules=UNITS),
-    "delegated_unissued": dataclasses.replace(_DELEGATED, ship=(_ship_line({"S-1": 1, "S-2": 2}, ["S-2<-S-1"]),)),
+    "delegated_unissued": dataclasses.replace(_DELEGATED, ship=(_ship_line({"S-01": 1, "S-02": 2}, ["S-02<-S-01"]),)),
     **{f"delegated_without_{c}": p for c, p in _DELEGATED_WITHOUT.items()},
 }
 
@@ -246,25 +258,21 @@ def _write_lines(path: str, docs: Sequence[Mapping]) -> None:
         f.writelines(encode_project_line(doc) for doc in docs)
 
 
-def _prepare(store_prep: str, check_root: str) -> None:
-    """Write the named preparation's project into the restored store copy under check_root."""
-    prep = _PREPS[store_prep]
-    projects = os.path.join(check_root, STORE, PROJECTS_SUBDIR)
-    folder = os.path.join(projects, PROJECT)
+def _prepared(prep: _Prep) -> tuple[dict[str, list[dict]], dict[str, Any]]:
+    """A preparation's entry files and project record, written by _prepare."""
     entries = _base_entries()
     for rel, added in prep.entries_added:
         entries.setdefault(rel, []).append(added)
-    for rel, docs in entries.items():
-        path = os.path.join(folder, *rel.split("/"))
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.writelines(json.dumps(entry) + "\n" for entry in docs)
+    titles = dict(prep.titles)
+    entries = {rel: [{**doc, "title": titles.get(doc["id"], doc["title"])} for doc in docs]
+               for rel, docs in entries.items()}
     ids = [doc["id"] for docs in entries.values() for doc in docs]
+    retired = {doc["supersedes"] for docs in entries.values() for doc in docs if doc.get("supersedes")}
     modules = {path: [key] for key, path in MODULES.items() if key not in prep.drop_modules}
     modules.update({path: [id_] for path, id_ in prep.modules_added})
     doc: dict[str, Any] = {
         "project": PROJECT,
-        "slices": {SLICE: {"entries": [i for i in ids if i[0] in "BAS"]}},
+        "slices": {SLICE: {"members": sorted(i for i in ids if i[0] in "BAS" and i not in retired)}},
         "allocation": {layer: max(int(i[2:]) for i in ids if i[0] == layer) for layer in "IBAST"
                        if any(i[0] == layer for i in ids)},
         "modules": modules,
@@ -274,6 +282,20 @@ def _prepare(store_prep: str, check_root: str) -> None:
     }
     if prep.delegation:
         doc["delegation"] = {"enabled": True, "actor": "ship-check", "at": _AT, "note": ""}
+    return entries, doc
+
+
+def _prepare(store_prep: str, check_root: str) -> None:
+    """Write the named preparation's project into the restored store copy under check_root."""
+    prep = _PREPS[store_prep]
+    projects = os.path.join(check_root, STORE, PROJECTS_SUBDIR)
+    folder = os.path.join(projects, PROJECT)
+    entries, doc = _prepared(prep)
+    for rel, docs in entries.items():
+        path = os.path.join(folder, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.writelines(json.dumps(entry) + "\n" for entry in docs)
     record_path(pathlib.Path(projects), PROJECT).write_bytes(encode_record(ProjectRecord.from_doc(PROJECT, doc)))
     if prep.cut:
         _write_lines(os.path.join(folder, CUT_LOG_NAME), prep.cut)
@@ -353,7 +375,7 @@ def _build() -> dict[str, tuple[Scenario, ...]]:
         _sc("adopt_open", "adopt_open", _script(_OPEN), (PRESS, END)),
         _sc("already_recorded", "already_recorded", _script(_OPEN[:1]), (PRESS, END)),
         _sc("edit_followup_withdraw", "edit_followup_withdraw",
-            _script((_OPEN[0], _issue(2, "S-2", "closed", "completed"), _OPEN[2]), _HELD_LINKS), (PRESS, END)),
+            _script((_OPEN[0], _issue(2, "S-02", "closed", "completed"), _OPEN[2]), _HELD_LINKS), (PRESS, END)),
         _sc("create_refused_first", "empty_repo", _script(refuse={FIRST_CREATE: (422, "Validation Failed")}),
             (PRESS, END)),
         _sc("create_refused_middle", "empty_repo", _script(refuse={FIRST_CREATE + 1: (422, "Validation Failed")}),
@@ -378,10 +400,10 @@ def _build() -> dict[str, tuple[Scenario, ...]]:
         _sc("ship_retired", "retired", empty, (PRESS, END)),
         _sc("ship_no_push", "empty_repo", _script(push=False), (PRESS, END)),
         _sc("ship_empty_cut", "empty_cut", empty, (PRESS, END)),
-        _sc("ship_not_in_cut", "empty_repo", empty, (_press(unit="S-9"), END)),
+        _sc("ship_not_in_cut", "empty_repo", empty, (_press(unit="S-09"), END)),
         _sc("rollback_foreign_close", "recorded",
-            _script((*_OPEN[:2], _issue(3, "S-3", "closed", "completed"))), (ROLLBACK, END)),
-        _sc("rollback_pickup", "recorded", _script((*_OPEN[:2], _issue(3, "S-3", extra_labels=(PICKUP,)))),
+            _script((*_OPEN[:2], _issue(3, "S-03", "closed", "completed"))), (ROLLBACK, END)),
+        _sc("rollback_pickup", "recorded", _script((*_OPEN[:2], _issue(3, "S-03", extra_labels=(PICKUP,)))),
             (ROLLBACK, END)),
         _sc("rollback_read_fails", "recorded", _script(_OPEN, refuse={1: (502, "Bad Gateway")}), (ROLLBACK, END)),
         _sc("rollback_close_refused", "recorded", _script(_OPEN, refuse={2: REFUSAL}), (ROLLBACK, END)),
@@ -399,12 +421,14 @@ def _build() -> dict[str, tuple[Scenario, ...]]:
         _sc("restart_in_flight", "empty_repo", _script(hold=FIRST_CREATE + 1),
             (PRESS, Step("await_hold", {}), Step("restart", {}), PRESS, END)),
     ]
-    out += [_sc("delegated_each_condition_alone", f"delegated_without_{c}", recorded, (AUTO, END))
+    held = _script(_OPEN, _HELD_LINKS, hold=1)
+    under_person = (PRESS, Step("await_hold", {}), AUTO, Step("release", {}), END)
+    out += [_sc("delegated_each_condition_alone", f"delegated_without_{c}", held, under_person) if c == "ready"
+            else _sc("delegated_each_condition_alone", f"delegated_without_{c}", recorded, (AUTO, END))
             for c in DELEGATED_CONDITIONS]
     out += [
         _sc("delegated_conditions_together", "delegated_without_several", recorded, (AUTO, END)),
-        _sc("delegated_while_person_run", "delegated", _script(_OPEN, _HELD_LINKS, hold=1),
-            (PRESS, Step("await_hold", {}), AUTO, Step("release", {}), END)),
+        _sc("delegated_while_person_run", "delegated", held, under_person),
         _sc("delegated_cut_refused", "delegated_cut_refused", recorded, (AUTO, END)),
         _sc("delegated_creates_none", "delegated_unissued", _script(_OPEN[:2], _HELD_LINKS[:1]), (AUTO, END)),
     ]
