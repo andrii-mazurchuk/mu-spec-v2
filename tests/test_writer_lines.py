@@ -1,8 +1,9 @@
-"""The writer's two kinds of turn: a lines turn appends without a manifest save, never both (T-424).
+"""The writer's two kinds of turn: a lines turn appends without a manifest save, never both (T-570).
 
 A plain unit test of the rebuilt package in process: no acceptance input, no unit launched. A
 handler that names cut-log lines and leaves the document unchanged gets them appended by
-append_lines, seen by the next job; a dry run, a refusal and a keyed replay append nothing; a failed
+append_lines, seen by the next job; a dry run, a refusal and a keyed replay of a KEYED_TOOLS tool
+(every keyed call names 'raise_issue') append nothing; a failed
 append reaches the caller with no lifecycle record; a Built mixing both kinds raises BothKinds with
 nothing written. Modules under test are imported inside the test, so a module not yet written fails
 only the tests that need it.
@@ -165,6 +166,8 @@ def test_lines_turn(tmp_path, monkeypatch):
         record_path,
         thaw_value,
     )
+    from mu_spec.keys import KEYED_TOOLS, REPLAY_STATUS
+    from mu_spec.outside import load_config
     from mu_spec.refusals import refusal_body
     from mu_spec.store import Store
     from mu_spec.writer import (
@@ -176,8 +179,7 @@ def test_lines_turn(tmp_path, monkeypatch):
         WriteCall,
     )
 
-    from mu_spec.outside import load_config
-
+    assert "raise_issue" in KEYED_TOOLS
     D = tmp_path / "state"
     c = load_config({"HOLONIC_STATE_DIR": str(D), "MU_SPEC_PORT": "9100"}, tmp_path)[0]
     R = c.root
@@ -248,11 +250,12 @@ def test_lines_turn(tmp_path, monkeypatch):
     assert dict(refused.body) == refusal_body(refusal)
     assert CL.read_bytes() == cb and n_log() == k1
 
-    # 4. a keyed replay runs no build and appends nothing
-    first = submit(call("k", key="K"), hm)
+    # 4. a keyed replay (same tool, key and args) runs no build, answers at the tool's replay status
+    first = submit(call("raise_issue", key="K"), hm)
     assert first.status == 200 and dict(first.body) == {"ok": True}, first
     a = counts["append_lines"]
-    replay = submit(call("k", key="K"), hl)
+    replay = submit(call("raise_issue", key="K"), hl)
+    assert replay.status == REPLAY_STATUS["raise_issue"] == 201, replay
     assert replay.body.get("replayed") is True, replay
     assert CL.read_bytes() == cb
     assert counts["append_lines"] == a
@@ -275,7 +278,7 @@ def test_lines_turn(tmp_path, monkeypatch):
         assert snapR() == s0
 
     # 6. a Built mixing both kinds, naming two logs, or naming lines on a keyed call: BothKinds
-    for c_, h in ((call("b1"), HB1()), (call("b2"), HB2()), (call("b3", key="K3"), hl)):
+    for c_, h in ((call("b1"), HB1()), (call("b2"), HB2()), (call("raise_issue", key="K3"), hl)):
         s0, k3 = snapR(), n_log()
         with pytest.raises(BothKinds) as raised:
             submit(c_, h)
