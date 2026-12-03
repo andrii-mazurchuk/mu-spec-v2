@@ -1,45 +1,54 @@
-"""The one boundary that lists, reads, replaces and appends under the store root (S-556).
+"""The one boundary that lists, reads, replaces and appends under the store root (S-586).
 
 The store root is config.root, the projects location. Each project is a directory directly under it
-holding its manifest and, when present, its cut log, its Ship log and its key log; the request inbox
-and the one lifecycle log are plain files beside the project directories. Every project and the inbox
-are read once, at start-up, into held, deeply immutable copies; from then on reads answer from those
-copies alone and every write installs what it wrote, so the copies always equal what a fresh start
-over the files would give. Each change is an operation of its own: a manifest replace, one log's
-line append, one key line, the inbox's lines, a new project, one lifecycle record.
+holding its manifest and, when present, its cut log, its Ship log, its key log and its stored files
+(the proposal state and the entry files); the request inbox and the one lifecycle log are plain files
+beside the project directories. Every project and the inbox are read once, at start-up, into held,
+deeply immutable copies; from then on reads answer from those copies alone and every write installs
+what it wrote, at once or at its publishing block's end, so outside an open block the copies equal
+what a fresh start over the files would give. Each change is an operation of its own: a manifest
+replace, one stored file's replace, one log's line append, one key line, the inbox's lines, a new
+project, one lifecycle record.
 """
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
 import pathlib
 import threading
 import types
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Protocol
 
 from mu_spec.codec import (
+    FILE_DOC,
     KEY_LOG_NAME,
     PROJECT_LOGS,
     Inbox,
     LogRecord,
     ProjectRecord,
     RecordUnreadable,
+    StoredFile,
     decode_inbox,
     decode_log_line,
     decode_project_log,
     decode_record,
+    decode_stored_file,
     encode_inbox_line,
     encode_key_line,
     encode_log_line,
     encode_project_line,
     encode_record,
+    encode_stored_file,
+    freeze,
     inbox_path,
     log_path,
     record_path,
     split_log,
+    stored_form,
     temp_path,
     with_inbox_lines,
     with_lines,
@@ -76,6 +85,12 @@ class ProjectAbsent(Exception):
     def __init__(self, name: str) -> None:
         super().__init__(name)
         self.name = name
+
+
+class BlockMisuse(Exception):
+    def __init__(self, project: str) -> None:
+        super().__init__(project)
+        self.project = project
 
 
 class LocationUnusable(Exception):
@@ -167,8 +182,10 @@ def _fsync_dir(d: pathlib.Path) -> None:
         os.close(fd)
 
 
-def _replace_file(final: pathlib.Path, data: bytes) -> None:
+def _replace_file(final: pathlib.Path, data: bytes, make_parent: bool = False) -> None:
     """data written in full to final's temp copy, made durable, then moved onto final."""
+    if make_parent:
+        os.makedirs(final.parent, exist_ok=True)
     tmp = temp_path(final)
     with open(tmp, "wb") as f:
         f.write(data)
@@ -200,6 +217,35 @@ def _settle(d: pathlib.Path) -> None:
     _fsync_dir(d)
 
 
+def _stored_relpaths(d: pathlib.Path) -> list[str]:
+    """The relpaths of the regular files under d that stored_form holds, d walked once."""
+    out = []
+    for here, dirnames, filenames in os.walk(d):
+        dirnames[:] = names_sorted(dirnames)
+        parts = pathlib.Path(here).relative_to(d).parts
+        for name in names_sorted(filenames):
+            relpath = "/".join((*parts, name))
+            if stored_form(relpath) is not None and os.path.isfile(os.path.join(here, name)):
+                out.append(relpath)
+    return out
+
+
+def _content(stored: StoredFile) -> object:
+    """A stored file's content as encode_stored_file takes it."""
+    if stored.form == FILE_DOC:
+        return stored.doc
+    return [line.doc for line in stored.lines]
+
+
+@dataclasses.dataclass
+class _Block:
+    """An open publishing block: the pending doc and files, and whether a replace has landed."""
+
+    doc: Mapping[str, object]
+    files: dict[str, StoredFile]
+    landed: bool = False
+
+
 # -- the store ------------------------------------------------------------------------------------
 
 
@@ -212,6 +258,7 @@ class Store:
         self._inbox_lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._map: dict[str, ProjectRecord | Exception] = {}
+        self._blocks: dict[str, _Block] = {}
         self._inbox: Inbox | None = None
         self._last_seq = SEQ_START - 1
         self._unreadable = False
@@ -252,8 +299,12 @@ class Store:
             keys = None
             if (d / KEY_LOG_NAME).is_file():
                 keys = decode_project_log(self._location(name, KEY_LOG_NAME), (d / KEY_LOG_NAME).read_bytes())
+            files = {}
+            for relpath in _stored_relpaths(d):
+                path = d.joinpath(*relpath.split("/"))
+                files[relpath] = decode_stored_file(relpath, self._location(name, relpath), path.read_bytes())
             with self._map_lock:
-                self._map[name] = ProjectRecord.from_doc(name, decoded.doc, logs or None, keys)
+                self._map[name] = ProjectRecord.from_doc(name, decoded.doc, logs or None, keys, files or None)
                 if observer is not None:
                     observer.installed(name, data, notify=False)
 
@@ -274,16 +325,27 @@ class Store:
                 except (RecordUnreadable, TypeError, ValueError):
                     self._last_seq = SEQ_START - 1 + len(lines)
 
-    def _location(self, project: str, name: str) -> str:
+    def _location(self, project: str, relpath: str) -> str:
         # the running unit's own path text for the file, its root as it was given
-        return str(self._location_root / project / name)
+        return str(self._location_root.joinpath(project, *relpath.split("/")))
 
-    def _held(self, project: str) -> ProjectRecord:
+    def _held(self, project: str, unblocked: bool = False) -> ProjectRecord:
         with self._map_lock:
             held = self._map.get(project)
-        if not isinstance(held, ProjectRecord):
-            raise ProjectAbsent(project)
+            if not isinstance(held, ProjectRecord):
+                raise ProjectAbsent(project)
+            if unblocked and project in self._blocks:
+                raise BlockMisuse(project)
         return held
+
+    def _install(self, project: str, record: ProjectRecord, data: bytes | None = None) -> None:
+        """record held for project and reported (data, else its manifest bytes), then committed."""
+        with self._map_lock:
+            self._map[project] = record
+            if self._observer is not None:
+                self._observer.installed(project, encode_record(record) if data is None else data, notify=True)
+        if self._observer is not None:
+            self._observer.committed(project)
 
     # -- reads, from memory alone -------------------------------------------------------------------
 
@@ -316,17 +378,65 @@ class Store:
         data = encode_record(record)
         _replace_file(final, data)
         with self._map_lock:
+            block = self._blocks.get(record.name)
+            if block is not None:
+                block.doc = record.doc
+                block.landed = True
+        if block is None:
             held = self._map.get(record.name)
             installed = ProjectRecord.from_doc(record.name, record.doc)
             if isinstance(held, ProjectRecord):
-                # the held logs and key log carried forward as the same objects
-                installed = dataclasses.replace(installed, logs=held.logs, keys=held.keys)
-            self._map[record.name] = installed
-            if self._observer is not None:
-                self._observer.installed(record.name, data, notify=True)
-        if self._observer is not None:
-            self._observer.committed(record.name)
+                # the held logs, key log and stored files carried forward as the same objects
+                installed = dataclasses.replace(installed, logs=held.logs, keys=held.keys, files=held.files)
+            self._install(record.name, installed, data)
         _fsync_dir(final.parent)
+
+    # -- the stored files ---------------------------------------------------------------------------
+
+    def replace_file(self, project: str, relpath: str, content: object) -> None:
+        if stored_form(relpath) is None:
+            raise ValueError(f"{relpath!r} is not a stored file")
+        self._held(project)
+        final = record_path(self._root, project).parent.joinpath(*relpath.split("/"))
+        data = encode_stored_file(relpath, content)
+        _replace_file(final, data, make_parent=True)
+        stored = decode_stored_file(relpath, self._location(project, relpath), data)
+        with self._map_lock:
+            block = self._blocks.get(project)
+            if block is not None:
+                block.files[relpath] = stored
+                block.landed = True
+        if block is None:
+            held = self._held(project)
+            files = types.MappingProxyType({k: v for k, v in sorted({**held.files, relpath: stored}.items())})
+            # the held doc, logs and key log carried forward as the same objects
+            self._install(project, dataclasses.replace(held, files=files))
+        _fsync_dir(final.parent)
+
+    @contextlib.contextmanager
+    def publishing(self, project: str) -> Iterator[None]:
+        with self._map_lock:
+            held = self._map.get(project)
+            if not isinstance(held, ProjectRecord):
+                raise ProjectAbsent(project)
+            if project in self._blocks:
+                raise BlockMisuse(project)
+            block = self._blocks[project] = _Block(held.doc, dict(held.files))
+        try:
+            yield
+        finally:
+            with self._map_lock:
+                del self._blocks[project]
+                if block.landed:
+                    # the held logs and key log carried forward, the pending doc and files taken
+                    files = types.MappingProxyType({k: v for k, v in sorted(block.files.items())})
+                    doc = block.doc if block.doc is held.doc else freeze(block.doc)
+                    installed = dataclasses.replace(held, doc=doc, files=files)  # type: ignore[arg-type]
+                    self._map[project] = installed
+                    if self._observer is not None:
+                        self._observer.installed(project, encode_record(installed), notify=True)
+            if block.landed and self._observer is not None:
+                self._observer.committed(project)
 
     # -- the project logs ---------------------------------------------------------------------------
 
@@ -335,7 +445,7 @@ class Store:
             raise ValueError(f"{log!r} is not a project log")
         if not docs:
             raise ValueError("no lines to append")
-        held = self._held(project)
+        held = self._held(project, unblocked=True)
         path = record_path(self._root, project).parent / log
         _append_file(path, b"".join(encode_project_line(x) for x in docs))
         location = self._location(project, log)
@@ -343,22 +453,14 @@ class Store:
         logs[log] = with_lines(held.logs.get(log), location, docs)
         # the held doc carried forward as the same object, the logs in PROJECT_LOGS order
         ordered = types.MappingProxyType({k: logs[k] for k in PROJECT_LOGS if k in logs})
-        self._install_lines(project, dataclasses.replace(held, logs=ordered))
+        self._install(project, dataclasses.replace(held, logs=ordered))
 
     def append_key_line(self, project: str, doc: Mapping[str, object]) -> None:
-        held = self._held(project)
+        held = self._held(project, unblocked=True)
         path = record_path(self._root, project).parent / KEY_LOG_NAME
         _append_file(path, encode_key_line(doc))
         keys = with_lines(held.keys, self._location(project, KEY_LOG_NAME), [doc], encode=encode_key_line)
-        self._install_lines(project, dataclasses.replace(held, keys=keys))
-
-    def _install_lines(self, project: str, record: ProjectRecord) -> None:
-        with self._map_lock:
-            self._map[project] = record
-            if self._observer is not None:
-                self._observer.installed(project, encode_record(record), notify=True)
-        if self._observer is not None:
-            self._observer.committed(project)
+        self._install(project, dataclasses.replace(held, keys=keys))
 
     # -- a new project ------------------------------------------------------------------------------
 
@@ -370,6 +472,9 @@ class Store:
                 raise ProjectPresent(record.name)
         final = record_path(self._root, record.name)
         d = final.parent
+        # every file's bytes formed before anything is written
+        written = {relpath: encode_stored_file(relpath, _content(record.files[relpath])) for relpath in sorted(record.files)}
+        data = encode_record(record)
         if d.exists():
             for child in sorted(d.rglob("*"), key=lambda p: len(p.parts), reverse=True):
                 if child.is_dir() and not child.is_symlink():
@@ -379,10 +484,15 @@ class Store:
         else:
             d.mkdir()
         _fsync_dir(self._root)
-        data = encode_record(record)
+        files = {}
+        for relpath, content in written.items():
+            path = d.joinpath(*relpath.split("/"))
+            _replace_file(path, content, make_parent=True)
+            _fsync_dir(path.parent)
+            files[relpath] = decode_stored_file(relpath, self._location(record.name, relpath), content)
         _replace_file(final, data)
         with self._map_lock:
-            self._map[record.name] = ProjectRecord.from_doc(record.name, record.doc)
+            self._map[record.name] = ProjectRecord.from_doc(record.name, record.doc, None, None, files or None)
             if self._observer is not None:
                 self._observer.installed(record.name, data, notify=False)
         _fsync_dir(d)
