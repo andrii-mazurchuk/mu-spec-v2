@@ -605,14 +605,16 @@ def test_seeded_launch_form(tmp_path):
             reports.append((json.loads(new[0].read_text()),
                             json.loads((install / f"child-{pid}.json").read_text())))
 
-        (a, a_child), (b, b_child), (c, _) = reports
+        # CPython reports hash_randomization 0 only for PYTHONHASHSEED '0'; the fixed seed 7 reports 1,
+        # its reproducibility shown by the child's hash equalling the parent's, both under seed 7.
+        (a, _), (b, _), (c, _) = reports
         assert (a["seed"], a["rand"]) == ("0", 0), a
         assert (b["seed"], b["rand"]) == ("0", 0), b
         assert a["hash"] == b["hash"], (a, b)
-        assert (c["seed"], c["rand"]) == ("7", 0), c
+        assert (c["seed"], c["rand"]) == ("7", 1), c
+        assert c["hash"] != a["hash"], (a, c)
         for parent, child in reports:
             assert child["seed"] == parent["seed"], (parent, child)
-        for parent, child in ((a, a_child), (b, b_child)):
             assert child["hash"] == parent["hash"], (parent, child)
     finally:
         for s in started:
