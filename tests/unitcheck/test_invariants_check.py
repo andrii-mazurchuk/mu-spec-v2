@@ -1,7 +1,9 @@
 """unitcheck.invariants: the invariants check's builders and tables, and its judgements over scripted units.
 
 test_build_and_tables judges build, unformed_of, membership and the declared tables over hand-made Facts;
-test_invariants_judgements drives scripted running and rebuilt units, through the shared launch, from scratch
+test_projects_and_facts judges stored_projects, the fact tables, elements and facts_of over answers built from
+FACT_PATHS by answers(); test_facts_run drives one scripted unit as both units and judges the facts run's
+history and the answers facts_of is given; test_invariants_judgements drives scripted running and rebuilt units, through the shared launch, from scratch
 pristine stores. Each scripted unit keeps one manifest per project, answers the FACT_READS tools in the form
 FACT_PATHS declares (built from FACT_PATHS itself, never retyped), refuses each ATTEMPTS attempt with 400 and a
 message holding that attempt's marker read from ATTEMPTS, and admits the repeated member. The basename is
@@ -21,8 +23,11 @@ from pathlib import Path
 # a POST matching a CONFIG["tools"] tool is classed as one attempt and answered: CONFIG["override"][attempt]
 # when given; the repeated member collapsed, stored twice or refused as CONFIG["member"] says, with one
 # change-log line when CONFIG["log_member"]; any other attempt refused with 400 and its marker. An attempt in
-# CONFIG["rewrite"] first rewrites its project's manifest with the same content in other bytes. Any other
-# request answers 200 {}. Every request is noted in CONFIG["requests"], with its answer.
+# CONFIG["rewrite"] first rewrites its project's manifest with the same content in other bytes. A read tool in
+# CONFIG["fixed"] answers those bytes instead, with the status CONFIG["status"][tool][project] (200 when none);
+# a GET matching a CONFIG["other_read"] regex answers its text; every POST answers 400 when
+# CONFIG["refuse_posts"]. Any other request answers 200 {}. Every request is noted in CONFIG["requests"], with
+# its answer.
 UNIT_MAIN = r'''
 import json, os, re, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -131,7 +136,15 @@ def answer(method, path, raw):
     for tool, spec in CONFIG["reads"].items():
         m = re.fullmatch(spec["regex"], path)
         if method == "GET" and m:
+            if tool in CONFIG["fixed"]:
+                return CONFIG["status"].get(tool, {}).get(m.group(1), 200), CONFIG["fixed"][tool].encode()
             return read_answer(tool, m.group(1))
+    if method == "GET" and CONFIG["other_read"] is not None:
+        regexes, text = CONFIG["other_read"]
+        if any(re.fullmatch(r, path) for r in regexes):
+            return 200, text.encode()
+    if method == "POST" and CONFIG["refuse_posts"]:
+        return 400, b'{"error": "refused"}'
     for tool, tool_method, regex in CONFIG["tools"]:
         m = re.fullmatch(regex, path)
         if method == tool_method and m:
@@ -182,7 +195,17 @@ def route(name):
     return spec.method, "([^/]+)".join(re.escape(part) for part in re.split(r"\{[^}]+\}", pattern))
 
 
-def unit(base, label, check_root, requests, override=None, rewrite=(), member="collapse", log_member=True):
+def any_route(name):
+    """The registered tool's path pattern as a regex, every path parameter one group."""
+    from mu_spec.declarations import TOOLS
+
+    (spec,) = [t for t in TOOLS if t.name == name]
+    pattern = "/" + spec.path.lstrip("/")
+    return "([^/]+)".join(re.escape(part) for part in re.split(r"\{[^}]+\}", pattern))
+
+
+def unit(base, label, check_root, requests, override=None, rewrite=(), member="collapse", log_member=True,
+         fixed=None, status=None, other_read=None, refuse_posts=False):
     """A scratch install of UNIT_MAIN under base/label, at its start module, and its UnitCommand."""
     from mu_spec.codec import record_path
     from unitcheck.invariants import (
@@ -208,7 +231,11 @@ def unit(base, label, check_root, requests, override=None, rewrite=(), member="c
               "tools": [[t, *route(t)] for t in ATTEMPT_TOOLS],
               "markers": {a: marker for _, a, _, marker in ATTEMPTS}, "slice_key": ENTRY_SLICE_KEY,
               "new_slice": NEW_SLICE, "override": {k: list(v) for k, v in (override or {}).items()},
-              "rewrite": list(rewrite), "member": member, "log_member": log_member}
+              "rewrite": list(rewrite), "member": member, "log_member": log_member,
+              "fixed": {t: b.decode("latin-1") for t, b in (fixed or {}).items()},
+              "status": {t: dict(v) for t, v in (status or {}).items()},
+              "other_read": None if other_read is None else [list(other_read[0]), other_read[1]],
+              "refuse_posts": refuse_posts}
     install = base / label
     start = install.joinpath(*ENTRY_FILE)
     start.parent.mkdir(parents=True)
@@ -266,6 +293,38 @@ def attempts_sent(requests):
     regexes = [route(t) for t in ATTEMPT_TOOLS]
     return [(q["method"], q["path"], q["body"].encode("latin-1")) for q in noted(requests)
             if any(q["method"] == m and re.fullmatch(r, q["path"].split("?")[0]) for m, r in regexes)]
+
+
+def answers(spec):
+    """tool -> answer bytes: each fact's elements (dicts keyed by ELEMENT_FIELDS names) laid out at FACT_PATHS."""
+    from unitcheck.invariants import FACT_PATHS
+
+    paths = {}
+    for fact in spec:
+        tool, path, _ = FACT_PATHS[fact]
+        paths.setdefault(tool, []).append(tuple(path))
+    for tool, held in paths.items():
+        for i, x in enumerate(held):
+            for y in held[i + 1:]:
+                assert x[:len(y)] != y and y[:len(x)] != x, (tool, x, y)
+    docs = {}
+    for fact, rows in spec.items():
+        tool, path, keys = FACT_PATHS[fact]
+        value = [{keys[n]: list(v) if isinstance(v, (list, tuple)) else v for n, v in row.items()} for row in rows]
+        docs[tool] = placed(docs.get(tool), tuple(path), value)
+    return {tool: json.dumps(doc).encode() for tool, doc in docs.items()}
+
+
+def placed(doc, path, value):
+    """doc with value at path, nested objects created for each step; path () makes value the whole doc."""
+    if not path:
+        return value
+    doc = {} if doc is None else doc
+    at = doc
+    for step in path[:-1]:
+        at = at.setdefault(step, {})
+    at[path[-1]] = value
+    return doc
 
 
 def verdict_of(report, attempt):
@@ -489,3 +548,189 @@ def test_build_and_tables():
     assert FORMED_SOMEWHERE[-1] == "repeated_member", FORMED_SOMEWHERE
     assert NO_ATTEMPT_RULES == (("renumbering", HELD_BY_TOOL_LIST), ("amendment_removal", HELD_BY_TOOL_LIST))
     assert {r for r, _, _, _ in ATTEMPTS} == set(REFUSED_RULES) and len(REFUSED_RULES) == 5, REFUSED_RULES
+
+
+def test_projects_and_facts(tmp_path):
+    from mu_spec.codec import record_path
+    from unitcheck.invariants import (
+        ELEMENT_FIELDS,
+        FACT_KEYS,
+        FACT_PATHS,
+        FACT_READS,
+        LIST_FIELDS,
+        OPEN_VALUES,
+        elements,
+        facts_of,
+        stored_projects,
+    )
+    from unitcheck.replay import FURTHER_PARAMS, PROJECT_READS
+
+    from mu_spec.outside import PROJECTS_SUBDIR
+
+    OPEN = OPEN_VALUES[0]
+    closed = [v for v in (False, "closed", None, "no") if v not in OPEN_VALUES]
+    assert closed, OPEN_VALUES
+    CLOSED = closed[0]
+
+    # (a) the projects are the folders holding a manifest: not c (no manifest), not d (a plain file).
+    P = tmp_path / "store"
+    projects = P / PROJECTS_SUBDIR
+    for name in ("a", "b"):
+        manifest = Path(record_path(projects, name))
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_bytes(b"{}")
+    (projects / "c").mkdir()
+    (projects / "c" / "x.txt").write_bytes(b"x")
+    (projects / "d").write_bytes(b"d")
+    assert stored_projects(str(P)) == ("a", "b"), stored_projects(str(P))
+
+    # The tables.
+    assert len(FACT_KEYS) == 4, FACT_KEYS
+    assert set(ELEMENT_FIELDS) == set(FACT_KEYS) == set(FACT_PATHS), (ELEMENT_FIELDS, FACT_KEYS, FACT_PATHS)
+    for tool in FACT_READS:
+        assert tool in PROJECT_READS and tuple(FURTHER_PARAMS[tool]) == (), tool
+    assert FACT_READS == tuple(dict.fromkeys(t for t, _, _ in (FACT_PATHS[f] for f in FACT_KEYS))), FACT_READS
+    assert set(LIST_FIELDS) <= {n for f in FACT_KEYS for n in ELEMENT_FIELDS[f]}, LIST_FIELDS
+
+    def base(iss9=OPEN, requests=({"id": "msg-7"}, {"id": "msg-3"})):
+        return {"entries": [{"id": "S-10", "layer": "S", "title": "t10", "derives_from": ["A-1"],
+                             "depends_on": ["S-2"], "superseded_by": None, "slice": "a"},
+                            {"id": "S-2", "layer": "S", "title": "t2", "derives_from": ["A-1"],
+                             "superseded_by": None, "slice": "b"},
+                            {"id": "S-1", "layer": "S", "title": "t1", "derives_from": ["A-1"],
+                             "depends_on": [], "superseded_by": None, "slice": "a"}],
+                "slices": [{"name": "b", "members": ["S-2"]}, {"name": "a", "members": ["S-1", "S-1"]}],
+                "issues": [{"id": "iss-4", "open": CLOSED}, {"id": "iss-9", "open": iss9}],
+                "requests": list(requests)}
+
+    # (b) identifier order, (c) slices sorted, (d) repeats kept, (e) cite the first open issue, (f) () for a
+    # missing list field.
+    f = facts_of("p", answers(base()))
+    assert [e["id"] for e in f.entries] == ["S-1", "S-2", "S-10"], f.entries
+    (s2,) = [e for e in f.entries if e["id"] == "S-2"]
+    assert s2["depends_on"] == () and s2["derives_from"] == ("A-1",), s2
+    assert f.slices == ("a", "b"), f.slices
+    assert dict(f.members) == {"a": ("S-1", "S-1"), "b": ("S-2",)}, f.members
+    assert f.cite == "iss-9", f.cite
+    assert f.project == "p", f.project
+
+    # (e) no open issue: the first request; neither: None.
+    assert facts_of("p", answers(base(iss9=CLOSED))).cite == "msg-7"
+    assert facts_of("p", answers(base(iss9=CLOSED, requests=()))).cite is None
+
+    def as_base_except(g, lost):
+        """g's facts read from a tool not in lost are as the base case's; those from a lost tool give none."""
+        tool_of = {fact: FACT_PATHS[fact][0] for fact in FACT_KEYS}
+        if tool_of["entries"] in lost:
+            assert g.entries == (), g.entries
+        else:
+            assert [e["id"] for e in g.entries] == ["S-1", "S-2", "S-10"], g.entries
+        if tool_of["slices"] in lost:
+            assert g.slices == () and dict(g.members) == {}, (g.slices, g.members)
+        else:
+            assert g.slices == ("a", "b") and dict(g.members) == dict(f.members), (g.slices, g.members)
+        cite = ("iss-9" if tool_of["issues"] not in lost else "msg-7" if tool_of["requests"] not in lost
+                else None)
+        assert g.cite == cite, (g.cite, cite)
+
+    # (h) an undecodable answer gives no elements, never an error.
+    broken = FACT_PATHS["entries"][0]
+    given = dict(answers(base()))
+    given[broken] = b"not json"
+    as_base_except(facts_of("p", given), {broken})
+    for fact in FACT_KEYS:
+        if FACT_PATHS[fact][0] == broken:
+            assert elements(b"not json", fact) == (), fact
+    assert elements(b"not json", "entries") == ()
+    assert elements(b"{}", "entries") == ()
+
+    # (h) an absent tool gives its facts no elements.
+    absent = FACT_PATHS["slices"][0]
+    given = {t: b for t, b in answers(base()).items() if t != absent}
+    as_base_except(facts_of("p", given), {absent})
+
+    # (g) an object value: one element per member, in stored order.
+    tool, path, _ = FACT_PATHS["slices"]
+    answer = json.dumps(placed(None, tuple(path), {"b": [], "a": ["S-1"]})).encode()
+    got = elements(answer, "slices")
+    assert all(set(d) == set(ELEMENT_FIELDS["slices"]) for d in got), got
+    assert [(d["name"], tuple(d["members"])) for d in got] == [("b", ()), ("a", ("S-1",))], got
+    assert got == ({"name": "b", "members": ()}, {"name": "a", "members": ("S-1",)}), got
+
+
+def test_facts_run(tmp_path, monkeypatch):
+    import inspect
+
+    import unitcheck.invariants
+    from mu_spec.codec import record_path
+    from unitcheck.invariants import FACT_PATHS, FACT_READS, FORMED_SOMEWHERE, OPEN_VALUES, run, stored_projects
+    from unitcheck.replay import FURTHER_PARAMS, PROJECT_READS, project_reads
+
+    from mu_spec.outside import PROJECTS_SUBDIR
+
+    pristine = tmp_path / "pristine"
+    for name in ("p", "q"):
+        manifest = Path(record_path(pristine / PROJECTS_SUBDIR, name))
+        manifest.parent.mkdir(parents=True)
+        manifest.write_bytes(b"{}")
+    assert stored_projects(str(pristine)) == ("p", "q")
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    root = tmp_path / "check"
+    root.mkdir()
+
+    spec = {"entries": [entry("S-1", "a"), entry("S-2", "a", "S-3"), entry("S-3", "a"), entry("S-5", "b")],
+            "slices": [{"name": "a", "members": ["S-1"]}, {"name": "b", "members": ["S-5"]}],
+            "issues": [{"id": "iss-1", "open": OPEN_VALUES[0]}], "requests": []}
+    fixed = answers(spec)
+    assert set(fixed) == set(FACT_READS), (fixed, FACT_READS)
+    slices_tool = FACT_PATHS["slices"][0]
+    names = list(dict.fromkeys(x for t in PROJECT_READS for x in FURTHER_PARAMS[t]))
+    others = [any_route(t) for t in PROJECT_READS if t not in FACT_READS]
+    S = unit(tmp_path / "installs", "scripted", root, tmp_path / "requests.jsonl", fixed=fixed,
+             status={slices_tool: {"p": 404}}, other_read=(others, json.dumps({x: "v1" for x in names})),
+             refuse_posts=True)
+
+    real_unit_run = unitcheck.invariants.unit_run
+    real_facts_of = unitcheck.invariants.facts_of
+    runs, given = [], []
+
+    def recording_run(*args, **kwargs):
+        bound = inspect.signature(real_unit_run).bind(*args, **kwargs)
+        runs.append((bound.arguments["setting"].label, tuple(bound.arguments["history"].calls)))
+        return real_unit_run(*args, **kwargs)
+
+    def recording_facts(project, answers_given):
+        given.append((project, dict(answers_given)))
+        return real_facts_of(project, answers_given)
+
+    monkeypatch.setattr(unitcheck.invariants, "unit_run", recording_run)
+    monkeypatch.setattr(unitcheck.invariants, "facts_of", recording_facts)
+
+    report = run(S, S, str(root), str(pristine), str(prompts), dict(os.environ))
+
+    # (b), (c), (d) the facts run sends exactly the project-only reads of each stored project, in order.
+    def shape(calls):
+        return [(c.kind, c.name, c.method, c.path, c.body, c.project) for c in calls]
+
+    facts_runs = [calls for label, calls in runs if label == "facts"]
+    assert len(facts_runs) == 1, [label for label, _ in runs]
+    assert shape(facts_runs[0]) == shape(project_reads("p") + project_reads("q")), facts_runs[0]
+
+    # (a) a FACT_READS read answered 404 is left out of the answers facts_of is given.
+    first = {}
+    for project, a in given:
+        first.setdefault(project, a)
+    assert set(first) >= {"p", "q"}, given
+    assert slices_tool not in first["p"], sorted(first["p"])
+    assert all(t in first["p"] for t in FACT_READS if t != slices_tool), sorted(first["p"])
+    assert all(t in first["q"] for t in FACT_READS), sorted(first["q"])
+
+    by_project = {}
+    for a in report.attempts:
+        by_project.setdefault(a.project, {})[a.attempt] = a
+    for name in ("split_into_existing", "proposed_twice", "split_foreign_member", "proposal_not_list",
+                 "repeated_member"):
+        assert by_project["p"][name].call is None, by_project["p"][name]
+    for name in FORMED_SOMEWHERE:
+        assert by_project["q"][name].call is not None, by_project["q"][name]
