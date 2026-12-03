@@ -1,8 +1,9 @@
-"""Idempotency keys answer as on the running unit: body variants call for call, a replay after a restart,
-a torn final key line, and the key log written (T-557).
+"""Idempotency keys answer as on the running unit: body variants call for call, a replayed raise_issue,
+a key reused across the two keyed tools, a replay after a restart, a torn final key line, and the key
+log written (T-569).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
-acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
+acceptance_inputs fixture; each unit is started alone by the start check's runner through the shared launch, on
 a copy restored from the staged store, and reached only through S-519's call at the routes GET /tools
 lists. Values that are times of call agree when each lies in its own run's clock window. Modules
 under test are imported inside the test, so a module not yet written fails only the tests that need
@@ -18,7 +19,7 @@ import time
 START_VARIANT = "hhhhhh"  # every value healthy, reached on HEALTHY_PORT
 ACTOR = "keys-diff"
 F = "keys-diff"
-KEY_LOG = "idempotency.jsonl"  # KEY_LOG_NAME (S-554), the project's key log
+KEY_LOG = "idempotency.jsonl"  # KEY_LOG_NAME (S-570), the project's key log
 NO_ANSWER = ("no answer",)
 INTENT_ID = re.compile(r"^I-\d+$")
 MESSAGE = re.compile(r"^msg-\d+$")
@@ -188,12 +189,17 @@ def test_keys_after_restart_and_body_variants(request, tmp_path, record_property
                 assert I0 is not None, f"{F}'s spine names no intent entry"
                 A = {"project": F, "in_response_to": mid, "actor": ACTOR,
                      "entries": [{"layer": "B", "title": "kd", "derives_from": [I0]}]}
+                Q = {"project": F, "target": I0, "kind": "additive", "claim": "keys diff", "actor": ACTOR}
                 pairs = []
                 for n, v in enumerate(variants(A), 1):
                     key = f"kv-{n}"
                     first = tool("submit_amendment", dict(A, idempotency_key=key))
                     second = tool("submit_amendment", dict(v, idempotency_key=key))
                     pairs.append((first, second))
+                q1 = tool("raise_issue", dict(Q, idempotency_key="ki"))
+                q2 = tool("raise_issue", dict(Q, idempotency_key="ki"))
+                x1 = tool("raise_issue", dict(Q, idempotency_key="kv-1"))  # a key submit_amendment recorded
+                x2 = tool("submit_amendment", dict(A, idempotency_key="ki"))  # a key raise_issue recorded
                 r1 = tool("submit_amendment", dict(A, idempotency_key="kr"))
             finally:
                 stop(unit)
@@ -207,11 +213,12 @@ def test_keys_after_restart_and_body_variants(request, tmp_path, record_property
                 tool = Tools(call, fill, unit.port)
                 r2 = tool("submit_amendment", dict(A, idempotency_key="kr"))
                 r3 = tool("submit_amendment", dict(A, idempotency_key="kv-7"))
+                r4 = tool("raise_issue", dict(Q, idempotency_key="ki"))
             finally:
                 stop(unit)
             w1 = time.time()
-            seen[label] = {"pairs": pairs, "r": (r1, r2, r3), "KLb": KLb, "KLa": KL.read_bytes(),
-                           "window": (w0 - 1, w1 + 1)}
+            seen[label] = {"pairs": pairs, "q": (q1, q2), "x": (x1, x2), "r": (r1, r2, r3, r4),
+                           "KLb": KLb, "KLa": KL.read_bytes(), "window": (w0 - 1, w1 + 1)}
     finally:
         session.close()
 
@@ -225,6 +232,9 @@ def test_keys_after_restart_and_body_variants(request, tmp_path, record_property
         doc = decode(second[1]) if second != NO_ANSWER else None
         report[f"V{n}"] = ("replayed" if isinstance(doc, dict) and doc.get("replayed") is True
                            else "409" if second[0] == 409 else repr(second[:1]))
+    r4 = run["r"][3]
+    r4_doc = decode(r4[1]) if r4 != NO_ANSWER else None
+    report["r4"] = "replayed" if isinstance(r4_doc, dict) and r4_doc.get("replayed") is True else repr(r4[:1])
     record_property("running_variants", json.dumps(report))
     print(f"running unit on the body variants: {report}")
 
@@ -238,12 +248,20 @@ def test_keys_after_restart_and_body_variants(request, tmp_path, record_property
     assert v4 != NO_ANSWER and v4[0] == 200, f"V4: {v4!r}"
     v4_doc = decode(v4[1])
     assert isinstance(v4_doc, dict) and "admitted" in v4_doc and "replayed" not in v4_doc, f"V4: {v4!r}"
+    q1, q2 = run["q"]
+    assert q1 != NO_ANSWER and q1[0] == 201, f"q1: {q1!r}"
+    assert q2 != NO_ANSWER and q2[0] == 201, f"q2: {q2!r}"
+    assert (decode(q2[1]) or {}).get("replayed") is True, f"q2: {q2!r}"
+    for name, x, write in zip(("x1", "x2"), run["x"], ("amendment", "issue")):
+        assert x != NO_ANSWER and x[0] == 409, f"{name}: {x!r}"
+        assert f"for a different {write}" in x[1].decode("utf-8", "replace"), f"{name}: {x!r}"
 
     # 1. every recorded answer agrees, call for call
     for n, ((rf, rs), (bf, bs)) in enumerate(zip(run["pairs"], reb["pairs"]), 1):
         assert answers_agree(rf, bf, wr, wb), f"A under kv-{n}: running={rf!r} rebuilt={bf!r}"
         assert answers_agree(rs, bs, wr, wb), f"V{n} under kv-{n}: running={rs!r} rebuilt={bs!r}"
-    for name, x, y in zip(("r1", "r2", "r3"), run["r"], reb["r"]):
+    names = ("q1", "q2", "x1", "x2", "r1", "r2", "r3", "r4")
+    for name, x, y in zip(names, run["q"] + run["x"] + run["r"], reb["q"] + reb["x"] + reb["r"]):
         assert answers_agree(x, y, wr, wb), f"{name}: running={x!r} rebuilt={y!r}"
 
     # 3. the key logs: the same torn form, then equal line for line
