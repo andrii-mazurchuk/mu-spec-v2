@@ -127,13 +127,17 @@ def _pieces(data: bytes, first: int) -> list[tuple[int, bytes, object | None, st
             piece = piece[:-1]
         if not piece.decode("utf-8", "replace").strip():
             continue
-        try:
-            doc: object | None = freeze(json.loads(piece))
-            detail = None
-        except ValueError as exc:
-            doc, detail = None, str(exc)
-        out.append((n, piece, doc, detail))
+        out.append((n, piece, *_parse(piece)))
     return out
+
+
+def _parse(data: bytes) -> tuple[object | None, str | None]:
+    """(doc, detail) of bytes read as the running unit reads its files: UTF-8 text, then json.loads
+    of that text, so a byte order mark or a UTF-16 text is unreadable rather than sniffed."""
+    try:
+        return freeze(json.loads(data.decode("utf-8"))), None
+    except ValueError as exc:
+        return None, str(exc)
 
 
 def _appended(data: bytes, added: bytes) -> list[tuple[int, bytes, object | None, str | None]] | None:
@@ -237,12 +241,7 @@ def decode_stored_file(relpath: str, location: str, data: bytes) -> StoredFile:
     if form == FILE_LINES:
         lines = tuple(ProjectLine(*p) for p in _pieces(data, 1))
         return StoredFile(relpath, form, location, data, None, None, lines)
-    try:
-        doc: object | None = freeze(json.loads(data))
-        detail = None
-    except ValueError as exc:
-        doc, detail = None, str(exc)
-    return StoredFile(relpath, form, location, data, doc, detail, ())
+    return StoredFile(relpath, form, location, data, *_parse(data), ())
 
 
 def encode_stored_file(relpath: str, content: object) -> bytes:
@@ -304,7 +303,7 @@ def temp_path(final: pathlib.Path) -> pathlib.Path:
 
 def decode_record(project: str, data: bytes) -> ProjectRecord:
     try:
-        doc = json.loads(data)
+        doc = json.loads(data.decode("utf-8"))
     except ValueError as exc:
         raise RecordUnreadable(project, str(exc)) from exc
     if not isinstance(doc, Mapping):
@@ -402,7 +401,7 @@ def split_log(data: bytes) -> tuple[tuple[bytes, ...], bytes]:
 
 def decode_log_line(line: bytes) -> LogRecord:
     try:
-        doc = json.loads(line)
+        doc = json.loads(line.decode("utf-8"))
     except ValueError as exc:
         raise RecordUnreadable(LOG_NAME, str(exc)) from exc
     if not isinstance(doc, Mapping):
