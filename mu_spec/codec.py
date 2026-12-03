@@ -1,10 +1,11 @@
-"""Lossless decode and encode of every stored record, in the running unit's exact form (S-554).
+"""Lossless decode and encode of every stored record, in the running unit's exact form (S-570).
 
-A project's manifest, its cut log, Ship log and key log, the request inbox and the one lifecycle log are
-decoded into a deeply immutable form (objects FrozenDoc in stored key order, arrays tuples) and
-encoded back to the bytes the running unit writes, so an unchanged record re-encodes to its stored
-bytes. The line files are split on b'\\n' only and appended to, never rewritten; which lines are kept
-and how they are numbered follow the running unit's readers of those files.
+A project's manifest, its cut log, Ship log and key log, its further stored files (the proposal state
+and the entry files), the request inbox and the one lifecycle log are decoded into a deeply immutable
+form (objects FrozenDoc in stored key order, arrays tuples) and encoded back to the bytes the running
+unit writes, so an unchanged record re-encodes to its stored bytes. The log files are split on b'\\n'
+only and appended to, never rewritten; a stored file is rewritten whole. Which lines are kept and how
+they are numbered follow the running unit's readers of those files.
 """
 
 from __future__ import annotations
@@ -30,6 +31,17 @@ LOG_NAME = "lifecycle.jsonl"
 
 TEMP_PREFIX = "."
 TEMP_SUFFIX = ".tmp"
+
+FILE_DOC = "doc"
+FILE_LINES = "lines"
+FILE_FORMS: tuple[str, ...] = (FILE_DOC, FILE_LINES)
+# the running unit's storage layout: PROPOSAL_FILE, INTENT_FILE and TESTS_FILE beside the manifest,
+# and one entry file per slice (the holding file _unassigned.jsonl among them) in each sliced layer's
+# directory, which its load_all globs as '*.jsonl'
+PROPOSAL_NAME = "proposal.json"
+_FLAT_ENTRY_FILES = ("intent.jsonl", "tests.jsonl")
+_LAYER_DIRS = ("behaviour", "architecture", "spec")
+_ENTRY_SUFFIX = ".jsonl"
 
 
 class RecordUnreadable(Exception):
@@ -115,13 +127,17 @@ def _pieces(data: bytes, first: int) -> list[tuple[int, bytes, object | None, st
             piece = piece[:-1]
         if not piece.decode("utf-8", "replace").strip():
             continue
-        try:
-            doc: object | None = freeze(json.loads(piece))
-            detail = None
-        except ValueError as exc:
-            doc, detail = None, str(exc)
-        out.append((n, piece, doc, detail))
+        out.append((n, piece, *_parse(piece)))
     return out
+
+
+def _parse(data: bytes) -> tuple[object | None, str | None]:
+    """(doc, detail) of bytes read as the running unit reads its files: UTF-8 text, then json.loads
+    of that text, so a byte order mark or a UTF-16 text is unreadable rather than sniffed."""
+    try:
+        return freeze(json.loads(data.decode("utf-8"))), None
+    except ValueError as exc:
+        return None, str(exc)
 
 
 def _appended(data: bytes, added: bytes) -> list[tuple[int, bytes, object | None, str | None]] | None:
@@ -180,11 +196,71 @@ def with_inbox_lines(inbox: Inbox | None, docs: Sequence[Mapping[str, object]]) 
     return Inbox(held.data + added, held.lines + tuple(InboxLine(*p) for p in pieces))
 
 
+# -- stored files ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StoredFile:
+    relpath: str
+    form: str
+    location: str
+    data: bytes
+    doc: object | None
+    detail: str | None
+    lines: tuple[ProjectLine, ...]
+
+
+EMPTY_FILES: Mapping[str, StoredFile] = types.MappingProxyType({})
+
+
+def stored_form(relpath: str) -> str | None:
+    parts = relpath.split("/")
+    name = parts[-1]
+    if name.startswith(TEMP_PREFIX) and name.endswith(TEMP_SUFFIX):
+        return None
+    if len(parts) == 1:
+        if name == PROPOSAL_NAME:
+            return FILE_DOC
+        if name in _FLAT_ENTRY_FILES:
+            return FILE_LINES
+        return None
+    if len(parts) == 2 and parts[0] in _LAYER_DIRS and name.endswith(_ENTRY_SUFFIX):
+        return FILE_LINES
+    return None
+
+
+def _form_of(relpath: str) -> str:
+    form = stored_form(relpath)
+    if form is None:
+        raise ValueError(f"{relpath!r} is not a stored file")
+    return form
+
+
+def decode_stored_file(relpath: str, location: str, data: bytes) -> StoredFile:
+    form = _form_of(relpath)
+    if form == FILE_LINES:
+        lines = tuple(ProjectLine(*p) for p in _pieces(data, 1))
+        return StoredFile(relpath, form, location, data, None, None, lines)
+    return StoredFile(relpath, form, location, data, *_parse(data), ())
+
+
+def encode_stored_file(relpath: str, content: object) -> bytes:
+    if _form_of(relpath) == FILE_DOC:
+        # the running unit's service._save_proposal: indent 2, raw UTF-8, no trailing newline
+        return _dumps(content, indent=2, ensure_ascii=False)
+    # the running unit's storage.render_entries: one line per entry, each ended by '\n'
+    return b"".join(_dumps(d, ensure_ascii=False) + b"\n" for d in content)  # type: ignore[attr-defined]
+
+
 # -- the project record ---------------------------------------------------------------------------
 
 
 def _empty_logs() -> Mapping[str, ProjectLog]:
     return EMPTY_LOGS
+
+
+def _empty_files() -> Mapping[str, StoredFile]:
+    return EMPTY_FILES
 
 
 @dataclass(frozen=True)
@@ -193,6 +269,7 @@ class ProjectRecord:
     doc: Mapping[str, object]
     logs: Mapping[str, ProjectLog] = field(default_factory=_empty_logs)
     keys: ProjectLog | None = None
+    files: Mapping[str, StoredFile] = field(default_factory=_empty_files)
 
     def thaw(self) -> dict:
         return thaw_value(self.doc)  # type: ignore[return-value]
@@ -203,9 +280,11 @@ class ProjectRecord:
         doc: Mapping[str, object],
         logs: Mapping[str, ProjectLog] | None = None,
         keys: ProjectLog | None = None,
+        files: Mapping[str, StoredFile] | None = None,
     ) -> ProjectRecord:
         held = EMPTY_LOGS if logs is None else types.MappingProxyType({k: logs[k] for k in PROJECT_LOGS if k in logs})
-        return ProjectRecord(name, freeze(doc), held, keys)  # type: ignore[arg-type]
+        stored = EMPTY_FILES if files is None else types.MappingProxyType({k: files[k] for k in sorted(files)})
+        return ProjectRecord(name, freeze(doc), held, keys, stored)  # type: ignore[arg-type]
 
 
 def record_path(state_dir: pathlib.Path, project: str) -> pathlib.Path:
@@ -224,7 +303,7 @@ def temp_path(final: pathlib.Path) -> pathlib.Path:
 
 def decode_record(project: str, data: bytes) -> ProjectRecord:
     try:
-        doc = json.loads(data)
+        doc = json.loads(data.decode("utf-8"))
     except ValueError as exc:
         raise RecordUnreadable(project, str(exc)) from exc
     if not isinstance(doc, Mapping):
@@ -322,7 +401,7 @@ def split_log(data: bytes) -> tuple[tuple[bytes, ...], bytes]:
 
 def decode_log_line(line: bytes) -> LogRecord:
     try:
-        doc = json.loads(line)
+        doc = json.loads(line.decode("utf-8"))
     except ValueError as exc:
         raise RecordUnreadable(LOG_NAME, str(exc)) from exc
     if not isinstance(doc, Mapping):
