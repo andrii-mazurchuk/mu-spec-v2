@@ -1,9 +1,12 @@
-"""The project registry, the one writer of the project set, and build_runtime, the one construction site (S-530).
+"""The project registry, the one writer of the project set and of the request inbox, and build_runtime,
+the one construction site (S-573).
 
-The Registry owns the set of project names: every create and fork is one job on its own queue,
-handled by one worker thread in arrival order, so of two creates of one name the second is checked
-after the first has landed. A new project appears manifest last inside its own directory, and only
-then gets its writer; the Registry is the only constructor of a ProjectWriter. A fork reads its
+The Registry owns the set of project names and the inbox: every create, fork and request is one job
+on its own queue, handled by one worker thread in arrival order, so of two creates of one name the
+second is checked after the first has landed, and a message's identifier is allocated from the inbox
+its own append extends. A new project appears with its stored files first and its manifest last
+inside its own directory, and only then gets its writer; the Registry is the only constructor of a
+ProjectWriter. A fork reads its
 source through the source's own writer, so its snapshot takes its turn behind every write queued
 before it. build_runtime turns the configuration into parts, refusing a bad port and then an
 unusable projects location before anything else is built, and hands the GitHub client to the Ship
@@ -15,11 +18,11 @@ from __future__ import annotations
 import datetime
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from mu_spec.codec import LogRecord, ProjectRecord
+from mu_spec.codec import Inbox, LogRecord, ProjectRecord
 from mu_spec.github import GitHubClient
 from mu_spec.outside import (
     Clock,
@@ -46,7 +49,7 @@ _CREATED, _FORKED = APPEARED_HOW
 @dataclass(frozen=True)
 class ForkState:
     target: ProjectRecord | None  # the committed record under the new name, None when the name is free
-    source: ProjectRecord | None  # the source's snapshot from its own writer, None when the source does not exist
+    source: ProjectRecord | None  # the source's snapshot from its own writer (manifest, logs, key log and stored files), None when the source does not exist
 
 
 class NameMismatch(Exception):
@@ -84,6 +87,15 @@ class ForkHandler(Protocol):
     def source_of(self, call: WriteCall) -> str: ...
 
     def build(self, state: ForkState, call: WriteCall, at: datetime.datetime) -> tuple[ProjectRecord, Built]: ...
+
+    def log_records(self, call: WriteCall, built: Built, at: datetime.datetime) -> tuple[LogRecord, ...]: ...
+
+
+class InboxHandler(Protocol):
+    check_order: CheckOrder
+
+    def build(self, inbox: Inbox | None, call: WriteCall,
+              at: datetime.datetime) -> tuple[tuple[Mapping[str, object], ...], Built]: ...
 
     def log_records(self, call: WriteCall, built: Built, at: datetime.datetime) -> tuple[LogRecord, ...]: ...
 
@@ -147,6 +159,9 @@ class Registry:
     def fork(self, call: WriteCall, handler: ForkHandler) -> Outcome:
         return self._run(lambda: self._fork(call, handler))
 
+    def request(self, call: WriteCall, handler: InboxHandler) -> Outcome:
+        return self._run(lambda: self._request(call, handler))
+
     # -- one job ------------------------------------------------------------------------------------
 
     def _create(self, call: WriteCall, handler: CreateHandler) -> Outcome:
@@ -172,6 +187,28 @@ class Registry:
             return Outcome(r.status, refusal_body(r))
         return self._land(name, record, built, _FORKED, lambda: handler.log_records(call, built, at))
 
+    def _request(self, call: WriteCall, handler: InboxHandler) -> Outcome:
+        at = self._clock.now()
+        inbox = self._store.read_inbox()
+        project = call.args.get("project")
+        try:
+            run_checks(handler.check_order,
+                       CheckContext(project if isinstance(project, str) else None, inbox, call.args))
+            docs, built = handler.build(inbox, call, at)
+        except Refused as r:
+            return Outcome(r.status, refusal_body(r))
+        if docs:
+            self._store.append_inbox(docs)
+        self._append_logs(handler.log_records(call, built, at))
+        return Outcome(built.status, built.body)
+
+    def _append_logs(self, logs: tuple[LogRecord, ...]) -> None:
+        for log in logs:
+            try:
+                self._store.append_log(log)
+            except Exception:  # noqa: BLE001, S112 -- a lifecycle record that cannot be written is dropped
+                continue
+
     def _land(self, name: str, record: ProjectRecord, built: Built, how: str,
               log_records: Callable[[], tuple[LogRecord, ...]]) -> Outcome:
         if record.name != name:
@@ -183,11 +220,7 @@ class Registry:
                 appeared(record, how)
             except Exception:  # noqa: BLE001, S110 -- an observer failure never changes the answer
                 pass
-        for log in log_records():
-            try:
-                self._store.append_log(log)
-            except Exception:  # noqa: BLE001, S112 -- a lifecycle record that cannot be written is dropped
-                continue
+        self._append_logs(log_records())
         return Outcome(built.status, built.body)
 
 
