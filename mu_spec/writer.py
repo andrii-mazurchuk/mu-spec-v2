@@ -1,12 +1,14 @@
-"""One project's writer: a FIFO worker that checks against committed state, then commits (S-558).
+"""One project's writer: a FIFO worker that checks against committed state, then commits (S-587).
 
 Each ProjectWriter owns one queue and one worker thread; every write, dry run and snapshot of its
 project is one job on that queue, handled one at a time in arrival order. A job is either a manifest
-turn, where the handler changes one thawed document in place and the writer commits it by
-write_record, records the events, appends an admitted keyed call's key line and then the change-log
-line; or a lines turn, where the handler names one cut or Ship log's new lines and the writer
-appends them by append_lines. Never both. A failed manifest, lines or key-line write reaches the
-caller of submit; a failed lifecycle-log append is swallowed and its record dropped.
+turn, where the handler changes one thawed document in place and may name whole-file rewrites of
+stored files, and the writer commits the manifest and the rewrites in order by write_record and
+replace_file inside one publishing block, records the events, appends an admitted keyed call's key
+line and then the change-log line; or a lines turn, where the handler names one cut or Ship log's
+new lines and the writer appends them by append_lines. Never both. A failed manifest, stored-file,
+lines or key-line write reaches the caller of submit; a failed lifecycle-log append is swallowed and
+its record dropped.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from mu_spec.codec import (
     LogRecord,
     ProjectRecord,
     encode_record,
+    stored_form,
 )
 from mu_spec.keys import REPLAY_STATUS, key_line, lookup, replay_body
 from mu_spec.outside import Clock
@@ -77,10 +80,19 @@ NO_APPENDS: Mapping[str, tuple[Mapping[str, object], ...]] = types.MappingProxyT
 
 
 @dataclass(frozen=True)
+class Rewrite:
+    relpath: str
+    content: object
+
+
+@dataclass(frozen=True)
 class Built:
     body: Mapping[str, object]
     status: int
     appends: Mapping[str, tuple[Mapping[str, object], ...]] = field(default_factory=lambda: NO_APPENDS)
+    rewrites: tuple[Rewrite, ...] = ()
+    # the manifest is written after the first manifest_at rewrites; None: not written at all
+    manifest_at: int | None = 0
 
 
 class BothKinds(Exception):
@@ -159,16 +171,39 @@ class ProjectWriter:
 
     def _lines_log(self, call: WriteCall, state: ProjectRecord, doc: dict, built: Built) -> str | None:
         """None for a manifest turn, the one log for a lines turn; BothKinds for anything else."""
+        def unchanged() -> bool:
+            return encode_record(ProjectRecord.from_doc(self._project, doc)) == encode_record(state)
+
         if not built.appends:
+            relpaths = [r.relpath for r in built.rewrites]
+            if any(stored_form(p) is None for p in relpaths) or len(set(relpaths)) != len(relpaths):
+                raise BothKinds(call.tool)
+            at = built.manifest_at
+            if at is None:
+                if not built.rewrites or not unchanged():
+                    raise BothKinds(call.tool)
+            elif isinstance(at, bool) or not isinstance(at, int) or not 0 <= at <= len(built.rewrites):
+                raise BothKinds(call.tool)
             return None
-        if len(built.appends) != 1 or call.key is not None:
+        if len(built.appends) != 1 or built.rewrites or call.key is not None:
             raise BothKinds(call.tool)
         (log, lines), = built.appends.items()
         if log not in PROJECT_LOGS or not lines:
             raise BothKinds(call.tool)
-        if encode_record(ProjectRecord.from_doc(self._project, doc)) != encode_record(state):
+        if not unchanged():
             raise BothKinds(call.tool)
         return log
+
+    def _commit(self, doc: dict, built: Built) -> None:
+        """The manifest and the rewrites, in order, inside one publishing block."""
+        project, store = self._project, self._store
+        rewrites = built.rewrites
+        with store.publishing(project):
+            for i in range(len(rewrites) + 1):
+                if i == built.manifest_at:
+                    store.write_record(ProjectRecord.from_doc(project, doc))
+                if i < len(rewrites):
+                    store.replace_file(project, rewrites[i].relpath, rewrites[i].content)
 
     def _turn(self, call: WriteCall, handler: WriteHandler) -> Outcome:
         project, store = self._project, self._store
@@ -181,7 +216,7 @@ class ProjectWriter:
                 if rec is not None:
                     body = replay_body(rec)
                     self._record(handler.replay_log_records(call, body, at))
-                    return Outcome(REPLAY_STATUS, body)
+                    return Outcome(REPLAY_STATUS[call.tool], body)
             run_checks(handler.check_order, CheckContext(project, state, call.args))
             doc = state.thaw()
             ids = IdAllocator(doc)
@@ -195,7 +230,7 @@ class ProjectWriter:
             return handler.recast_dry(built)
 
         if log is None:
-            store.write_record(ProjectRecord.from_doc(project, doc))
+            self._commit(doc, built)
         else:
             store.append_lines(project, log, built.appends[log])
         records = handler.log_records(call, built, at)
