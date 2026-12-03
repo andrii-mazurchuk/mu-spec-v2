@@ -1,13 +1,16 @@
-"""The Ship check's judge, shipcheck.judge: its scenario tables, its masks and comparisons, and the
-check itself over both real units against the stand-in (T-100, T-101, T-102).
+"""The Ship check's judge, shipcheck.judge: its scenario tables, its masks and comparisons, its launch
+paths, and the check itself over both real units against the stand-in (T-100, T-590, T-591, T-102).
 
 The comparison tests drive run_scenario over scratch fake units started through a recording fake
-Launcher and a fake stand-in whose log the test sets per unit, so each judged term is decided by
-the test alone. The end-to-end test runs the running unit, the install at MU_SPEC_REFERENCE_INSTALL,
-against the rebuilt unit, this repository. Modules under test are imported inside the test, so a
-module not yet written fails only the tests that need it.
+Launcher, under the runner's own flags, and a fake stand-in whose log the test sets per unit, so each
+judged term is decided by the test alone. The launch-path test runs scratch fake installs through the
+runner's start and through the stand-in's launch, each wrapped to record its calls. The end-to-end
+test runs the running unit, the install at MU_SPEC_REFERENCE_INSTALL, against the rebuilt unit, this
+repository. Modules under test are imported inside the test, so a module not yet written fails only
+the tests that need it.
 """
 
+import ast
 import json
 import os
 import sys
@@ -87,19 +90,21 @@ def scratch(tmp_path):
 
 
 class FakeLauncher:
-    """Starts the fake unit for every prepare, in the mode given per unit label, and records the calls."""
+    """Starts the fake unit under the runner's flags for every prepare, in the mode given per unit
+    label, and records each start's command and Prepared."""
 
     def __init__(self, modes):
         self.modes = modes
         self.prepared = []
 
     def prepare(self, cmd, check_root):
-        from startcheck.runner import Prepared
+        from startcheck.runner import Prepared, interpreter_flags
 
         running, run_id = self.modes[cmd.label]
-        self.prepared.append(cmd.label)
-        return Prepared(argv=(sys.executable, "-I", "-c", _FAKE_UNIT, running, run_id), extra_env={},
-                        ready=lambda timeout: True, done=lambda: None)
+        prepared = Prepared(argv=(sys.executable, *interpreter_flags(cmd), "-c", _FAKE_UNIT, running, run_id),
+                            extra_env={}, ready=lambda timeout: True, done=lambda: None)
+        self.prepared.append((cmd, prepared))
+        return prepared
 
 
 class FakeStandIn:
@@ -139,13 +144,13 @@ def req(method, path, accept="application/vnd.github+json", body=b""):
     return Recorded(method=method, path=path, query="", headers=headers, body=body)
 
 
-def judge_fakes(tmp_path, name, modes=None, logs=((), ()), foreign=None):
+def judge_fakes(tmp_path, name, modes=None, logs=((), ()), foreign=None, launcher=None):
     """run_scenario on scenario(name) over the fake units, both started through one FakeLauncher."""
     from shipcheck.judge import run_scenario, scenario
     from startcheck.runner import UnitCommand
 
     modes = modes or {"running": ("ends", "fresh"), "rebuilt": ("ends", "fresh")}
-    launcher = FakeLauncher(modes)
+    launcher = launcher or FakeLauncher(modes)
     root, store, prompts = scratch(tmp_path)
     running = UnitCommand("running", str(tmp_path / "running_install"))
     rebuilt = UnitCommand("rebuilt", str(tmp_path / "rebuilt_install"))
@@ -234,6 +239,19 @@ def test_mask_and_comparison(tmp_path, monkeypatch):
                     logs=((user, post_a, get_b), (post_a, user, get_b, user)))
     assert v.requests_match is True
 
+    # the fakes start under the runner's '-s' flags, through the runner's start: a judge launching
+    # them its own way, with '-I', never runs these Prepared
+    from startcheck.runner import interpreter_flags
+
+    launcher = FakeLauncher({"running": ("ends", "fresh"), "rebuilt": ("ends", "fresh")})
+    judge_fakes(tmp_path / "s5argv", "empty_repo", launcher=launcher)
+    assert [cmd.label for cmd, _ in launcher.prepared] == ["running", "rebuilt"]
+    for cmd, prepared in launcher.prepared:
+        argv = tuple(prepared.argv)
+        assert argv == (sys.executable, *interpreter_flags(cmd), "-c", _FAKE_UNIT, "ends", "fresh"), argv
+        assert argv[1] == "-s"
+        assert "-I" not in argv and "-E" not in argv
+
     # 6. a foreign name for one start fails the scenario, every other term holding
     starts = []
 
@@ -267,6 +285,205 @@ def test_mask_and_comparison(tmp_path, monkeypatch):
     v = judge_fakes(tmp_path / "s8b", "empty_repo", modes=upper)
     assert v.run_ids_well_formed is False
     assert v.passed is False
+
+
+# A scratch fake install's start module, run as mu_spec.main from its install root: answers /health,
+# the emission read with running false and every other read with {}, every press 202 with a fresh run
+# id, on HEALTHY_PORT.
+_FAKE_START = """\
+import json, secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _answer(self, status, doc):
+        body = json.dumps(doc).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split('?')[0]
+        if path == '/health':
+            self._answer(200, {'ok': True})
+        elif path.endswith('/emit'):
+            self._answer(200, {'running': False})
+        else:
+            self._answer(200, {})
+
+    def _press(self):
+        self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        self._answer(202, {'run_id': secrets.token_hex(6)})
+
+    do_POST = do_PUT = do_PATCH = do_DELETE = _press
+
+    def log_message(self, *args):
+        pass
+
+
+ThreadingHTTPServer(('127.0.0.1', %d), Handler).serve_forever()
+"""
+
+# A start module that ends at once without serving, with a failing code, so the runner classes it 'exited'.
+_EXITING_START = "raise SystemExit(3)\n"
+
+
+def fake_install(path, start_text):
+    (path / "mu_spec").mkdir(parents=True)
+    (path / "mu_spec" / "__init__.py").write_bytes(b"")
+    (path / "mu_spec" / "main.py").write_text(start_text)
+    return str(path)
+
+
+class RecLauncher:
+    """A Launcher running the install's start module under the runner's flags, one call per prepare."""
+
+    def __init__(self):
+        self.calls = []
+
+    def prepare(self, cmd, check_root):
+        from startcheck.runner import BOOTSTRAP, Prepared, interpreter_flags
+
+        self.calls.append((cmd, check_root))
+        return Prepared(argv=(sys.executable, *interpreter_flags(cmd), "-c", BOOTSTRAP, cmd.install_root),
+                        extra_env={}, ready=lambda timeout: True, done=lambda: None)
+
+
+def test_launcher_paths(tmp_path, monkeypatch):
+    from shipcheck import judge
+    from shipcheck.judge import (
+        SCENARIOS,
+        SHIP_VARIANT,
+        TOKENLESS,
+        TOKENLESS_VARIANT,
+        run,
+        run_scenario,
+        scenario,
+        variant_of,
+    )
+    from shipcheck.launch import LaunchError
+    from shipcheck.standin import StandIn
+    from startcheck.runner import UnitCommand
+    from startcheck.variants import HEALTHY_PORT
+
+    serving = _FAKE_START % HEALTHY_PORT
+    running = UnitCommand("running", fake_install(tmp_path / "running_install", serving))
+    rebuilt = UnitCommand("rebuilt", fake_install(tmp_path / "rebuilt_install", serving))
+    root, store, prompts = scratch(tmp_path)
+    own_env = dict(os.environ)
+
+    starts = []
+    real_start = judge.start
+
+    def recording_start(cmd, variant, check_root, own_env, launcher=None):
+        starts.append((cmd, variant, launcher))
+        return real_start(cmd, variant, check_root, own_env, launcher)
+
+    monkeypatch.setattr(judge, "start", recording_start)
+
+    restores = []
+    real_restore = judge.restore
+
+    def counting_restore(*args, **kwargs):
+        restores.append(args)
+        return real_restore(*args, **kwargs)
+
+    monkeypatch.setattr(judge, "restore", counting_restore)
+
+    def foreign(started):
+        return ()
+
+    standin = StandIn()
+    # the fake units never call GitHub, so the stand-in's hold is taken as reached
+    monkeypatch.setattr(standin, "held", lambda: True)
+    try:
+        # 1. every start, each restart included, is one prepare through the runner's start
+        assert SHIP_VARIANT == "hhhhhh"
+        sc = scenario("restart_in_flight")
+        assert variant_of(sc) == SHIP_VARIANT
+        rec = RecLauncher()
+        run_scenario(sc, running, rebuilt, root, store, prompts, own_env, standin, launcher=rec, foreign=foreign)
+        # the restart started through the stand-in's own launch counts 2 prepares, not 4
+        assert len(rec.calls) == 4
+        assert len(starts) == 4
+        for cmd, variant, launcher in starts:
+            assert launcher is rec
+            assert variant == SHIP_VARIANT
+        assert [cmd.label for cmd, _, _ in starts].count("running") == 2
+
+        # 2. a tokenless scenario starts by the variant whose token is missing
+        assert TOKENLESS_VARIANT == "hhhhhm"
+        assert "no_token" in TOKENLESS
+        starts.clear()
+        rec = RecLauncher()
+        run_scenario(scenario("no_token"), running, rebuilt, root, store, prompts, own_env, standin,
+                     launcher=rec, foreign=foreign)
+        assert starts
+        for cmd, variant, launcher in starts:
+            assert variant == TOKENLESS_VARIANT
+            assert launcher is rec
+        for n in SCENARIOS:
+            assert variant_of(scenario(n)) == (TOKENLESS_VARIANT if n in TOKENLESS else SHIP_VARIANT), n
+
+        # 3. a unit that exits at once halts the run, naming the start's outcome
+        exiting_running = UnitCommand("running", fake_install(tmp_path / "exiting_running", _EXITING_START))
+        exiting_rebuilt = UnitCommand("rebuilt", fake_install(tmp_path / "exiting_rebuilt", _EXITING_START))
+        with pytest.raises(LaunchError) as raised:
+            run_scenario(scenario("empty_repo"), exiting_running, exiting_rebuilt, root, store, prompts, own_env,
+                         standin, launcher=RecLauncher(), foreign=foreign)
+        assert "exited" in str(raised.value)
+
+        # 4. a launcher without a foreign judge or a standin halts before anything is restored
+        restores.clear()
+        rec = RecLauncher()
+        with pytest.raises(ValueError):
+            run_scenario(scenario("empty_repo"), running, rebuilt, root, store, prompts, own_env, standin,
+                         launcher=rec, foreign=None)
+        assert restores == []
+        assert rec.calls == []
+        with pytest.raises(ValueError):
+            run(("empty_repo",), running, rebuilt, root, store, prompts, own_env,
+                standin=None, launcher=rec, foreign=foreign)
+        assert restores == []
+        with pytest.raises(ValueError):
+            run(("empty_repo",), running, rebuilt, root, store, prompts, own_env,
+                standin=standin, launcher=rec, foreign=None)
+        assert restores == []
+        assert rec.calls == []
+
+        # 5. with no launcher, the stand-in's launch with token=sc.token, never the runner's start
+        tokens = []
+        real_launch = judge.launch
+
+        def recording_launch(cmd, check_root, own_env, standin, token=True):
+            tokens.append((cmd.label, token))
+            return real_launch(cmd, check_root, own_env, standin, token=token)
+
+        monkeypatch.setattr(judge, "launch", recording_launch)
+        starts.clear()
+        run_scenario(scenario("no_token"), running, rebuilt, root, store, prompts, own_env, standin)
+        assert tokens and {label for label, _ in tokens} == {"running", "rebuilt"}
+        assert all(token is False for _, token in tokens), tokens
+        tokens.clear()
+        run_scenario(scenario("empty_repo"), running, rebuilt, root, store, prompts, own_env, standin)
+        assert tokens and {label for label, _ in tokens} == {"running", "rebuilt"}
+        assert all(token is True for _, token in tokens), tokens
+        assert starts == []
+    finally:
+        standin.close()
+
+    # 6. the judge imports no launcher type and nothing from unitcheck
+    tree = ast.parse((REPO_ROOT / "shipcheck" / "judge.py").read_text(encoding="utf-8"))
+    imported = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.append(node.module or "")
+    for name in imported:
+        assert name != "unitcheck" and not name.startswith("unitcheck."), name
 
 
 @pytest.mark.acceptance
