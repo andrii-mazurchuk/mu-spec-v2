@@ -1,8 +1,9 @@
-"""mu_spec.actions: the eight person-only action handlers and the one action dispatch (T-437..T-440).
+"""mu_spec.actions: the eight person-only action handlers and the one action dispatch (T-572..T-575).
 
 bind_actions takes exactly the ACTIONS names and match_action reads an action route as (name,
 project); no tool module reaches the actions module and the start never reads runtime.ship; the
-Ship presses are the Ship part's own and handle_action answers only once its handler has returned.
+Ship presses are the Ship part's own, ratify and reject read the one SlicingFacts given, and
+handle_action answers only once its handler has returned.
 Through handle_action each writer action refuses in the running unit's check order with nothing
 written, set_labels stores as the running unit does, the cut's reason-form refusals come from the
 Ship part's facts, and a failed store write escapes unchanged. Modules under test are imported
@@ -32,11 +33,13 @@ BLOCK_S = 0.3
 RETURN_S = 2.0
 HOLD_S = 10.0
 
-D_MOD = {"project": "p", "slices": {}, "allocation": {"S": 2}, "modules": {"a.py": ["S-10 (was S-01)"]},
+D_MOD = {"project": "p", "slices": {}, "allocation": {"S": 2}, "modules": {"a.py": ["S-1"]},
          "repo": None, "labels": [], "pickup": []}
 SOUND = {"sound": True, "complete": True, "clean": True, "findings": [], "cosmetic": [], "slice_findings": []}
-UNSOUND = dict(SOUND, sound=False, findings=[{"kind": "orphan", "id": "B-53 (was B-09)"}])
-SPEC_IDS = ("S-10 (was S-01)", "S-17 (was S-02)")
+UNSOUND = dict(SOUND, sound=False, findings=[{"kind": "orphan", "id": "B-9"}])
+SPEC_IDS = ("S-1", "S-2")
+NO_PROPOSAL = {"status": "none", "proposal": {}, "note": "", "last_rejection": None}
+NOT_WAITING = (400, {"error": "no proposal is waiting for ratification"})
 UNKNOWN = {"error": "unknown project 'nope'"}
 UNSOUND_TEXT = "graph is unsound -- it contains orphaned entries"
 NO_MODULES_TEXT = ("no modules are declared, so there is nothing to cut. A work unit is a set of files and the "
@@ -90,6 +93,56 @@ class FakeShip:
 
         self.rollbacks.append((project, copy.deepcopy(dict(body))))
         return Outcome(202, {"project": project, "run_id": "r", "started": True})
+
+
+class FakeSlicing:
+    """A SlicingFacts recording every call by name: no proposal waiting, no entries, no findings,
+    no held or stored behaviour."""
+
+    def __init__(self):
+        self.calls = []
+
+    def proposal_state(self, *args):
+        self.calls.append(("proposal_state", args))
+        return copy.deepcopy(NO_PROPOSAL)
+
+    def entry_ids(self, *args):
+        self.calls.append(("entry_ids", args))
+        return frozenset()
+
+    def slice_findings(self, *args):
+        self.calls.append(("slice_findings", args))
+        return ()
+
+    def held_behaviour(self, *args):
+        self.calls.append(("held_behaviour", args))
+        return ()
+
+    def slice_behaviour(self, *args):
+        self.calls.append(("slice_behaviour", args))
+        return ()
+
+    def called(self, name):
+        return [args for called, args in self.calls if called == name]
+
+
+class UnusedSlicing:
+    """A SlicingFacts for a test pressing neither ratify nor reject: every member raises."""
+
+    def proposal_state(self, *args):
+        raise AssertionError("proposal_state read with no ratify or reject pressed")
+
+    def entry_ids(self, *args):
+        raise AssertionError("entry_ids read with no ratify or reject pressed")
+
+    def slice_findings(self, *args):
+        raise AssertionError("slice_findings read with no ratify or reject pressed")
+
+    def held_behaviour(self, *args):
+        raise AssertionError("held_behaviour read with no ratify or reject pressed")
+
+    def slice_behaviour(self, *args):
+        raise AssertionError("slice_behaviour read with no ratify or reject pressed")
 
 
 class FakeGitHub:
@@ -216,6 +269,7 @@ def test_binding_and_isolation(tmp_path, monkeypatch):
     from mu_spec.actions import (
         BOUND_HOLDERS,
         SHIP_READER,
+        SLICING_HANDLED,
         action_handlers,
         bind_actions,
         handle_action,
@@ -269,6 +323,7 @@ def test_binding_and_isolation(tmp_path, monkeypatch):
     assert SHIP_READER == "mu_spec.actions"
     assert SHIP_READER in GITHUB_HOLDERS
     assert len(BOUND_HOLDERS) == 4
+    assert SLICING_HANDLED == ("ratify", "reject")
 
     # 5. the start never reads an attribute named ship
     tree = ast.parse(START_SOURCE.read_text(encoding="utf-8"), filename=str(START_SOURCE))
@@ -276,14 +331,21 @@ def test_binding_and_isolation(tmp_path, monkeypatch):
         if isinstance(node, ast.Attribute):
             assert node.attr != "ship", f"mu_spec/start.py reads .ship at line {node.lineno}"
 
-    # 6. emit_tickets is the Ship part's press_ship
+    # 6. emit_tickets is the Ship part's press_ship; ratify and reject read the slicing given
     ship = FakeShip(FakeFacts())
     rt = runtime_over(tmp_path, monkeypatch, ship)
-    h = action_handlers(rt)
+    create(rt, "p")
+    sl = FakeSlicing()
+    h = action_handlers(rt, sl)
     assert set(h) == set(names)
     h["emit_tickets"](rt, "p", {"waves": 1})
     assert ship.ships == [("p", {"waves": 1})]
     assert ship.rollbacks == []
+    for name in ("ratify", "reject"):
+        before = len(sl.called("proposal_state"))
+        o = h[name](rt, "p", {})
+        assert (o.status, plain(o.body)) == NOT_WAITING, name
+        assert len(sl.called("proposal_state")) > before, f"{name} never read proposal_state from the slicing given"
 
     # 7. a tool path and an unknown path are no action
     bound = bind_actions(h)
@@ -319,7 +381,7 @@ def test_check_orders(tmp_path, monkeypatch):
 
     rt = runtime_over(tmp_path, monkeypatch, FakeShip(FakeFacts()))
     create(rt, "p")
-    bound = bind_actions(action_handlers(rt))
+    bound = bind_actions(action_handlers(rt, FakeSlicing()))
     manifest = record_path(rt.config.root, "p")
     m0 = manifest.read_bytes()
     n0 = len(list(rt.store.read_log()))
@@ -344,9 +406,8 @@ def test_check_orders(tmp_path, monkeypatch):
         assert act(name, "nope", {}) == (404, UNKNOWN), name
 
     # on a known project the checks after the lookup answer
-    waiting = (400, {"error": "no proposal is waiting for ratification"})
-    assert act("ratify", "p", {}) == waiting
-    assert act("reject", "p", {}) == waiting
+    assert act("ratify", "p", {}) == NOT_WAITING
+    assert act("reject", "p", {}) == NOT_WAITING
     assert act("set_repo", "p", {"repo": "not a repo"}) == (
         400, {"error": "'not a repo' is not a repository: expected 'owner/name', or a github.com URL to take one from"})
     assert act("set_labels", "p", {"labels": [""]}) == (400, {"error": "a label cannot be empty"})
@@ -364,7 +425,7 @@ def test_labels_and_cut_refusals(tmp_path, monkeypatch):
     rt = runtime_over(tmp_path, monkeypatch, ship)
     for project in ("p", "u", "m"):
         create(rt, project)
-    bound = bind_actions(action_handlers(rt))
+    bound = bind_actions(action_handlers(rt, UnusedSlicing()))
 
     def act(name, project, body):
         method, path = route_of(name, project)
@@ -451,7 +512,7 @@ def test_failed_store_write_escapes(tmp_path, monkeypatch):
         return Built({"project": "p", "cut": True, "seq": 1}, 200, appends={CUT_LOG_NAME: (cut_line(at, note),)})
 
     rt = runtime_over(tmp_path, monkeypatch, FakeShip(FakeFacts(cut=taken)), doc=D_MOD)
-    bound = bind_actions(action_handlers(rt))
+    bound = bind_actions(action_handlers(rt, UnusedSlicing()))
     manifest = record_path(rt.config.root, "p")
     cut_log = manifest.parent / CUT_LOG_NAME
 
