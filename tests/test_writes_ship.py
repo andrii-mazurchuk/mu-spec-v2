@@ -1,14 +1,15 @@
-"""The Ship part's write handlers: OutcomeHandler and DelegatedCutHandler in mu_spec.writes.ship (T-425..T-427).
+"""The Ship part's write handlers: OutcomeHandler and DelegatedCutHandler in mu_spec.writes.ship (T-583..T-585).
 
 The outcome turn refuses an empty line set, stamps each Ship-log line with 'at' right after 'seq'
 and answers them as a lines turn on the Ship log alone, leaving doc and ids untouched; its records
-are given only after the append lands, its generation noted first, and the ending's records are
-formed by ending_kind, outcome_records and failed_records. Through a real writer the lines land at
-the end of the Ship log with the manifest bytes unchanged, and a failed append leaves nothing. The
-delegated cut turn evaluates every condition and reports them all, answers a refused cut as the
-conditions answer with that cut's own body last, and returns take_cut's Built unchanged. Modules
-under test are imported inside the test, so a module not yet written fails only the tests that
-need it.
+are given only after the append lands, its generation noted first, and the ending's one event, never
+a change line, is formed by ending_kind, outcome_records and failed_records, a refused rollback
+recording none. Through a real writer the lines land at the end of the Ship log with the manifest
+bytes unchanged, and a failed append leaves nothing. The delegated cut turn evaluates every
+condition and reports them all, answers a cut refused CUT_UNSOUND or CUT_NO_MODULES as the
+conditions answer with that cut's whole refusal body last, and returns take_cut's Built unchanged.
+Modules under test are imported inside the test, so a module not yet written fails only the tests
+that need it.
 """
 
 import ast
@@ -37,7 +38,7 @@ DELEGATED_TEXT = ("refused, nothing was written: delegation, ready, gates, st_on
 
 D_OUT = {"project": "p", "slices": {}, "allocation": {}, "modules": {}, "repo": "o/r", "labels": [],
          "pickup": [], "zz_probe": [1]}
-D_CUT = {"project": "p", "slices": {}, "allocation": {}, "modules": {"a.py": ["S-10 (was S-01)"]},
+D_CUT = {"project": "p", "slices": {}, "allocation": {}, "modules": {"a.py": ["S-1"]},
          "repo": "o/r", "labels": [], "pickup": []}
 SETTINGS = {"repo": "o/r", "labels": [], "pickup": [], "issues": {}, "orders": [], "lineage_keyed": True,
             "next_seq": 1}
@@ -45,6 +46,9 @@ GRANT = {"enabled": True, "granted_by": "g"}
 GATES_HOLDING = {"ok": True, "sound": True, "modules": True, "dead_ends": [], "cycle": None, "dead_blockers": []}
 GATES_FAILING = {"ok": False, "sound": False, "modules": False, "dead_ends": [], "cycle": None, "dead_blockers": []}
 LATEST_CUT = {"seq": 2, "members": [], "units": {}, "edges": {}}
+REPORT = {"sound": False, "complete": True, "clean": True, "findings": [{"kind": "orphan", "id": "B-9"}],
+          "cosmetic": [], "slice_findings": []}
+CUT_UNSOUND_TEXT = "graph is unsound -- it contains orphaned entries"
 
 
 class FakeIds:
@@ -221,7 +225,7 @@ def test_outcome_handler(monkeypatch):
     assert list(ROLLBACK_LINE_FIELDS) == ["kind", "seq", "at", "cut_seq", "repo", "undone", "closed", "failed"]
     pair = ({"seq": 4, "cut_seq": 3, "repo": "o/r", "issues": {}, "wired": []},
             {"kind": "rollback", "seq": 5, "cut_seq": 3, "repo": "o/r", "undone": [],
-             "closed": {"S-410 (was S-08)": 15}, "failed": []})
+             "closed": {"S-8": 15}, "failed": []})
     h3 = OutcomeHandler(r, runs, result, copy.deepcopy(pair))
     doc, before, ids = fresh()
     built3 = h3.build(state, call, doc, ids, at)
@@ -249,33 +253,60 @@ def test_outcome_handler(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(ship, "new_log_record", recording_new_log_record)
         records = h4.log_records(call, built4, at)
-    assert order == ["note", "record:" + MUTATION_KIND, "record:tickets_emitted"]
-    assert [record.kind for record in records] == [MUTATION_KIND, "tickets_emitted"]
+    assert order == ["note", "record:tickets_emitted"]
+    assert [record.kind for record in records] == ["tickets_emitted"]
     assert r.commit_generation == 7
     assert all(record.seq is None for record in records)
-    event = records[-1]
+    (event,) = records
     assert holds_value(event.doc.get("refs"), r.run_id) or holds_value(event.doc.get("facts"), r.run_id)
 
-    # 5. the event kind follows the ending
+    # 5. the event kind follows the ending; a refused rollback records none
     def run_of(kind):
         return RunRegistry(clock).admit("p", kind, None, 0)
 
+    rb = RunRegistry(clock).admit("q", "rollback", None, 0)
     assert ending_kind(run_of("person_ship"), {"emitted": True}) == "tickets_emitted"
     assert ending_kind(run_of("delegated_ship"), {"emitted": True}) == "tickets_emitted"
     assert ending_kind(run_of("person_ship"), {"emitted": False}) == "ship_failed"
     assert ending_kind(run_of("person_ship"), None) == "ship_failed"
-    assert ending_kind(run_of("rollback"), {"rolled_back": True}) == "tickets_rolled_back"
+    assert ending_kind(rb, {"rolled_back": True}) == "tickets_rolled_back"
+    assert ending_kind(rb, {"rolled_back": False, "reason": "x"}) is None
+    assert ending_kind(rb, None) == "ship_failed"
 
-    # 6. a failed append records the ship_failed event alone; a plan that raised, the change line then it
-    for kind in ("person_ship", "rollback"):
-        failed = failed_records(run_of(kind), "OSError: disk full", at)
-        assert [record.kind for record in failed] == ["ship_failed"], kind
-        assert all(record.seq is None for record in failed)
-    ended = outcome_records(run_of("person_ship"), None, at)
-    assert [record.kind for record in ended] == [MUTATION_KIND, "ship_failed"]
-    assert all(record.seq is None for record in ended)
+    # 6. the ending's one event, or none for a refused rollback
+    given = list(records)
+    ended = outcome_records(r, None, at)
+    assert [record.kind for record in ended] == ["ship_failed"]
+    given.extend(ended)
+    ended = outcome_records(r, {"emitted": False, "project": "p", "repo": "o/r", "reason": "x"}, at)
+    assert [record.kind for record in ended] == ["ship_failed"]
+    given.extend(ended)
+    refused_rollback = outcome_records(rb, {"rolled_back": False, "reason": "x", "repo": "o/r", "cut_seq": None,
+                                            "project": "q"}, at)
+    assert tuple(refused_rollback) == ()
+    rolled = outcome_records(rb, {"rolled_back": True, "project": "q", "repo": "o/r", "cut_seq": 4, "closed": [],
+                                  "failed": [], "skipped": [],
+                                  "counts": {"targeted": 3, "closed": 1, "failed": 1, "skipped": 1}}, at)
+    assert [record.kind for record in rolled] == ["tickets_rolled_back"]
+    (rolled_event,) = rolled
+    facts = rolled_event.doc["facts"]
+    assert list(facts) == ["repo", "cut_seq", "targeted", "closed", "failed", "skipped"]
+    assert list(facts.values()) == ["o/r", 4, 3, 1, 1, 1]
+    assert "run_id" not in facts
+    given.extend(rolled)
+    failed = failed_records(r, "OSError: disk full", at)
+    assert [record.kind for record in failed] == ["ship_failed"]
+    assert "OSError: disk full" in list(failed[0].doc["facts"].values())
+    given.extend(failed)
+    failed = failed_records(rb, "OSError: disk full", at)
+    assert [record.kind for record in failed] == ["ship_failed"]
+    given.extend(failed)
+    assert all(record.seq is None for record in given)
 
-    # 7. the events, all in the codec's vocabulary
+    # 7. no record of an ending is a change line
+    assert [record.kind for record in given if record.kind == MUTATION_KIND] == []
+
+    # 8. the events, all in the codec's vocabulary
     assert set(EVENT_KINDS) == {"tickets_emitted", "ship_failed", "tickets_rolled_back"}
     assert set(EVENT_KINDS) <= set(CODEC_EVENT_KINDS)
 
@@ -348,7 +379,7 @@ def test_outcome_through_writer(tmp_path, monkeypatch):
     result = {"emitted": True, "project": "p"}
     call = WriteCall("emit_tickets", {}, "a", None, False)
 
-    # 1. the lines land at the end of the Ship log, the manifest bytes as they were, the records after
+    # 1. the lines land at the end of the Ship log, the manifest bytes as they were, the one event after
     r = runs.admit("p", "person_ship", None, 0)
     h = OutcomeHandler(r, runs, result, (copy.deepcopy(L1), copy.deepcopy(L2)))
     out = rt.registry.writer("p").submit(call, h)
@@ -363,7 +394,8 @@ def test_outcome_through_writer(tmp_path, monkeypatch):
     assert all(json.loads(text)["at"] == rt.clock.now().timestamp() for text in added)
     assert r.commit_generation == 7
     new = rt.store.read_log(project="p")[n0["p"]:]
-    assert [record.kind for record in new] == [MUTATION_KIND, "tickets_emitted"]
+    assert [record.kind for record in new] == ["tickets_emitted"]
+    assert all(record.kind != MUTATION_KIND for record in new)
 
     # 2. a failed append raises out of submit with no note, no record and no line
     r2 = runs.admit("q", "person_ship", None, 0)
@@ -453,31 +485,44 @@ def test_delegated_cut_handler():
     h.build(state, call, doc, ids, at)
     assert h.refused is None
 
-    # 3. a refused cut answers as the conditions answer, allowed true, with the cut's own body last
-    c = refused("CUT_NO_MODULES", extra={"project": "p", "cut": False, "reason": None,
-                                         "unimplemented": ["S-10 (was S-01)"]})
-    facts = FakeFacts(holding=True)
-    facts.cut = c
-    doc, before, ids = fresh()
-    h = DelegatedCutHandler(facts, RunRegistry(clock), True)
-    e2 = raised_by(h.build, state, call, doc, ids, at)
-    assert e2.refusal.name == "DELEGATED_CUT_REFUSED"
-    assert h.refused is e2
-    b2 = answer_body(e2)
-    assert b2["project"] == "p"
-    assert b2["allowed"] is True
-    assert b2["failed"] == []
-    assert b2["base_cut"] == 2
-    assert list(b2)[-1] == "cut"
-    cut_body = answer_body(c)
-    assert cut_body["reason"] == c.message
-    assert "error" not in cut_body
-    assert b2["cut"] == cut_body
-    assert "reason" not in b2
-    assert "error" not in b2
-    assert doc == before
+    def cut_refused_with(cut):
+        """The DELEGATED_CUT_REFUSED a fresh handler raises when take_cut raises cut, and its body."""
+        facts = FakeFacts(holding=True)
+        facts.cut = cut
+        doc, before, ids = fresh()
+        h = DelegatedCutHandler(facts, RunRegistry(clock), True)
+        e = raised_by(h.build, state, call, doc, ids, at)
+        assert e.refusal.name == "DELEGATED_CUT_REFUSED"
+        assert h.refused is e
+        assert e.status == 409
+        assert doc == before
+        assert ids.allocated == []
+        b = answer_body(e)
+        assert list(b) == ["project", "allowed", "failed", "base_cut", "conditions", "cut"]
+        assert b["project"] == "p"
+        assert b["allowed"] is True
+        assert b["failed"] == []
+        assert b["base_cut"] == 2
+        assert "reason" not in b
+        assert "error" not in b
+        return b
 
-    # 4. a taken cut is take_cut's own Built, called with (state, at, note), doc and ids untouched
+    # 3. a cut refused CUT_UNSOUND answers as the conditions answer, allowed true, its whole body last
+    cu = refused("CUT_UNSOUND", extra={"project": "p", "cut": False, "reason": None, "gates": REPORT})
+    b2 = cut_refused_with(cu)
+    assert answer_body(cu) == {"project": "p", "cut": False, "reason": cu.message, "gates": REPORT}
+    assert b2["cut"] == answer_body(cu)
+    assert b2["cut"]["reason"] == CUT_UNSOUND_TEXT
+
+    # 4. and one refused CUT_NO_MODULES, on a fresh handler, the same way
+    cn = refused("CUT_NO_MODULES", extra={"project": "p", "cut": False, "reason": None, "unimplemented": ["S-1"]})
+    b3 = cut_refused_with(cn)
+    assert b3["cut"] == answer_body(cn)
+    assert b3["cut"]["reason"] == cn.message
+    assert b3["cut"]["unimplemented"] == ["S-1"]
+    assert "gates" not in b3["cut"]
+
+    # 5. a taken cut is take_cut's own Built, called with (state, at, note), doc and ids untouched
     line = {"seq": 3, "at": at.timestamp(), "note": "n", "members": [], "units": {}, "edges": {}}
     bt = Built({"project": "p", "cut": True, "seq": 3}, 200, appends={CUT_LOG_NAME: (line,)})
     facts = FakeFacts(holding=True)
@@ -492,8 +537,13 @@ def test_delegated_cut_handler():
     assert doc == before
     assert ids.allocated == []
 
-    # 5. the module's imports are only those listed, and it reads no ship or github attribute
+    # 6. the module's imports are only those listed, never MUTATION_KIND, and it reads no ship or github attribute
     tree = ast.parse(SHIP_WRITES_SOURCE.read_text(encoding="utf-8"), filename=str(SHIP_WRITES_SOURCE))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert "MUTATION_KIND" not in [alias.name for alias in node.names], (
+                f"mu_spec/writes/ship.py imports MUTATION_KIND at line {node.lineno}: an ending records no change line"
+            )
     for candidates in imported_modules(tree, SHIP_WRITES_PACKAGE):
         assert not import_forbidden(candidates), (
             f"mu_spec/writes/ship.py imports {candidates[-1]!r}: it may import nothing from {IMPORT_FORBIDDEN}"
