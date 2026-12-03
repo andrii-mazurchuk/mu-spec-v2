@@ -1,9 +1,10 @@
-"""mu_spec.dash.snapshot: coverage, the marked projects and take_snapshot (S-247).
+"""mu_spec.dash.snapshot: coverage, the marked projects and take_snapshot (S-418).
 
-T-178 pins that COVERAGE has exactly the VIEWS keys, which keys mark which
+T-601 pins that COVERAGE has exactly the VIEWS keys, which keys mark which
 projects, that digests keep an empty inbox slot, and that take_snapshot reads the
 stamps once, then the run views as one agreeing try (or the last of AGREE_TRIES),
-then the identity once, with the progress fields only in progress.
+then the identity once, with the progress fields only in progress and no time
+left anywhere.
 """
 
 import datetime
@@ -66,7 +67,6 @@ class FakeRegistry:
                 "step": "s" + str(c),
                 "processed": c,
                 "percent": 10 * c,
-                "time_left": 100 - c,
             },
             None,
         )
@@ -142,6 +142,7 @@ def test_coverage_marks_and_snapshot():
     assert s.run == strip_progress(s.progress)
     assert not any(name in s.run for name in PROGRESS_FIELDS)
     assert s.progress["percent"] == 10
+    assert "time_left" not in s.progress
 
     # 5. the state rises after the first progress read: the second try agrees
     log, stamps, registry, identity = setup(lambda kind, n: kind == "progress" and n == 1)
@@ -150,6 +151,7 @@ def test_coverage_marks_and_snapshot():
     assert s.marker[1] == 2
     assert s.progress["step"] == "s2"
     assert s.run["step"] == "s2"
+    assert s.run == strip_progress(s.progress)
 
     # 6. the state rises after every read: no try agrees and the last is taken as it is
     log, stamps, registry, identity = setup(lambda kind, n: True)
@@ -184,15 +186,26 @@ def test_coverage_marks_and_snapshot():
     run = runs.admit("p", "person_ship", None, runs.generation("p"))
     a = take_snapshot("p", inner, ship.marked_view, (), ship.identity, ship.progress_view)
     assert a.progress["admitted"] == a.marker[1]
-    runs.report(run, step="creating", processed=3)
+    runs.report(run, step="creating", total=10, processed=3)
     b = take_snapshot("p", inner, ship.marked_view, (), ship.identity, ship.progress_view)
     assert b.marker[0] == a.marker[0]
     assert b.marker[1] == b.progress["admitted"] + 1
     assert b.progress["admitted"] == a.progress["admitted"]
-    assert b.progress["step"] == "creating"
-    assert b.progress["processed"] == 3
-    assert "percent" in b.progress
-    assert "time_left" in b.progress
-    assert b.progress["percent"] == ship.progress_view("p")[0]["percent"]
+    expected = {
+        "step": "creating",
+        "processed": 3,
+        "stage": "issues",
+        "stage_done": 3,
+        "stage_total": 10,
+        "percent": 30,
+    }
+    now = ship.progress_view("p")[0]
+    for name, value in expected.items():
+        assert b.progress[name] == value
+        assert now[name] == value
+    assert "time_left" not in b.progress
     assert b.run == strip_progress(b.progress)
-    assert not any(name in b.run for name in ("admitted", "percent", "time_left"))
+    assert not any(
+        name in b.run
+        for name in ("admitted", "stage", "stage_done", "stage_total", "percent", "time_left")
+    )
