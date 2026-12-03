@@ -1,9 +1,10 @@
-"""mu_spec.main: the unit's start module, holding UnitComposition (S-502).
+"""mu_spec.main: the unit's start module, holding UnitComposition (S-582).
 
-T-486 pins, with build_runtime, the bindings, build_dash_parts and the request server's serve patched
-in mu_spec.main to recorders, that start_main(UnitComposition()) builds the one Stamps and runtime,
-checks the tools, binds the actions and counts and builds the dashboard parts once each in that order
-before the listener listens, then serves one Served of them; that main() takes nothing and runs the
+T-593 pins, with build_runtime, the bindings, bind_slicing, build_dash_parts and the request server's
+serve patched in mu_spec.main to recorders, that start_main(UnitComposition()) builds the one Stamps
+and runtime, checks the tools, takes the one SlicingFacts, binds the actions with it, binds the counts
+and builds the dashboard parts once each in that order before the listener listens, then serves one
+Served of them; that main() takes nothing and runs the
 start sequence once over one UnitComposition; that a refused start stops after build_runtime; and,
 as processes on an empty store, that `python -s -m mu_spec.main` and the acceptance launch's runpy
 start listen and answer GET /health and a whole screen read, that no mu_spec.__main__ exists, and
@@ -57,7 +58,8 @@ def patch_parts(monkeypatch, m, log, runtime_or_raise):
         return runtime_or_raise
 
     sentinels = {name: object() for name in
-                 ("bind_handlers", "action_handlers", "bind_actions", "bind_counts", "build_dash_parts")}
+                 ("bind_handlers", "bind_slicing", "action_handlers", "bind_actions", "bind_counts",
+                  "build_dash_parts")}
     monkeypatch.setattr(m, "build_runtime", build_runtime)
     for name, answer in sentinels.items():
         monkeypatch.setattr(m, name, recorder(log, name, answer))
@@ -186,8 +188,8 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
 
     # 1. a healthy start; each part once, in order, the dashboard parts built before the listener listens
     assert rc != 1
-    assert names_in(log) == ["build_runtime", "bind_handlers", "action_handlers", "bind_actions",
-                             "bind_counts", "build_dash_parts", "listen", "serve"], names_in(log)
+    assert names_in(log) == ["build_runtime", "bind_handlers", "bind_slicing", "action_handlers",
+                             "bind_actions", "bind_counts", "build_dash_parts", "listen", "serve"], names_in(log)
 
     # 2. build_runtime given m.build_ship and the one Stamps; build_dash_parts given that runtime and Stamps
     _, args, kwargs = only(log, "build_runtime")
@@ -201,7 +203,19 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
     assert given[0] is runtime
     assert given[1] is observer
 
-    # 3. the 41 tool handlers checked; one Served of the parts handed to serve with the listener
+    # 3. the one SlicingFacts taken from the runtime and handed, by identity, to action_handlers
+    _, args, kwargs = only(log, "bind_slicing")
+    assert len(args) == 1 and kwargs == {}
+    assert args[0] is runtime
+    _, args, kwargs = only(log, "action_handlers")
+    assert len(args) == 2 and kwargs == {}
+    assert args[0] is runtime
+    assert args[1] is sentinels["bind_slicing"]
+    _, args, kwargs = only(log, "bind_actions")
+    (actions,) = list(args) + list(kwargs.values())
+    assert actions is sentinels["action_handlers"]
+
+    # 4. the 41 tool handlers checked; one Served of the parts handed to serve with the listener
     _, args, kwargs = only(log, "bind_handlers")
     (handlers,) = list(args) + list(kwargs.values())
     assert len(TOOLS) == 41
@@ -214,7 +228,7 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
     assert served.counts is sentinels["bind_counts"]
     assert served.dash is sentinels["build_dash_parts"]
 
-    # 4. main() takes nothing and answers the one start_main's status over one UnitComposition
+    # 5. main() takes nothing and answers the one start_main's status over one UnitComposition
     given_to_start: list = []
 
     def fake_start_main(composition):
@@ -232,7 +246,7 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
     log.clear()
     patch_parts(monkeypatch, m, log, StartRefused("L"))
 
-    # 5. status 1 and nothing built, bound, listened or served after it
+    # 6. status 1 and nothing built, bound, listened or served after it
     rc = m.start_main(m.UnitComposition())
     capsys.readouterr()
     assert rc == 1
@@ -247,7 +261,7 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
                 "runpy.run_module('mu_spec.main', run_name='__main__', alter_sys=True)")
     starts = [[sys.executable, "-s", "-m", "mu_spec.main"], [sys.executable, "-s", "-c", run_code]]
 
-    # 6. each start listens, answers health and the whole list of the empty store, and keeps running
+    # 7. each start listens, answers health and the whole list of the empty store, and keeps running
     for n, argv in enumerate(starts):
         err_path = tmp_path / f"start{n}.err"
         proc = launch(argv, env, err_path)
@@ -263,7 +277,7 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
         finally:
             end(proc)
 
-    # 7. no package __main__: `-m mu_spec` is not a start, exits non-zero and never listens
+    # 8. no package __main__: `-m mu_spec` is not a start, exits non-zero and never listens
     assert importlib.util.find_spec("mu_spec.__main__") is None
     proc = launch([sys.executable, "-s", "-m", "mu_spec"], env, tmp_path / "package.err")
     try:
@@ -273,7 +287,7 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
     assert code is not None and code != 0, code
     assert not reached
 
-    # 8. importing mu_spec.main starts nothing: it exits 0 at once and never binds the port
+    # 9. importing mu_spec.main starts nothing: it exits 0 at once and never binds the port
     err_path = tmp_path / "import.err"
     proc = launch([sys.executable, "-s", "-c", "import mu_spec.main"], env, err_path)
     try:
