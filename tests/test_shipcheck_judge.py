@@ -1,5 +1,5 @@
 """The Ship check's judge, shipcheck.judge: its scenario tables, its masks and comparisons, its launch
-paths, and the check itself over both real units against the stand-in (T-100, T-590, T-591, T-102).
+paths, and the check itself over both real units against the stand-in (T-595, T-590, T-591, T-596).
 
 The comparison tests drive run_scenario over scratch fake units started through a recording fake
 Launcher, under the runner's own flags, and a fake stand-in whose log the test sets per unit, so each
@@ -162,17 +162,25 @@ def judge_fakes(tmp_path, name, modes=None, logs=((), ()), foreign=None, launche
 def test_scenario_tables():
     from shipcheck.judge import (
         DELEGATED_CONDITIONS,
+        PREP_CONDITIONS,
         RUN_REASON_SCENARIOS,
+        RUN_STATE_CONDITIONS,
         SCENARIOS,
+        SHIP_VARIANT,
         TOKENLESS,
+        TOKENLESS_VARIANT,
+        condition_prep,
         scenario,
+        variant_of,
     )
 
     from mu_spec.ship.plan import RUN_REASONS
     from mu_spec.writes.ship import CONDITIONS
 
-    assert len(SCENARIOS) == 42
-    assert len(set(SCENARIOS)) == 42
+    # a table keeping a 'delegated_cut_refused' scenario has 42 names
+    assert len(SCENARIOS) == 41
+    assert len(set(SCENARIOS)) == 41
+    assert "delegated_cut_refused" not in SCENARIOS
 
     assert set(RUN_REASON_SCENARIOS) == set(RUN_REASONS)
     assert len(RUN_REASON_SCENARIOS) == 15
@@ -181,17 +189,40 @@ def test_scenario_tables():
     # one scenario per reason: 'no_cut' and 'rb_no_cut' sharing one scenario fails here
     assert len(set(RUN_REASON_SCENARIOS.values())) == 15
 
+    # delegated Ship's conditions: ready has no store preparation of its own
+    assert DELEGATED_CONDITIONS == CONDITIONS
+    assert DELEGATED_CONDITIONS == ("delegation", "ready", "gates", "st_only", "shipped", "tests_assigned")
+    assert RUN_STATE_CONDITIONS == ("ready",)
+    assert PREP_CONDITIONS == tuple(c for c in DELEGATED_CONDITIONS if c not in RUN_STATE_CONDITIONS)
+    assert PREP_CONDITIONS == ("delegation", "gates", "st_only", "shipped", "tests_assigned")
+    assert len(PREP_CONDITIONS) == 5
+    with pytest.raises(KeyError):
+        condition_prep("ready")
+    with pytest.raises(KeyError):
+        condition_prep("nonsense")
+    preps = [condition_prep(c) for c in PREP_CONDITIONS]
+    for prep in preps:
+        assert isinstance(prep, str) and prep, preps
+    assert len(set(preps)) == 5, preps
+
+    # ready fails alone only with a person's run held in flight
+    held = scenario("delegated_while_person_run")
+    assert [step.kind for step in held.steps] == ["press_ship", "await_hold", "auto_ship", "release", "await_end"]
+    assert held.token is True
+
     assert TOKENLESS == ("no_token", "rollback_no_token")
     for n in SCENARIOS:
         sc = scenario(n)
         assert sc.name == n
         # a scenario() launching every scenario with a token fails on 'no_token'
         assert sc.token is (n not in TOKENLESS), n
+        assert variant_of(sc) == (TOKENLESS_VARIANT if n in TOKENLESS else SHIP_VARIANT), n
         kinds = [step.kind for step in sc.steps]
         assert kinds, n
         assert set(kinds) <= set(STEP_KINDS), (n, kinds)
 
-    # the index is the first order POST's; that it is is judged against a real log in T-102
+    # the index is the first order POST's; that it is is judged against the units' real sequence in
+    # test_ship_matches_running_unit
     timed_out = scenario("order_write_timed_out").script
     assert len(timed_out.silent) == 1
     (index,) = timed_out.silent
@@ -200,8 +231,6 @@ def test_scenario_tables():
     unanswered = scenario("order_unanswered").script
     assert unanswered.unanswered
     assert not unanswered.silent
-
-    assert DELEGATED_CONDITIONS == CONDITIONS
 
 
 def test_mask_and_comparison(tmp_path, monkeypatch):
@@ -488,7 +517,7 @@ def test_launcher_paths(tmp_path, monkeypatch):
 
 @pytest.mark.acceptance
 def test_ship_matches_running_unit(tmp_path):
-    from shipcheck.judge import DELEGATED_CONDITIONS, IDENTITY_REQUEST, SCENARIOS, run, scenario
+    from shipcheck.judge import IDENTITY_REQUEST, PREP_CONDITIONS, SCENARIOS, run, scenario
     from shipcheck.standin import StandIn
     from startcheck.runner import UnitCommand
 
@@ -502,15 +531,23 @@ def test_ship_matches_running_unit(tmp_path):
     by_name = {}
     for v in verdicts:
         by_name.setdefault(v.name, []).append(v)
+    assert len(SCENARIOS) == 41
     for n in SCENARIOS:
         assert by_name.get(n), f"no verdict for {n}"
-    assert len(by_name["delegated_each_condition_alone"]) == len(DELEGATED_CONDITIONS) == 6
+    assert "delegated_cut_refused" not in by_name
+    # one verdict per store-prepared condition, none for ready
+    alone = by_name["delegated_each_condition_alone"]
+    assert len(alone) == len(PREP_CONDITIONS) == 5
 
+    # the condition-alone verdicts run in PREP_CONDITIONS order, so a failing one names its condition
+    labels = {id(v): v.name for v in verdicts}
+    for condition, v in zip(PREP_CONDITIONS, alone):
+        labels[id(v)] = f"{v.name} ({condition})"
     failing = []
     for v in verdicts:
         false_terms = [term for term in VERDICT_TERMS if getattr(v, term) is not True]
         if not v.passed or v.foreign != () or false_terms:
-            failing.append(f"{v.name}: false {false_terms}, foreign {v.foreign}, passed {v.passed}")
+            failing.append(f"{labels[id(v)]}: false {false_terms}, foreign {v.foreign}, passed {v.passed}")
     assert not failing, "\n".join(failing)
 
     # the write timeout's silent index is the first order POST of the plan's sequence
