@@ -1,5 +1,6 @@
-"""Idempotency keys: the running unit's digest, the key log's last line wins, and a keyed write replays,
-is 409 on another body, keeps a refused call's key free and lives in the key log (T-552).
+"""Idempotency keys: the running unit's digest, the key log's last line wins, a replay answers its tool's
+REPLAY_STATUS, a conflict names the stored line's kind, a refused call's key stays free, and keys live in
+the key log (T-568).
 
 A plain unit test of the rebuilt package in process: no acceptance input, no unit launched. Part 1
 calls mu_spec.keys' pure functions; part 2 drives the tools through dispatch over a scratch state
@@ -19,6 +20,7 @@ MESSAGE = re.compile(r"^msg-\d+$")
 SENTINEL = object()
 K1 = "kx-7f3a-one"
 K2 = "kx-7f3a-two"
+K3 = "kx-7f3a-three"
 K_CREATE = "kx-7f3a-create"
 
 
@@ -66,22 +68,24 @@ def ref(kind: str, body: dict) -> str:
 
 
 def test_digest_and_lookup():
-    from mu_spec.keys import (
-        DIGEST_DROPPED,
-        KEY_LINE_FIELDS,
-        KEYED_TOOLS,
-        digest,
-        find,
-        key_line,
-        lookup,
-        replay_body,
-    )
-
     from mu_spec.codec import (
         ProjectRecord,
         decode_project_log,
         encode_key_line,
         thaw_value,
+    )
+    from mu_spec.keys import (
+        DIGEST_DROPPED,
+        KEY_LINE_FIELDS,
+        KEYED_TOOLS,
+        REPLAY_STATUS,
+        KeyRecord,
+        conflict_write,
+        digest,
+        find,
+        key_line,
+        lookup,
+        replay_body,
     )
     from mu_spec.refusals import CATALOGUE, Refused
 
@@ -92,10 +96,12 @@ def test_digest_and_lookup():
     b2 = dict(b1, claim="c2")
     result1 = {"id": "iss-1", "n": 1}
     result2 = {"id": "iss-2", "n": 2}
+    C = CATALOGUE["IDEMPOTENCY_CONFLICT"]
 
-    # 1. the keyed tools and the dropped fields
+    # 1. the keyed tools, the dropped fields and each tool's replay status
     assert KEYED_TOOLS == ("submit_amendment", "raise_issue")
     assert DIGEST_DROPPED == ("idempotency_key", "actor", "full")
+    assert dict(REPLAY_STATUS) == {"submit_amendment": 200, "raise_issue": 201}
 
     # 2. the digest: kind and body less the dropped fields, keys sorted
     assert digest("raise_issue", b1) == ref("issue", core)
@@ -132,16 +138,22 @@ def test_digest_and_lookup():
     # 5. lookup: a replay, a fresh write, or the conflict
     assert lookup(st, "raise_issue", "k", b2) == f
     assert lookup(st, "raise_issue", "zz", b2) is None
-    conflict = CATALOGUE["IDEMPOTENCY_CONFLICT"]
-    for tool, write, args in (("raise_issue", "issue", b1), ("submit_amendment", "amendment", b2)):
+    # the stored line's kind is 'issue', so both conflicts word 'issue', whichever tool is called
+    for tool, args in (("raise_issue", b1), ("submit_amendment", b2)):
         with pytest.raises(Refused) as caught:
             lookup(st, tool, "k", args)
         r = caught.value
         assert r.refusal.name == "IDEMPOTENCY_CONFLICT", (tool, r.refusal.name)
-        assert r.status == conflict.status
-        assert r.message == conflict.template.format(key="k", project="p", write=write)
+        assert r.status == C.status
+        assert r.message == C.template.format(key="k", project="p", write="issue"), (tool, r.message)
 
-    # 6. replay_body: a new dict, the stored result untouched
+    # 6. conflict_write: the stored kind, the called tool's only when the line holds none
+    d = digest("raise_issue", b1)
+    assert conflict_write(KeyRecord("k", "amendment", d, {}), "raise_issue") == "amendment"
+    assert conflict_write(KeyRecord("k", None, d, {}), "raise_issue") == "issue"
+    assert conflict_write(KeyRecord("k", None, d, {}), "submit_amendment") == "amendment"
+
+    # 7. replay_body: a new dict, the stored result untouched
     rb = replay_body(f)
     assert isinstance(rb, dict)
     assert rb["replayed"] is True
@@ -152,12 +164,14 @@ def test_digest_and_lookup():
 
 
 def test_replay_conflict_and_refused_key_stays_free(tmp_path, monkeypatch):
-    from mu_spec.keys import REPLAY_STATUS, find, replay_body
-    from mu_spec.registry import build_runtime
     from mu_spec.tools.catalogue import dispatch
 
     from mu_spec.codec import KEY_LOG_NAME, record_path
-    from mu_spec.refusals import Refused, refusal_body, refuse
+    from mu_spec.keys import REPLAY_STATUS, find, replay_body
+    from mu_spec.refusals import CATALOGUE
+    from mu_spec.registry import build_runtime
+
+    C = CATALOGUE["IDEMPOTENCY_CONFLICT"]
 
     monkeypatch.setenv("HOLONIC_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("MU_SPEC_PORT", "9100")
@@ -194,23 +208,30 @@ def test_replay_conflict_and_refused_key_stays_free(tmp_path, monkeypatch):
          "entries": [{"layer": "B", "title": "b", "derives_from": [I1]}]}
     A2 = dict(A, entries=[dict(A["entries"][0], title="b2")])
     R = dict(A, entries=[dict(A["entries"][0], derives_from=["B-999999"])])
+    Q = {"project": "p", "target": I1, "kind": "additive", "claim": ACTOR, "actor": ACTOR}
 
     def keyed(body, k):
         return dict(body, idempotency_key=k)
+
+    def conflict(k, w):
+        return (C.status, {"error": C.template.format(key=k, project="p", write=w)})
+
+    def answer(outcome):
+        return (outcome.status, plain(outcome.body))
 
     def nlines():
         return KL.read_bytes().count(b"\n") if KL.exists() else 0
 
     # 1. the first keyed call is admitted; its key goes to the key log, never the manifest
     a1 = dispatch(rt, "submit_amendment", keyed(A, K1))
-    assert 200 <= a1.status < 300, a1
+    assert a1.status == 200, a1
     b1 = M.read_bytes()
     assert nlines() == 1
     assert K1.encode() not in b1, "the manifest holds the key"
 
-    # 2. the same body replays the recorded answer and writes nothing
+    # 2. the same body replays the recorded answer at submit_amendment's status and writes nothing
     a2 = dispatch(rt, "submit_amendment", keyed(A, K1))
-    assert a2.status == REPLAY_STATUS, a2
+    assert a2.status == 200 == REPLAY_STATUS["submit_amendment"], a2
     recorded = find(rt.store.read("p"), K1)
     assert recorded is not None
     replayed = plain(a2.body)
@@ -220,12 +241,7 @@ def test_replay_conflict_and_refused_key_stays_free(tmp_path, monkeypatch):
     assert nlines() == 1
 
     # 3. another body under the same key is the conflict
-    try:
-        refuse("IDEMPOTENCY_CONFLICT", key=K1, project="p", write="amendment")
-    except Refused as r:
-        expected = (r.status, plain(refusal_body(r)))
-    a3 = dispatch(rt, "submit_amendment", keyed(A2, K1))
-    assert (a3.status, plain(a3.body)) == expected
+    assert answer(dispatch(rt, "submit_amendment", keyed(A2, K1))) == conflict(K1, "amendment")
     assert M.read_bytes() == b1
     assert nlines() == 1
 
@@ -237,7 +253,7 @@ def test_replay_conflict_and_refused_key_stays_free(tmp_path, monkeypatch):
 
     # 5. the refused call's key is free: a corrected body is a fresh write
     a5 = dispatch(rt, "submit_amendment", keyed(A2, K2))
-    assert 200 <= a5.status < 300, a5
+    assert a5.status == 200, a5
     fresh = plain(a5.body)
     assert "replayed" not in fresh, fresh
     assert len(fresh["created"]) == 1 and fresh["created"][0] not in plain(a1.body)["created"], fresh
@@ -245,15 +261,36 @@ def test_replay_conflict_and_refused_key_stays_free(tmp_path, monkeypatch):
     assert nlines() == 2
     assert sum(K2.encode() in line for line in KL.read_bytes().split(b"\n")) == 1
 
-    # 6. a fresh runtime over the same directory still replays
-    b5 = M.read_bytes()
-    rt2 = runtime()
-    a6 = dispatch(rt2, "submit_amendment", keyed(A, K1))
-    assert a6.status == REPLAY_STATUS, a6
-    assert plain(a6.body) == replayed
-    assert M.read_bytes() == b5
+    # 6. a keyed raise_issue is admitted at 201 and replays at 201
+    q1 = dispatch(rt, "raise_issue", keyed(Q, K3))
+    assert q1.status == 201, q1
+    assert nlines() == 3
+    b6 = M.read_bytes()
+    q2 = dispatch(rt, "raise_issue", keyed(Q, K3))
+    assert q2.status == 201 == REPLAY_STATUS["raise_issue"], q2
+    issue_replayed = plain(q2.body)
+    assert issue_replayed["replayed"] is True, issue_replayed
+    assert {k: v for k, v in issue_replayed.items() if k != "replayed"} == plain(q1.body)
+    assert M.read_bytes() == b6
+    assert nlines() == 3
 
-    # 7. a key on another tool records nothing
+    # 7. a key resent on the other keyed tool: the conflict names the write the key belongs to
+    assert answer(dispatch(rt, "raise_issue", keyed(Q, K1))) == conflict(K1, "amendment")
+    assert answer(dispatch(rt, "submit_amendment", keyed(A, K3))) == conflict(K3, "issue")
+    assert M.read_bytes() == b6
+    assert nlines() == 3
+
+    # 8. a fresh runtime over the same directory still replays, each at its tool's status
+    rt2 = runtime()
+    a8 = dispatch(rt2, "submit_amendment", keyed(A, K1))
+    assert a8.status == 200, a8
+    assert plain(a8.body) == replayed
+    q8 = dispatch(rt2, "raise_issue", keyed(Q, K3))
+    assert q8.status == 201, q8
+    assert plain(q8.body) == issue_replayed
+    assert M.read_bytes() == b6
+
+    # 9. a key on another tool records nothing
     mid3 = request_id(rt2, "p3")
     ok(rt2, "create_project", {"project": "p3", "in_response_to": mid3, "actor": ACTOR,
                                "idempotency_key": K_CREATE})
