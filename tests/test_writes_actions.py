@@ -1,11 +1,11 @@
-"""The six writer person-only actions' handlers in mu_spec.writes.actions (T-586, T-587, T-589).
+"""The six writer person-only actions' handlers in mu_spec.writes.actions (T-586, T-602, T-594).
 
 Their checks before the project lookup are held apart as PRE_ORDERS; cut units judges soundness by
 the one gate report, then modules absent or empty, and returns take_cut's Built unchanged as a lines
 turn; the manifest actions change only their keys, in order, over literal manifests in today's
-layout, and carry no rewrites. Through a real writer a taken cut appends one cut-log line and leaves
-the manifest bytes as they were, and a failed append raises out of submit with nothing appended or
-recorded. Ratify and reject are judged through one fake SlicingFacts: their checks, the slices set,
+layout, and carry no rewrites. Through a real writer a taken cut appends one cut-log line, leaves
+the manifest bytes as they were and records its one change line last, after the action's event, and
+a failed append raises out of submit with nothing appended or recorded. Ratify and reject are judged through one fake SlicingFacts: their checks, the slices set,
 the held behaviour filed and the proposal state replaced, as record rewrites in commit order. Modules
 under test are imported inside the test, so a module not yet written fails only the tests that need it.
 """
@@ -397,7 +397,7 @@ def test_cut_through_writer(tmp_path, monkeypatch):
     log0 = rt.store.read_log(project="p")
     n0 = len(log0)
 
-    # 1. a taken cut appends one cut-log line, leaves the manifest bytes, and records after it
+    # 1. a taken cut appends one cut-log line, leaves the manifest bytes, and records its change line last
     out = w.submit(WriteCall("cut_units", {"note": "n"}, "a", None, False), CutUnitsHandler(facts))
     assert out.status == 200, out
     assert manifest.read_bytes() == m0
@@ -409,7 +409,10 @@ def test_cut_through_writer(tmp_path, monkeypatch):
     log1 = rt.store.read_log(project="p")
     new = log1[n0:]
     assert new, "a taken cut recorded nothing"
-    assert new[0].kind == MUTATION_KIND
+    # the writer records the action's event before the change line, and the change line only once
+    kinds = [record.kind for record in new]
+    assert kinds.count(MUTATION_KIND) == 1, kinds
+    assert new[-1].kind == MUTATION_KIND, kinds
     old_seqs = [record.seq for record in log0]
     new_seqs = [record.seq for record in new]
     assert all(isinstance(seq, int) for seq in new_seqs), new_seqs
