@@ -1,8 +1,8 @@
-"""The store's InstallObserver and the registry's appearance sink, and the token functions (S-535).
+"""The store's InstallObserver and the registry's appearance sink, and the token functions (S-583).
 
 Stamps holds, per record key, the bytes the store boundary last installed (a project's manifest, or
-the inbox file's whole bytes), the project log lines settled beside them, a digest over both, the
-key's commit generation and the generation its lines were settled at. It forwards each change,
+the inbox file's whole bytes), the project log lines and stored files settled beside them, a digest
+over all three, the key's commit generation and the generation its lines and files were settled at. It forwards each change,
 appearance and appended log record to the one dashboard observer. The token functions turn held
 digests into the tokens a page compares; nothing here is ever computed on a read.
 """
@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from mu_spec.codec import PROJECT_LOGS, LogRecord, ProjectLog, ProjectRecord
+from mu_spec.codec import PROJECT_LOGS, LogRecord, ProjectLog, ProjectRecord, StoredFile
 from mu_spec.order import names_sorted
 
 TOKEN_VERSION = "dash-1"
@@ -27,6 +27,8 @@ APPEARANCES = ("created", "forked")
 
 LogLines = tuple[tuple[str, str, tuple[tuple[int, bytes], ...]], ...]
 NO_LINES: LogLines = ()
+FileLines = tuple[tuple[str, str, bytes], ...]
+NO_FILES: FileLines = ()
 
 
 def project_key(project: str) -> str:
@@ -53,17 +55,20 @@ def log_lines(logs: Mapping[str, ProjectLog]) -> LogLines:
     )
 
 
-def stamp_digest(data: bytes, lines: LogLines) -> str:
-    if lines == NO_LINES:
+def file_lines(files: Mapping[str, StoredFile]) -> FileLines:
+    return tuple((r, files[r].location, files[r].data) for r in names_sorted(files))
+
+
+def stamp_digest(data: bytes, lines: LogLines, files: FileLines = NO_FILES) -> str:
+    if lines == NO_LINES and files == NO_FILES:
         return record_digest(data)
-    return record_digest(
-        canonical(
-            [
-                record_digest(data),
-                [[name, location, [[n, record_digest(raw)] for n, raw in ls]] for name, location, ls in lines],
-            ]
-        )
-    )
+    v: list[object] = [
+        record_digest(data),
+        [[name, location, [[n, record_digest(raw)] for n, raw in ls]] for name, location, ls in lines],
+    ]
+    if files != NO_FILES:
+        v.append([[relpath, record_digest(fdata)] for relpath, location, fdata in files])
+    return record_digest(canonical(v))
 
 
 def screen_token(view: str, digests: Sequence[str], marker: tuple[str, int, str | None] | None) -> str:
@@ -81,6 +86,7 @@ class Stamp:
     generation: int
     lines: LogLines = NO_LINES
     settled: int = 0
+    files: FileLines = NO_FILES
 
 
 StampReader = Callable[[str], ProjectRecord | None]
@@ -113,12 +119,10 @@ class Stamps:
             held = self._stamps.get(key)
             generation = 0 if held is None else held.generation + 1
             if project is None or not notify or held is None:
-                lines, settled = NO_LINES, generation
-            elif data != held.data:
-                lines, settled = held.lines, generation
+                lines, files, settled = NO_LINES, NO_FILES, generation
             else:
-                lines, settled = held.lines, held.settled
-            self._stamps[key] = Stamp(data, stamp_digest(data, lines), generation, lines, settled)
+                lines, files, settled = held.lines, held.files, held.settled
+            self._stamps[key] = Stamp(data, stamp_digest(data, lines, files), generation, lines, settled, files)
 
     def committed(self, project: str | None) -> None:
         key = _key(project)
@@ -136,6 +140,16 @@ class Stamps:
             observer.changed(key)
 
     def appeared(self, record: ProjectRecord, how: str) -> None:
+        read = self._read
+        if read is not None:
+            key = project_key(record.name)
+            with self._lock:
+                held = self._stamps.get(key)
+            if held is not None:
+                g = held.generation
+                rec = read(record.name)
+                if rec is not None:
+                    self._settle(key, g, rec)
         observer = self._observer
         if observer is not None:
             observer.appeared(record, how)
@@ -162,10 +176,11 @@ class Stamps:
 
     def _settle(self, key: str, g: int, rec: ProjectRecord) -> None:
         lines = log_lines(rec.logs)
+        files = file_lines(rec.files)
         with self._lock:
             held = self._stamps.get(key)
             if held is not None and held.generation == g:
-                self._stamps[key] = Stamp(held.data, stamp_digest(held.data, lines), g, lines, g)
+                self._stamps[key] = Stamp(held.data, stamp_digest(held.data, lines, files), g, lines, g, files)
 
     def get(self, key: str) -> Stamp | None:
         with self._lock:
