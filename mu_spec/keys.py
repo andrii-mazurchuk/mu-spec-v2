@@ -1,4 +1,4 @@
-"""Idempotency keys as the running unit keeps them: one line per recorded key in the project's key log (S-555).
+"""Idempotency keys as the running unit keeps them: one line per recorded key in the project's key log (S-562).
 
 The key log is KEY_LOG_NAME (today's idempotency.jsonl) in the project's directory, held by the store
 with the project's record as ProjectRecord.keys; the manifest holds no key and nothing here reads or
@@ -13,6 +13,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from mu_spec.codec import ProjectRecord, thaw_value
 from mu_spec.refusals import IDEMPOTENCY_WRITE, refuse
@@ -21,15 +22,14 @@ KEYED_TOOLS: tuple[str, ...] = tuple(IDEMPOTENCY_WRITE)
 DIGEST_DROPPED: tuple[str, ...] = ("idempotency_key", "actor", "full")
 # the running unit's ProjectStore.remember writes {"key": key, **{"kind", "digest", "result"}}
 KEY_LINE_FIELDS: tuple[str, ...] = ("key", "kind", "digest", "result")
-# a replay answers with the status of the call it replays; the running unit's replayed amendment is
-# admitted, so its route answers 200
-REPLAY_STATUS: int = 200
+# a replay keeps its route's status, the status of that tool's admitted answer
+REPLAY_STATUS: Mapping[str, int] = MappingProxyType({"submit_amendment": 200, "raise_issue": 201})
 
 
 @dataclass(frozen=True)
 class KeyRecord:
     key: str
-    kind: str
+    kind: str | None
     digest: str
     result: Mapping[str, object]
 
@@ -67,12 +67,17 @@ def find(state: ProjectRecord, key: str) -> KeyRecord | None:
     return KeyRecord(found.get("key"), found.get("kind"), found.get("digest"), found.get("result"))  # type: ignore[arg-type]
 
 
+def conflict_write(record: KeyRecord, tool: str) -> str:
+    # the running unit words the conflict with the stored line's kind, falling back to the call's own
+    return record.kind if record.kind is not None else IDEMPOTENCY_WRITE[tool]
+
+
 def lookup(state: ProjectRecord, tool: str, key: str, args: Mapping[str, object]) -> KeyRecord | None:
     record = find(state, key)
     if record is None:
         return None
     if record.digest != digest(tool, args):
-        refuse("IDEMPOTENCY_CONFLICT", key=key, project=state.name, write=IDEMPOTENCY_WRITE[tool])
+        refuse("IDEMPOTENCY_CONFLICT", key=key, project=state.name, write=conflict_write(record, tool))
     return record
 
 
