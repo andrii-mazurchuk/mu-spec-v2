@@ -1,12 +1,13 @@
-"""The project registry, the one writer of the project set and of the request inbox, and build_runtime,
-the one construction site (S-573).
+"""The project registry, the one writer of the project set and of the request inbox's new messages,
+and build_runtime, the one construction site (S-607).
 
-The Registry owns the set of project names and the inbox: every create, fork and request is one job
-on its own queue, handled by one worker thread in arrival order, so of two creates of one name the
-second is checked after the first has landed, and a message's identifier is allocated from the inbox
-its own append extends. A new project appears with its stored files first and its manifest last
-inside its own directory, and only then gets its writer; the Registry is the only constructor of a
-ProjectWriter. A fork reads its
+The Registry owns the set of project names and the inbox's new messages: every create, fork and
+request is one job on its own queue, handled by one worker thread in arrival order, so of two creates
+of one name the second is checked after the first has landed, and a message's identifier is
+allocated from the inbox its own append extends. A new project appears with its stored files first
+and its manifest last inside its own directory, then its cited message's produced state is appended
+to the inbox, then it is reported to the observer, and only then gets its writer; the Registry is the
+only constructor of a ProjectWriter. A fork reads its
 source through the source's own writer, so its snapshot takes its turn behind every write queued
 before it. build_runtime turns the configuration into parts, refusing a bad port and then an
 unusable projects location before anything else is built, and hands the GitHub client to the Ship
@@ -40,7 +41,7 @@ from mu_spec.outside import (
 )
 from mu_spec.refusals import CheckContext, CheckOrder, Refused, refusal_body, run_checks
 from mu_spec.store import InstallObserver, LocationUnusable, Store
-from mu_spec.writer import Built, Outcome, ProjectWriter, WriteCall
+from mu_spec.writer import INBOX_FILE, BothKinds, Built, Outcome, ProjectWriter, WriteCall
 
 APPEARED_HOW: tuple[str, ...] = ("created", "forked")
 _CREATED, _FORKED = APPEARED_HOW
@@ -172,7 +173,7 @@ class Registry:
             record, built = handler.build(call, at)
         except Refused as r:
             return Outcome(r.status, refusal_body(r))
-        return self._land(name, record, built, _CREATED, lambda: handler.log_records(call, built, at))
+        return self._land(name, record, built, call.tool, _CREATED, lambda: handler.log_records(call, built, at))
 
     def _fork(self, call: WriteCall, handler: ForkHandler) -> Outcome:
         at = self._clock.now()
@@ -185,7 +186,7 @@ class Registry:
             record, built = handler.build(state, call, at)
         except Refused as r:
             return Outcome(r.status, refusal_body(r))
-        return self._land(name, record, built, _FORKED, lambda: handler.log_records(call, built, at))
+        return self._land(name, record, built, call.tool, _FORKED, lambda: handler.log_records(call, built, at))
 
     def _request(self, call: WriteCall, handler: InboxHandler) -> Outcome:
         at = self._clock.now()
@@ -209,19 +210,30 @@ class Registry:
             except Exception:  # noqa: BLE001, S112 -- a lifecycle record that cannot be written is dropped
                 continue
 
-    def _land(self, name: str, record: ProjectRecord, built: Built, how: str,
+    def _land(self, name: str, record: ProjectRecord, built: Built, tool: str, how: str,
               log_records: Callable[[], tuple[LogRecord, ...]]) -> Outcome:
         if record.name != name:
             raise NameMismatch(name, record.name)
+        at = built.manifest_at
+        if (built.appends or built.rewrites or isinstance(at, bool) or at != 0
+                or len(built.root_lines) != 1 or built.root_lines[0].file != INBOX_FILE):
+            raise BothKinds(tool)
         self._store.create_project(record)
+        try:
+            self._store.append_inbox(built.root_lines[0].docs)
+        finally:
+            # the project stands whether or not its produced line landed: it is reported either way
+            self._appeared(record, how)
+        self._append_logs(log_records())
+        return Outcome(built.status, built.body)
+
+    def _appeared(self, record: ProjectRecord, how: str) -> None:
         appeared = getattr(self._observer, "appeared", None) if self._observer is not None else None
         if appeared is not None:
             try:
                 appeared(record, how)
             except Exception:  # noqa: BLE001, S110 -- an observer failure never changes the answer
                 pass
-        self._append_logs(log_records())
-        return Outcome(built.status, built.body)
 
 
 # -- the one construction site ----------------------------------------------------------------------
