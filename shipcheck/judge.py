@@ -487,7 +487,7 @@ _BUSY_TEXT = re.compile(r"\(run ([^)\s\"\\]*)\)")
 
 def mask(data: bytes) -> bytes:
     """Every TIME_FIELDS value as TIME_MARK and every run id as RUN_ID_MARK; every other byte kept."""
-    data = _TIME_VALUE.sub(lambda m: m.group(1) + b'"' + TIME_MARK.encode() + b'"', data)
+    data = _mask_times(data)
     data = _RUN_ID_VALUE.sub(lambda m: m.group(1) + b'"' + RUN_ID_MARK.encode() + b'"', data)
     return _BUSY_RUN.sub(b"(run " + RUN_ID_MARK.encode() + b")", data)
 
@@ -537,9 +537,14 @@ def _failed_names(data: bytes) -> object:
     return None
 
 
+def _mask_times(data: bytes) -> bytes:
+    """Every TIME_FIELDS value as TIME_MARK and nothing else: a request body's only mask."""
+    return _TIME_VALUE.sub(lambda m: m.group(1) + b'"' + TIME_MARK.encode() + b'"', data)
+
+
 def _comparable(log: Sequence[Recorded]) -> list[tuple]:
     """A log as compared: IDENTITY_REQUEST removed wherever it falls, a body's time values masked."""
-    return [(r.method, r.path, r.query, tuple(r.headers), mask(r.body))
+    return [(r.method, r.path, r.query, tuple(r.headers), _mask_times(r.body))
             for r in log if (r.method, r.path) != IDENTITY_REQUEST]
 
 
@@ -550,19 +555,36 @@ class _UnitRun:
     log: tuple[Recorded, ...] = ()
     answers: list[tuple[str, int, bytes]] = field(default_factory=list)
     reads: list[tuple[str, int, bytes]] = field(default_factory=list)
-    press_ids: list[str] = field(default_factory=list)
-    other_ids: list[str] = field(default_factory=list)
+    runs: list[str] = field(default_factory=list)   # each accepted press's id, the run it opened, in order
+    ids_ok: bool = True
     auto_failed: list[object] = field(default_factory=list)
     timed_out: bool = False
     foreign: list[str] = field(default_factory=list)
 
+    def opened(self, ids: list[str]) -> None:
+        """An accepted press: one id, well formed, distinct from every earlier run's; it opens a run."""
+        if not ids:
+            return
+        if len(set(ids)) != 1 or not RUN_ID.match(ids[0]) or ids[0] in self.runs:
+            self.ids_ok = False
+        self.runs.append(ids[0])
+
+    def current(self, ids: list[str]) -> None:
+        """An answer or read reporting the latest run: every id it carries is that run's."""
+        if ids and (not self.runs or any(i != self.runs[-1] for i in ids)):
+            self.ids_ok = False
+
+    def in_order(self, ids: list[str]) -> None:
+        """The events read: each id some run's, the runs' events in the order the runs were opened."""
+        at = 0
+        for i in ids:
+            if i not in self.runs[at:]:
+                self.ids_ok = False
+                return
+            at = self.runs.index(i, at)
+
     def ids_well_formed(self) -> bool:
-        ids = self.press_ids + self.other_ids
-        if not all(RUN_ID.match(i) for i in ids):
-            return False
-        if len(set(self.press_ids)) != len(self.press_ids):
-            return False
-        return all(i in self.press_ids for i in self.other_ids)
+        return self.ids_ok
 
 
 def _call(method: str, path: str, body: Mapping | None = None) -> tuple[int, bytes]:
@@ -680,13 +702,17 @@ def _run_unit(cmd: UnitCommand, sc: Scenario, check_root, pristine_store, pristi
                 status, body = answer
                 ids = _run_ids(body)
                 if press and 200 <= status < 300:
-                    out.press_ids.extend(ids)
+                    out.opened(ids)
                 else:
-                    out.other_ids.extend(ids)
+                    out.current(ids)   # await_end, a read, a busy refusal: the run in flight or just ended
                 out.answers.append((step.kind, status, mask(body)))
-        for path in (f"/projects/{PROJECT}/emit", f"/projects/{PROJECT}", f"/projects/{PROJECT}/events"):
+        events = f"/projects/{PROJECT}/events"
+        for path in (f"/projects/{PROJECT}/emit", f"/projects/{PROJECT}", events):
             status, body = _call("GET", path)
-            out.other_ids.extend(_run_ids(body))
+            if path == events:
+                out.in_order(_run_ids(body))
+            else:
+                out.current(_run_ids(body))
             out.reads.append((path, status, mask(body)))
         out.log = tuple(standin.log())
     finally:
