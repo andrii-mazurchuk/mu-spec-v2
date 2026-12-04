@@ -1,4 +1,4 @@
-"""dashboard/src/views.ts: draw's press points and the pre-Ship token check in headless Chromium (T-217, S-254).
+"""dashboard/src/views.ts: draw's press points and the pre-Ship token check in headless Chromium (T-217, S-592).
 
 Two rebuilt units (this repository) are started through the Ship check's launch on one restored copy,
 seeded through the first unit's own tools and action routes: project "p" with a pending slicing
@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +23,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 DASHBOARD = REPO / "dashboard"
 SRC = DASHBOARD / "src"
+BUN = shutil.which("bun") or "bun"
 CALL_TIMEOUT_S = 30.0
 ROUTE_FIELDS = ("route", "path", "url", "endpoint")
 ACTOR = "a"
@@ -224,7 +226,7 @@ def leaves(value):
 
 def bun_value(module, expr):
     script = f"const m = await import({json.dumps(module.as_uri())}); console.log(JSON.stringify({expr}));"
-    done = subprocess.run(["bun", "-e", script], check=False, cwd=DASHBOARD, capture_output=True, text=True,
+    done = subprocess.run([BUN, "-e", script], check=False, cwd=DASHBOARD, capture_output=True, text=True,
                           encoding="utf-8", timeout=120)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -242,7 +244,7 @@ def build_harness(where):
     entry.write_text(HARNESS % {"views": json.dumps((SRC / "views.ts").as_posix()),
                                 "apply": json.dumps((SRC / "apply.ts").as_posix())}, encoding="utf-8")
     out = where / "out"
-    done = subprocess.run(["bun", "build", str(entry), "--outdir", str(out), "--target", "browser"],
+    done = subprocess.run([BUN, "build", str(entry), "--outdir", str(out), "--target", "browser"],
                           check=False, cwd=DASHBOARD, capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
     return (out / "harness.js").read_bytes()

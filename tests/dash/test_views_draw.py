@@ -1,4 +1,4 @@
-"""dashboard/src/views.ts: draw's states and controls in headless Chromium (T-216, S-254).
+"""dashboard/src/views.ts: draw's states and controls in headless Chromium (T-600, S-592).
 
 The rebuilt unit (this repository) is started through the Ship check's launch on a restored copy and
 seeded through its own tools and action routes: project "p" with a pending slicing proposal, one cut
@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 DASHBOARD = REPO / "dashboard"
 SRC = DASHBOARD / "src"
+BUN = shutil.which("bun") or "bun"
 CALL_TIMEOUT_S = 30.0
 ROUTE_FIELDS = ("route", "path", "url", "endpoint")
 ACTOR = "a"
@@ -193,7 +195,7 @@ def seed_p(base, routes):
 
 def bun_value(module, expr):
     script = f"const m = await import({json.dumps(module.as_uri())}); console.log(JSON.stringify({expr}));"
-    done = subprocess.run(["bun", "-e", script], check=False, cwd=DASHBOARD, capture_output=True, text=True,
+    done = subprocess.run([BUN, "-e", script], check=False, cwd=DASHBOARD, capture_output=True, text=True,
                           encoding="utf-8", timeout=120)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -211,7 +213,7 @@ def build_harness(where):
     entry.write_text(HARNESS % {"views": json.dumps((SRC / "views.ts").as_posix()),
                                 "apply": json.dumps((SRC / "apply.ts").as_posix())}, encoding="utf-8")
     out = where / "out"
-    done = subprocess.run(["bun", "build", str(entry), "--outdir", str(out), "--target", "browser"],
+    done = subprocess.run([BUN, "build", str(entry), "--outdir", str(out), "--target", "browser"],
                           check=False, cwd=DASHBOARD, capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
     return (out / "harness.js").read_bytes()
@@ -322,9 +324,11 @@ def test_draw_states(tmp_path):
                 def choice(view, project="p"):
                     return {"project": project, "view": view, "filter": None}
 
-                run1 = {"id": "n:1", "step": "creating", "percent": 40, "total": 4, "processed": 1, "created": 1,
-                        "skipped": 0, "failed": 0, "time_left": 9, "started_at": 100}
-                prog = {"seq": 3, "state": "running", "run": {**run1, "percent": 60}, "elapsed": 12, "current": True}
+                run1 = {"id": "n:1", "phase": "running", "step": "creating", "stage": "issues", "stage_done": 1,
+                        "stage_total": 4, "percent": 40, "total": 4, "processed": 1, "created": 1,
+                        "skipped": 0, "failed": 0, "started_at": 100}
+                prog = {"seq": 3, "state": "running", "run": {**run1, "percent": 60}, "elapsed": 12, "current": True,
+                        "samples": {"run": "n:1", "stage": "issues", "points": []}}
 
                 # 2. stored text is drawn as text
                 text = draw({"project": "<b>x</b>", "view": "spine", "filter": None},
