@@ -1,7 +1,7 @@
-"""Lossless decode and encode of every stored record, in the running unit's exact form (S-570).
+"""Lossless decode and encode of every stored record, in the running unit's exact form (S-600).
 
 A project's manifest, its cut log, Ship log and key log, its further stored files (the proposal state
-and the entry files), the request inbox and the one lifecycle log are decoded into a deeply immutable
+and the entry files), the request inbox, the issue log and the one lifecycle log are decoded into a deeply immutable
 form (objects FrozenDoc in stored key order, arrays tuples) and encoded back to the bytes the running
 unit writes, so an unchanged record re-encodes to its stored bytes. The log files are split on b'\\n'
 only and appended to, never rewritten; a stored file is rewritten whole. Which lines are kept and how
@@ -27,6 +27,11 @@ PROJECT_LOGS: tuple[str, ...] = (CUT_LOG_NAME, SHIP_LOG_NAME)
 # the third project log, held apart in ProjectRecord.keys and appended by the writer alone
 KEY_LOG_NAME = "idempotency.jsonl"
 INBOX_NAME = "inbox.jsonl"
+# the store-wide issue log beside the inbox, shared by every project; each line one whole issue state
+ISSUES_NAME = "issues.jsonl"
+ISSUE_ID_KEY = "id"
+ISSUE_PREFIX = "iss-"
+ISSUE_MIN_DIGITS = 4
 LOG_NAME = "lifecycle.jsonl"
 
 TEMP_PREFIX = "."
@@ -194,6 +199,55 @@ def with_inbox_lines(inbox: Inbox | None, docs: Sequence[Mapping[str, object]]) 
     if pieces is None:
         return decode_inbox(held.data + added)
     return Inbox(held.data + added, held.lines + tuple(InboxLine(*p) for p in pieces))
+
+
+# -- the issue log --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class IssueLog:
+    data: bytes
+    lines: tuple[InboxLine, ...]
+
+
+EMPTY_ISSUES = IssueLog(b"", ())
+
+
+def issues_path(state_dir: pathlib.Path) -> pathlib.Path:
+    return state_dir / ISSUES_NAME
+
+
+def decode_issues(data: bytes) -> IssueLog:
+    return IssueLog(data, tuple(InboxLine(*p) for p in _pieces(data, 1)))
+
+
+def encode_issue_line(doc: Mapping[str, object]) -> bytes:
+    # the running unit's IssueLog._append: json.dumps in its default form
+    return _dumps(doc) + b"\n"
+
+
+def with_issue_lines(log: IssueLog | None, docs: Sequence[Mapping[str, object]]) -> IssueLog:
+    held = log if log is not None else EMPTY_ISSUES
+    added = b"".join(encode_issue_line(d) for d in docs)
+    pieces = _appended(held.data, added)
+    if pieces is None:
+        return decode_issues(held.data + added)
+    return IssueLog(held.data + added, held.lines + tuple(InboxLine(*p) for p in pieces))
+
+
+def issue_ids(log: IssueLog | None) -> tuple[str, ...]:
+    # the running unit's IssueLog._parse keeps the last state per id; its count is the distinct ids
+    if log is None:
+        return ()
+    seen: dict[str, None] = {}
+    for line in log.lines:
+        if isinstance(line.doc, Mapping) and ISSUE_ID_KEY in line.doc:
+            seen.setdefault(line.doc[ISSUE_ID_KEY], None)  # type: ignore[arg-type]
+    return tuple(seen)
+
+
+def next_issue_id(log: IssueLog | None) -> str:
+    return f"{ISSUE_PREFIX}{len(issue_ids(log)) + 1:0{ISSUE_MIN_DIGITS}d}"
 
 
 # -- stored files ---------------------------------------------------------------------------------
