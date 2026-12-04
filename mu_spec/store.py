@@ -1,14 +1,14 @@
-"""The one boundary that lists, reads, replaces and appends under the store root (S-586).
+"""The one boundary that lists, reads, replaces and appends under the store root (S-601).
 
 The store root is config.root, the projects location. Each project is a directory directly under it
 holding its manifest and, when present, its cut log, its Ship log, its key log and its stored files
-(the proposal state and the entry files); the request inbox and the one lifecycle log are plain files
-beside the project directories. Every project and the inbox are read once, at start-up, into held,
-deeply immutable copies; from then on reads answer from those copies alone and every write installs
-what it wrote, at once or at its publishing block's end, so outside an open block the copies equal
-what a fresh start over the files would give. Each change is an operation of its own: a manifest
-replace, one stored file's replace, one log's line append, one key line, the inbox's lines, a new
-project, one lifecycle record.
+(the proposal state and the entry files); the request inbox, the issue log and the one lifecycle log
+are plain files beside the project directories. Every project, the inbox and the issue log are read
+once, at start-up, into held, deeply immutable copies; from then on reads answer from those copies
+alone and every write installs what it wrote, at once or at its publishing block's end, so outside an
+open block the copies equal what a fresh start over the files would give. Each change is an operation
+of its own: a manifest replace, one stored file's replace, one log's line append, one key line, the
+inbox's lines, the issue log's lines, a new project, one lifecycle record.
 """
 
 from __future__ import annotations
@@ -28,16 +28,19 @@ from mu_spec.codec import (
     KEY_LOG_NAME,
     PROJECT_LOGS,
     Inbox,
+    IssueLog,
     LogRecord,
     ProjectRecord,
     RecordUnreadable,
     StoredFile,
     decode_inbox,
+    decode_issues,
     decode_log_line,
     decode_project_log,
     decode_record,
     decode_stored_file,
     encode_inbox_line,
+    encode_issue_line,
     encode_key_line,
     encode_log_line,
     encode_project_line,
@@ -45,12 +48,14 @@ from mu_spec.codec import (
     encode_stored_file,
     freeze,
     inbox_path,
+    issues_path,
     log_path,
     record_path,
     split_log,
     stored_form,
     temp_path,
     with_inbox_lines,
+    with_issue_lines,
     with_lines,
     with_seq,
 )
@@ -64,6 +69,8 @@ JOURNAL_IDS: str = "ids"
 JOURNAL_MANIFEST: str = "manifest"
 # the running unit numbers the first record of an empty or absent log 1 (lifecycle._last_seq + 1)
 SEQ_START: int = 1
+# the optional observer methods the issue log is reported through
+ISSUES_OBSERVED: tuple[str, str] = ("issues_installed", "issues_committed")
 
 # where the running unit keeps a project's entries (storage.ProjectStore.load_all): two flat files,
 # then one directory per sliced layer holding one file per slice
@@ -257,9 +264,12 @@ class Store:
         self._map_lock = threading.Lock()
         self._inbox_lock = threading.Lock()
         self._log_lock = threading.Lock()
+        # reentrant: append_issues inside an allocating_issues block on the same thread proceeds
+        self._issue_lock = threading.RLock()
         self._map: dict[str, ProjectRecord | Exception] = {}
         self._blocks: dict[str, _Block] = {}
         self._inbox: Inbox | None = None
+        self._issues: IssueLog | None = None
         self._last_seq = SEQ_START - 1
         self._unreadable = False
 
@@ -316,6 +326,15 @@ class Store:
                 if observer is not None:
                     observer.installed(None, data, notify=False)
 
+        issues = issues_path(self._root)
+        if issues.is_file():
+            data = issues.read_bytes()
+            with self._map_lock:
+                self._issues = decode_issues(data)
+                reported = getattr(observer, ISSUES_OBSERVED[0], None)
+                if reported is not None:
+                    reported(data, notify=False)
+
         held_log = log_path(self._root)
         if held_log.is_file():
             lines = [line for line in split_log(held_log.read_bytes())[0] if line.strip()]
@@ -367,6 +386,10 @@ class Store:
     def read_inbox(self) -> Inbox | None:
         with self._map_lock:
             return self._inbox
+
+    def read_issues(self) -> IssueLog | None:
+        with self._map_lock:
+            return self._issues
 
     # -- the manifest -------------------------------------------------------------------------------
 
@@ -510,6 +533,28 @@ class Store:
                     self._observer.installed(None, self._inbox.data, notify=True)
         if self._observer is not None:
             self._observer.committed(None)
+
+    # -- the issue log ------------------------------------------------------------------------------
+
+    @contextlib.contextmanager
+    def allocating_issues(self) -> Iterator[None]:
+        # one hold across a new issue's identifier count and its line's append; writes nothing
+        with self._issue_lock:
+            yield
+
+    def append_issues(self, docs: Sequence[Mapping[str, object]]) -> None:
+        if not docs:
+            raise ValueError("no issue lines to append")
+        with self._issue_lock:
+            _append_file(issues_path(self._root), b"".join(encode_issue_line(x) for x in docs))
+            with self._map_lock:
+                self._issues = with_issue_lines(self._issues, docs)
+                reported = getattr(self._observer, ISSUES_OBSERVED[0], None)
+                if reported is not None:
+                    reported(self._issues.data, notify=True)
+        committed = getattr(self._observer, ISSUES_OBSERVED[1], None)
+        if committed is not None:
+            committed()
 
     # -- the lifecycle log --------------------------------------------------------------------------
 
