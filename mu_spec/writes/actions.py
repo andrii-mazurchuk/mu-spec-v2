@@ -1,4 +1,4 @@
-"""The six writer person-only actions' write handlers and their checks (S-588).
+"""The six writer person-only actions' write handlers and their checks (S-616).
 
 Cut units, ratify, reject, set repo, set labels and grant delegation each run as one turn on the
 project's writer, checked in the running unit's order with refusals from the one catalogue. The
@@ -137,6 +137,16 @@ def _parse_id(raw: object) -> str:
     if number < 1:
         raise ValueError(f"identifier numbers start at 1, got {number}")
     return f"{layer}{_SEPARATORS[0]}{number:0{_PAD}d}"
+
+
+def canonical_id(raw: object) -> str | None:
+    """A proposed member in the running unit's spelling (identifiers.parse, then str); None when not one."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        return _parse_id(raw)
+    except ValueError:
+        return None
 
 
 def _canonical(raw: object) -> str:
@@ -349,19 +359,23 @@ class RatifyHandler(_Handler):
             ids: list[str] = []
             have: set[str] = set()
             for raw in members:
-                try:
-                    canon = _parse_id(raw)
-                except ValueError as exc:
-                    refuse("UNREADABLE_ID", detail=str(exc))
+                canon = canonical_id(raw)
+                if canon is None:
+                    try:
+                        _parse_id(raw)
+                        detail = f"malformed identifier: {raw!r}"
+                    except ValueError as exc:
+                        detail = str(exc)
+                    refuse("UNREADABLE_ID", detail=detail)
                 if canon not in known:
-                    refuse("NOT_AN_ENTRY", id=raw, project=state.name)
+                    refuse("NOT_AN_ENTRY", id=canon, project=state.name)
                 owner = seen.get(canon)
-                if owner is not None:
-                    refuse("TWO_OWNERS", id=raw, first=owner, second=name)
+                if owner is not None and owner != name:
+                    refuse("TWO_OWNERS", id=canon, first=owner, second=name)
                 seen[canon] = name
                 if canon not in have:
                     have.add(canon)
-                    ids.append(raw)
+                    ids.append(canon)
             out[name] = {"members": ids, "type": kind}
         return _Proposed(proposal, out)
 
@@ -425,7 +439,8 @@ class RatifyHandler(_Handler):
             "project": state.name,
             "ratified": True,
             "filed": sorted(filed),
-            "slices": _sorted_slices(after),
+            # iss-2830: the proposed slices only, in proposal order
+            "slices": _sorted_slices(proposed.slices),
         }
         return Built(body, 200, rewrites=tuple(rewrites), manifest_at=0)  # type: ignore[arg-type]
 
