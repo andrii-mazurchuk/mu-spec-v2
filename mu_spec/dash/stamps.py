@@ -1,7 +1,7 @@
-"""The store's InstallObserver and the registry's appearance sink, and the token functions (S-583).
+"""The store's InstallObserver and the registry's appearance sink, and the token functions (S-608).
 
 Stamps holds, per record key, the bytes the store boundary last installed (a project's manifest, or
-the inbox file's whole bytes), the project log lines and stored files settled beside them, a digest
+the inbox's or the issue log's whole file bytes), the project log lines and stored files settled beside them, a digest
 over all three, the key's commit generation and the generation its lines and files were settled at. It forwards each change,
 appearance and appended log record to the one dashboard observer. The token functions turn held
 digests into the tokens a page compares; nothing here is ever computed on a read.
@@ -21,8 +21,10 @@ from mu_spec.order import names_sorted
 
 TOKEN_VERSION = "dash-1"
 INBOX_KEY = "inbox"
+ISSUES_KEY = "issues"
 PROJECT_PREFIX = "project/"
 ALL_KEY = "*"
+ROOT_KEYS = (INBOX_KEY, ISSUES_KEY)
 APPEARANCES = ("created", "forked")
 
 LogLines = tuple[tuple[str, str, tuple[tuple[int, bytes], ...]], ...]
@@ -138,6 +140,17 @@ class Stamps:
         observer = self._observer
         if observer is not None:
             observer.changed(key)
+
+    def issues_installed(self, data: bytes, *, notify: bool) -> None:
+        with self._lock:
+            held = self._stamps.get(ISSUES_KEY)
+            generation = 0 if held is None else held.generation + 1
+            self._stamps[ISSUES_KEY] = Stamp(data, record_digest(data), generation, NO_LINES, generation, NO_FILES)
+
+    def issues_committed(self) -> None:
+        observer = self._observer
+        if observer is not None:
+            observer.changed(ISSUES_KEY)
 
     def appeared(self, record: ProjectRecord, how: str) -> None:
         read = self._read
