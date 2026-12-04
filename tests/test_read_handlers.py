@@ -1,8 +1,8 @@
-"""mu_spec.reads: the read tools' table, the R-form refusal and the read handlers' reach (T-579).
+"""mu_spec.reads: the read tools' table, the R-form refusal and the read handlers' reach (T-606).
 
-READ_HANDLERS names the 25 read tools, each bound to a top-level def of its own name in a module
-under mu_spec.reads; every one is a GET tool but score_slicing and audit_diff, the two read-only
-tools the running unit declares POST (CTO rulings on iss-2811/iss-2812, the S-596/T-606 repair).
+READ_HANDLERS names the 25 read tools, none of them a write tool, each bound to a top-level def of
+its own name in a module under mu_spec.reads; 23 are declared GET and score_slicing and audit_diff,
+read-only all the same, are declared POST as the running unit declares them (S-619).
 reason_outcome answers an R-form refusal with its extra fields and the message under 'reason'. Every
 read handler answers an Outcome over a runtime whose registry, assets, prompts and ship raise, and
 writes no file. Modules under test are imported inside the test, so a module not yet written fails
@@ -133,6 +133,7 @@ def test_read_handlers_table_reach_and_reason(tmp_path, monkeypatch):
     from mu_spec.registry import build_runtime
     from mu_spec.tools.schemas import BY_NAME, DECLS
     from mu_spec.writer import Outcome
+    from mu_spec.writes import WRITE_TOOLS
 
     state = tmp_path / "state"
     state.mkdir()
@@ -153,8 +154,10 @@ def test_read_handlers_table_reach_and_reason(tmp_path, monkeypatch):
 
     rt2 = dataclasses.replace(rt, registry=Boom(), assets=Boom(), prompts=Boom(), ship=Boom())
 
-    # 1. the table: 25 read tools, each a top-level def of its own name under mu_spec.reads
+    # 1. the table: 25 read tools, none a write tool, each a top-level def of its own name under mu_spec.reads
     assert len(READ_HANDLERS) == READ_COUNT, sorted(READ_HANDLERS)
+    assert not set(READ_HANDLERS) & set(WRITE_TOOLS), sorted(set(READ_HANDLERS) & set(WRITE_TOOLS))
+    assert POST_READS <= set(READ_HANDLERS), sorted(POST_READS - set(READ_HANDLERS))
     names = {d.name for d in DECLS}
     for tool, (module, fn) in READ_HANDLERS.items():
         assert fn == tool, (tool, module, fn)
@@ -163,7 +166,7 @@ def test_read_handlers_table_reach_and_reason(tmp_path, monkeypatch):
         assert BY_NAME[tool].method == expected, (tool, BY_NAME[tool].method)
         assert module.startswith("mu_spec.reads."), (tool, module)
         assert tool in top_level_defs(module), f"{module} has no top-level def {tool}"
-    assert POST_READS <= set(READ_HANDLERS), sorted(POST_READS - set(READ_HANDLERS))
+    assert sum(BY_NAME[tool].method == "GET" for tool in READ_HANDLERS) == READ_COUNT - len(POST_READS)
 
     # 2. an R-form refusal: the extra fields and the message under 'reason', at its status
     with pytest.raises(Refused) as caught:
