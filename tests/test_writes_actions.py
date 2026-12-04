@@ -172,7 +172,7 @@ def test_writer_action_handlers():
     assert set(LINES_ACTIONS) <= set(WRITER_ACTIONS)
     assert not set(LINES_ACTIONS) & set(REWRITE_ACTIONS)
     assert set(REWRITE_ACTIONS) == {"ratify", "reject"}
-    assert tuple(REWRITE_ACTIONS["reject"]) == (PROPOSAL_REWRITE,)
+    assert REWRITE_ACTIONS["reject"] == (PROPOSAL_REWRITE,)
     assert MANIFEST_KEYS["cut_units"] == ()
     assert MANIFEST_KEYS["set_labels"] == ("labels", "pickup")
     assert LABEL_MAX == 50
