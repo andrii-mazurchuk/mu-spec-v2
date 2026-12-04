@@ -1,18 +1,22 @@
-"""One project's writer: a FIFO worker that checks against committed state, then commits (S-587).
+"""One project's writer: a FIFO worker that checks against committed state, then commits (S-602).
 
 Each ProjectWriter owns one queue and one worker thread; every write, dry run and snapshot of its
-project is one job on that queue, handled one at a time in arrival order. A job is either a manifest
-turn, where the handler changes one thawed document in place and may name whole-file rewrites of
-stored files, and the writer commits the manifest and the rewrites in order by write_record and
-replace_file inside one publishing block, records the events, appends an admitted keyed call's key
-line and then the change-log line; or a lines turn, where the handler names one cut or Ship log's
-new lines and the writer appends them by append_lines. Never both. A failed manifest, stored-file,
-lines or key-line write reaches the caller of submit; a failed lifecycle-log append is swallowed and
-its record dropped.
+project is one job on that queue, handled one at a time in arrival order. A job is one of three
+kinds of turn: a manifest turn, where the handler changes one thawed document in place and may name
+whole-file rewrites of stored files, and the writer commits the manifest and the rewrites in order
+by write_record and replace_file inside one publishing block; a root-lines turn, where no project
+file changes; or a lines turn, where the handler names one cut or Ship log's new lines and the
+writer appends them by append_lines and nothing else. A manifest or root-lines turn then appends its
+store-root lines (inbox, issue log) in order, records the events, appends an admitted keyed call's
+key line and then the change-log line. A turn allocating an issue identifier runs up to its
+store-root lines under the store-wide issue hold. A failed manifest, stored-file, lines, store-root
+or key-line write reaches the caller of submit; a failed lifecycle-log append is swallowed and its
+record dropped.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import queue
 import threading
@@ -40,11 +44,23 @@ _LAYERS = ("I", "B", "A", "S", "T")
 _SEPARATOR = "-"
 _PAD = 2
 
+# the kinds of turn, as _kind names them; a lines turn is named by its log
+_MANIFEST = "<manifest>"
+_ROOT_LINES = "<root lines>"
+_LINES = "<lines>"
+
 
 @dataclass(frozen=True)
 class Outcome:
     status: int
     body: Mapping[str, object]
+    # a non-JSON answer's bytes and Content-Type, both set or both None
+    raw: bytes | None = None
+    content_type: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.raw is None) != (self.content_type is None):
+            raise ValueError("raw and content_type are set together or not at all")
 
 
 @dataclass(frozen=True)
@@ -78,6 +94,22 @@ class IdAllocator:
 
 NO_APPENDS: Mapping[str, tuple[Mapping[str, object], ...]] = types.MappingProxyType({})
 
+INBOX_FILE = "inbox"     # the request inbox (store.append_inbox)
+ISSUES_FILE = "issues"   # the store-wide issue log (store.append_issues)
+ROOT_FILES: tuple[str, ...] = (INBOX_FILE, ISSUES_FILE)
+
+
+@dataclass(frozen=True)
+class RootLines:
+    file: str
+    docs: tuple[Mapping[str, object], ...]
+
+    def __post_init__(self) -> None:
+        if self.file not in ROOT_FILES:
+            raise ValueError(f"{self.file!r} is not a store-root file")
+        if not self.docs:
+            raise ValueError("no store-root lines")
+
 
 @dataclass(frozen=True)
 class Rewrite:
@@ -93,10 +125,11 @@ class Built:
     rewrites: tuple[Rewrite, ...] = ()
     # the manifest is written after the first manifest_at rewrites; None: not written at all
     manifest_at: int | None = 0
+    root_lines: tuple[RootLines, ...] = ()
 
 
 class BothKinds(Exception):
-    """A programming error: a handler's Built is neither a manifest turn nor a lines turn."""
+    """A programming error: a handler's Built fits no kind of turn."""
 
     def __init__(self, tool: str) -> None:
         super().__init__(tool)
@@ -115,6 +148,8 @@ class WriteHandler(Protocol):
                            at: datetime.datetime) -> tuple[LogRecord, ...]: ...
 
     def recast_dry(self, result: Built | Refused) -> Outcome: ...
+
+    # optional: allocates_issue = True for a handler whose build allocates a new issue identifier
 
 
 class _Job:
@@ -169,8 +204,8 @@ class ProjectWriter:
             except Exception:  # noqa: BLE001, S112 -- a lifecycle record that cannot be written is dropped
                 continue
 
-    def _lines_log(self, call: WriteCall, state: ProjectRecord, doc: dict, built: Built) -> str | None:
-        """None for a manifest turn, the one log for a lines turn; BothKinds for anything else."""
+    def _kind(self, call: WriteCall, state: ProjectRecord, doc: dict, built: Built) -> str:
+        """_MANIFEST, _ROOT_LINES, or the one log of a lines turn; BothKinds for anything else."""
         def unchanged() -> bool:
             return encode_record(ProjectRecord.from_doc(self._project, doc)) == encode_record(state)
 
@@ -180,12 +215,17 @@ class ProjectWriter:
                 raise BothKinds(call.tool)
             at = built.manifest_at
             if at is None:
-                if not built.rewrites or not unchanged():
+                if not unchanged():
                     raise BothKinds(call.tool)
-            elif isinstance(at, bool) or not isinstance(at, int) or not 0 <= at <= len(built.rewrites):
+                if built.rewrites:
+                    return _MANIFEST
+                if built.root_lines:
+                    return _ROOT_LINES
                 raise BothKinds(call.tool)
-            return None
-        if len(built.appends) != 1 or built.rewrites or call.key is not None:
+            if isinstance(at, bool) or not isinstance(at, int) or not 0 <= at <= len(built.rewrites):
+                raise BothKinds(call.tool)
+            return _MANIFEST
+        if len(built.appends) != 1 or built.rewrites or built.root_lines or call.key is not None:
             raise BothKinds(call.tool)
         (log, lines), = built.appends.items()
         if log not in PROJECT_LOGS or not lines:
@@ -205,7 +245,32 @@ class ProjectWriter:
                 if i < len(rewrites):
                     store.replace_file(project, rewrites[i].relpath, rewrites[i].content)
 
+    def _append_root(self, built: Built) -> None:
+        """The store-root lines, in order, each durable before the next."""
+        for r in built.root_lines:
+            if r.file == INBOX_FILE:
+                self._store.append_inbox(r.docs)
+            else:
+                self._store.append_issues(r.docs)
+
     def _turn(self, call: WriteCall, handler: WriteHandler) -> Outcome:
+        # an issue-allocating turn holds the store-wide issue hold up to its store-root lines
+        hold = (self._store.allocating_issues() if getattr(handler, "allocates_issue", False)
+                else contextlib.nullcontext())
+        with hold:
+            landed = self._land(call, handler)
+        if isinstance(landed, Outcome):
+            return landed
+        kind, built, at = landed
+        records = handler.log_records(call, built, at)
+        self._record([r for r in records if r.kind != MUTATION_KIND])
+        if kind != _LINES and call.key is not None:
+            self._store.append_key_line(self._project, key_line(call.key, call.tool, call.args, built.body))
+        self._record([r for r in records if r.kind == MUTATION_KIND])
+        return Outcome(built.status, built.body)
+
+    def _land(self, call: WriteCall, handler: WriteHandler) -> Outcome | tuple[str, Built, datetime.datetime]:
+        """Steps 1 to 6b: an Outcome when the job ends early, else the kind of turn landed."""
         project, store = self._project, self._store
         at = self._clock.now()
         state = store.read(project)
@@ -225,17 +290,14 @@ class ProjectWriter:
             if call.dry_run:
                 return handler.recast_dry(r)
             return Outcome(r.status, refusal_body(r))
-        log = self._lines_log(call, state, doc, built)
+        kind = self._kind(call, state, doc, built)
         if call.dry_run:
             return handler.recast_dry(built)
 
-        if log is None:
+        if kind == _MANIFEST:
             self._commit(doc, built)
-        else:
-            store.append_lines(project, log, built.appends[log])
-        records = handler.log_records(call, built, at)
-        self._record([r for r in records if r.kind != MUTATION_KIND])
-        if log is None and call.key is not None:
-            store.append_key_line(project, key_line(call.key, call.tool, call.args, built.body))
-        self._record([r for r in records if r.kind == MUTATION_KIND])
-        return Outcome(built.status, built.body)
+        elif kind != _ROOT_LINES:
+            store.append_lines(project, kind, built.appends[kind])
+            return _LINES, built, at
+        self._append_root(built)
+        return kind, built, at
