@@ -1,12 +1,13 @@
-"""The six writer person-only actions' handlers in mu_spec.writes.actions (T-586, T-602, T-594).
+"""The six writer person-only actions' handlers in mu_spec.writes.actions (T-608, T-609, T-610).
 
 Their checks before the project lookup are held apart as PRE_ORDERS; cut units judges soundness by
 the one gate report, then modules absent or empty, and returns take_cut's Built unchanged as a lines
 turn; the manifest actions change only their keys, in order, over literal manifests in today's
 layout, and carry no rewrites. Through a real writer a taken cut appends one cut-log line, leaves
 the manifest bytes as they were and records its one change line last, after the action's event, and
-a failed append raises out of submit with nothing appended or recorded. Ratify and reject are judged through one fake SlicingFacts: their checks, the slices set,
-the held behaviour filed and the proposal state replaced, as record rewrites in commit order. Modules
+a failed append raises out of submit with nothing appended or recorded. Ratify and reject are judged
+through one fake SlicingFacts: their checks, the slices set under canonical ids, the held behaviour
+filed and the proposal state replaced, as record rewrites in commit order. Modules
 under test are imported inside the test, so a module not yet written fails only the tests that need it.
 """
 
@@ -147,6 +148,7 @@ def test_writer_action_handlers():
         LINES_ACTIONS,
         MANIFEST_KEYS,
         PRE_ORDERS,
+        PROPOSAL_REWRITE,
         REWRITE_ACTIONS,
         WRITE_HANDLERS,
         WRITER_ACTIONS,
@@ -170,6 +172,7 @@ def test_writer_action_handlers():
     assert set(LINES_ACTIONS) <= set(WRITER_ACTIONS)
     assert not set(LINES_ACTIONS) & set(REWRITE_ACTIONS)
     assert set(REWRITE_ACTIONS) == {"ratify", "reject"}
+    assert REWRITE_ACTIONS["reject"] == (PROPOSAL_REWRITE,)
     assert MANIFEST_KEYS["cut_units"] == ()
     assert MANIFEST_KEYS["set_labels"] == ("labels", "pickup")
     assert LABEL_MAX == 50
@@ -369,11 +372,10 @@ def test_cut_through_writer(tmp_path, monkeypatch):
         encode_record,
         record_path,
     )
+    from mu_spec.outside import PROJECTS_SUBDIR
     from mu_spec.registry import build_runtime
     from mu_spec.writer import Built, WriteCall
     from mu_spec.writes.actions import CutUnitsHandler
-
-    from mu_spec.outside import PROJECTS_SUBDIR
 
     D = tmp_path / "state"
     manifest = record_path(D / PROJECTS_SUBDIR, "p")
@@ -437,10 +439,17 @@ def test_cut_through_writer(tmp_path, monkeypatch):
     assert len(rt.store.read_log(project="p")) == n1
 
 
-D_SLICED = {"project": "p", "slices": {"old": {"members": ["B-5"], "type": "feature"}}, "allocation": {"B": 10},
-            "modules": {}, "repo": None, "labels": [], "pickup": []}
-# B-4 is superseded but stored
-ENTRY_IDS = frozenset({"B-1", "B-2", "B-3", "B-4", "B-5", "B-7", "B-9", "B-10"})
+# Fixture ids are literal strings of this test's own fake slicing, never references to entries of a
+# specification: raw(n) is the unpadded spelling, dot(n) the same with U+00B7 for the hyphen, and
+# the canonical spelling b(n) is taken from canonical_id inside the test, never written by hand.
+def raw(n):
+    return "B-" + str(n)
+
+
+def dot(n):
+    return "B·" + str(n)
+
+
 PROPOSAL_NONE_STATE = {"status": "none", "proposal": {}, "note": "", "last_rejection": None}
 
 
@@ -457,12 +466,13 @@ def PENDING(prop, note="n"):
 class FakeSlicing:
     """A SlicingFacts recording every call by name with its arguments.
 
-    proposal_state answers ps; slice_findings answers findings; held_behaviour answers held;
-    slice_behaviour(state, name) answers stored.get(name, ()).
+    proposal_state answers ps; entry_ids answers entries; slice_findings answers findings;
+    held_behaviour answers held; slice_behaviour(state, name) answers stored.get(name, ()).
     """
 
-    def __init__(self, ps, findings=(), held=(), stored=None):
+    def __init__(self, ps, entries, findings=(), held=(), stored=None):
         self.ps = ps
+        self.entries = frozenset(entries)
         self.findings = findings
         self.held = held
         self.stored = stored or {}
@@ -474,7 +484,7 @@ class FakeSlicing:
 
     def entry_ids(self, state):
         self.calls.append(("entry_ids", (state,)))
-        return ENTRY_IDS
+        return self.entries
 
     def slice_findings(self, state, slices):
         self.calls.append(("slice_findings", (state, slices)))
@@ -503,14 +513,41 @@ def test_ratify_and_reject_handlers():
     from mu_spec.codec import MUTATION_KIND, ProjectRecord
     from mu_spec.refusals import CheckContext, Refused, run_checks
     from mu_spec.writer import WriteCall
-    from mu_spec.writes.actions import RATIFIED_FIELD, RatifyHandler, RejectHandler
+    from mu_spec.writes.actions import (
+        RATIFIED_FIELD,
+        RatifyHandler,
+        RejectHandler,
+        canonical_id,
+    )
+
+    def b(n):
+        return canonical_id("B-" + str(n))
+
+    # preconditions: the spellings the steps below tell apart
+    assert canonical_id(raw(1)) == canonical_id(dot(1)) == b(1)
+    for n in (1, 2, 3, 4, 5, 7, 9, 20, 99, 100):
+        assert isinstance(b(n), str), n
+    assert b(1) != raw(1)
+    assert b(3) != raw(3)
+    assert b(4) != raw(4)
+    assert canonical_id(5) is None
+    assert canonical_id("") is None
+    assert canonical_id("nonsense") is None
+
+    D = {"project": "p", "slices": {"old": {"members": [b(5)], "type": "feature"}}, "allocation": {"B": 200},
+         "modules": {}, "repo": None, "labels": [], "pickup": []}
+    # b(4) is superseded but stored
+    entry_ids = frozenset({b(1), b(2), b(3), b(4), b(5), b(7), b(9), b(20), b(100)})
+
+    def S(members):
+        return {"members": members, "type": "feature"}
 
     class Press:
-        """One fresh handler over a fresh doc of D_SLICED, its checks run and then its build."""
+        """One fresh handler over a fresh doc of D, its checks run and then its build."""
 
         def __init__(self, handler_class, action, sl, body):
-            self.state = ProjectRecord.from_doc("p", copy.deepcopy(D_SLICED))
-            self.doc = copy.deepcopy(D_SLICED)
+            self.state = ProjectRecord.from_doc("p", copy.deepcopy(D))
+            self.doc = copy.deepcopy(D)
             self.before = copy.deepcopy(self.doc)
             self.ids = FakeIds(self.doc)
             self.sl = sl
@@ -521,8 +558,8 @@ def test_ratify_and_reject_handlers():
             run_checks(self.h.check_order, CheckContext("p", self.state, self.call.args))
             return self.h.build(self.state, self.call, self.doc, self.ids, AT)
 
-    def ratify(ps, **slicing):
-        return Press(RatifyHandler, "ratify", FakeSlicing(ps, **slicing), {})
+    def ratify(ps, entries=entry_ids, **slicing):
+        return Press(RatifyHandler, "ratify", FakeSlicing(ps, entries, **slicing), {})
 
     def refused(press):
         e = raised_by(press)
@@ -545,28 +582,39 @@ def test_ratify_and_reject_handlers():
     assert e.message == "no proposal is waiting for ratification"
 
     # 1b. members not a list
-    e = refused(ratify(PENDING({"a": {"members": "B-1", "type": "feature"}})))
+    e = refused(ratify(PENDING({"a": S(raw(1))})))
     assert e.refusal.name == "MEMBERS_NOT_LIST"
     assert e.message == "members of 'a' must be a list"
 
-    # 1c. a member not an entry; a superseded one stored is an entry
-    e = refused(ratify(PENDING({"a": {"members": ["B-99"], "type": "feature"}})))
+    # 1c. a member not an entry, named in the canonical spelling; a superseded one stored is an entry
+    e = refused(ratify(PENDING({"a": S([raw(99)])})))
     assert e.refusal.name == "NOT_AN_ENTRY"
-    assert e.message == "B-99 is not an entry in 'p'"
-    press = ratify(PENDING({"a": {"members": ["B-4"], "type": "feature"}}))
+    assert e.message == canonical_id(raw(99)) + " is not an entry in 'p'"
+    e = refused(ratify(PENDING({"a": S([raw(4)])}), entries=entry_ids - {b(4)}))
+    assert e.refusal.name == "NOT_AN_ENTRY"
+    assert e.message.startswith(b(4)), e.message
+    assert raw(4) + " " not in e.message, e.message
+    press = ratify(PENDING({"a": S([raw(4)])}))
     try:
         press()
     except Refused as exc:
         assert exc.refusal.name != "NOT_AN_ENTRY", exc.message
 
-    # 1d. one id under two proposed slices
-    e = refused(ratify(PENDING({"a": {"members": ["B-1"], "type": "feature"},
-                                "b": {"members": ["B-1"], "type": "feature"}})))
-    assert e.refusal.name == "TWO_OWNERS"
-    assert e.message.startswith("B-1 is proposed for both 'a' and 'b'."), e.message
+    # 1d. a member that does not parse
+    e = refused(ratify(PENDING({"a": S(["nonsense"])})))
+    assert e.refusal.name == "UNREADABLE_ID"
+    assert e.status == 400
 
-    # 1e. the structure is judged on the current slices with the proposed ones added
-    press = ratify(PENDING({"a": {"members": ["B-1"], "type": "feature"}}),
+    # 1e. one id under two proposed slices, in one spelling or two
+    e = refused(ratify(PENDING({"a": S([raw(1)]), "b": S([raw(1)])})))
+    assert e.refusal.name == "TWO_OWNERS"
+    assert e.message.startswith(b(1) + " is proposed for both 'a' and 'b'."), e.message
+    e = refused(ratify(PENDING({"a": S([raw(2)]), "b": S([dot(2)])})))
+    assert e.refusal.name == "TWO_OWNERS"
+    assert e.message.startswith(b(2) + " is proposed for both 'a' and 'b'."), e.message
+
+    # 1f. the structure is judged on the current slices with the proposed ones added, in canonical spelling
+    press = ratify(PENDING({"a": S([raw(1)])}),
                    findings=(("cycle", "a", "x"), ("edge", "b", "y")))
     e = refused(press)
     assert e.refusal.name == "BREAKS_STRUCTURE"
@@ -577,40 +625,43 @@ def test_ratify_and_reject_handlers():
     assert state is press.state
     assert set(slices) == {"old", "a"}
     old = slices["old"]
-    assert old == D_SLICED["slices"]["old"] or members_of(old) == ["B-5"], old
-    assert members_of(slices["a"]) == ["B-1"]
+    assert old == D["slices"]["old"] or members_of(old) == [b(5)], old
+    assert members_of(slices["a"]) == [b(1)]
 
-    # 2. a passing ratify sets the slices, files the held behaviour per receiving slice, then the rest,
-    # then replaces the proposal state
-    ps = PENDING({"zeta": {"members": ["B-1", "B-3"], "type": "feature"},
-                  "old": {"members": ["B-5", "B-9"], "type": "feature"}})
-    assert sorted(["zeta", "old"]) == ["old", "zeta"]  # so name order would put 'old' first
-    press = ratify(ps, held=(E("B-3"), E("B-1"), E("B-7"), E("B-9")),
-                   stored={"zeta": (E("B-2"),), "old": (E("B-5"),)})
+    # 2. a passing ratify sets the proposed slices under canonical ids, keeps an existing slice it does
+    # not name, files the held behaviour per receiving slice, then the rest, then replaces the proposal state
+    ps = PENDING({"zeta": S([raw(3), raw(1)]), "mid": S([raw(9)])})
+    assert sorted(["zeta", "mid"]) == ["mid", "zeta"]  # so name order would put 'mid' first
+    assert sorted([b(3), b(1)]) != [b(3), b(1)]  # so the stored order and the answered order differ
+    press = ratify(ps, held=(E(b(3)), E(b(1)), E(b(7)), E(b(9))), stored={"zeta": (E(b(2)),)})
     built = press()
     doc, before = press.doc, press.before
-    assert doc["slices"]["zeta"] == {"members": ["B-1", "B-3"], "type": "feature"}
-    assert doc["slices"]["old"] == {"members": ["B-5", "B-9"], "type": "feature"}
+    assert doc["slices"]["zeta"] == S([b(3), b(1)])
+    assert doc["slices"]["mid"] == S([b(9)])
+    assert doc["slices"]["old"] == D["slices"]["old"]
     assert list(doc) == list(before)
     for key, value in before.items():
         if key != "slices":
             assert doc[key] == value, key
     assert not built.appends
     assert [(k, s) for k, s, _ in built.rewrites] == [
-        ("behaviour", "zeta"), ("behaviour", "old"), ("behaviour", None), ("proposal", None)]
-    assert ids_in(content_of(built, "behaviour", "zeta")) == ["B-2", "B-3", "B-1"]
-    assert ids_in(content_of(built, "behaviour", "old")) == ["B-5", "B-9"]
-    assert ids_in(content_of(built, "behaviour", None)) == ["B-7"]
+        ("behaviour", "zeta"), ("behaviour", "mid"), ("behaviour", None), ("proposal", None)]
+    assert ids_in(content_of(built, "behaviour", "zeta")) == [b(2), b(3), b(1)]
+    assert ids_in(content_of(built, "behaviour", "mid")) == [b(9)]
+    assert ids_in(content_of(built, "behaviour", None)) == [b(7)]
     proposal = content_of(built, "proposal", None)
     assert proposal["status"] == "none"
+    # the proposal is kept as stored, its raw spellings not rewritten
     assert proposal[RATIFIED_FIELD] == ps["proposal"]
     assert "note" not in proposal
     assert "last_rejection" not in proposal
     assert built.status == 200
     assert built.body["project"] == "p"
     assert built.body["ratified"] is True
-    assert built.body["filed"] == sorted(["B-3", "B-1", "B-9"]) == ["B-1", "B-3", "B-9"]
-    assert built.body["slices"] == {"old": ["B-5", "B-9"], "zeta": ["B-1", "B-3"]}
+    assert built.body["filed"] == sorted([b(3), b(1), b(9)])
+    assert built.body["slices"] == {"zeta": sorted([b(3), b(1)]), "mid": [b(9)]}
+    assert list(built.body["slices"]) == ["zeta", "mid"]
+    assert "old" not in built.body["slices"]
     assert press.ids.allocated == []
     assert press.h.refused is None
 
@@ -618,33 +669,37 @@ def test_ratify_and_reject_handlers():
     records = press.h.log_records(press.call, built, AT)
     assert records and records[0].kind == MUTATION_KIND
     was = records[0].doc["facts"]["was"]
-    assert was["slices"] == {"old": ["B-5"]}
+    assert was["slices"] == {"old": [b(5)]}
     assert was["proposal"] == ps
     assert all(record.seq is None for record in records)
 
     # 3. filed is in str order, not identifier-number order
-    assert sorted(["B-9", "B-10", "B-2"]) == ["B-10", "B-2", "B-9"]
-    assert sorted(["B-9", "B-10", "B-2"]) != ["B-2", "B-9", "B-10"]
-    ps3 = PENDING({"a": {"members": ["B-9", "B-10", "B-2"], "type": "feature"}})
-    built = ratify(ps3, held=(E("B-9"), E("B-10"), E("B-2")))()
-    assert built.body["filed"] == ["B-10", "B-2", "B-9"]
+    ps3 = PENDING({"a": S([raw(100), raw(20), raw(3)])})
+    want = sorted([b(100), b(20), b(3)])
+    assert want != [b(3), b(20), b(100)]
+    built = ratify(ps3, held=(E(b(100)), E(b(20)), E(b(3))))()
+    assert built.body["filed"] == want
 
-    # 4. nothing held names no behaviour rewrite; an entry already in its slice is not added twice
+    # 4. nothing held names no behaviour rewrite; an entry already in its slice is not added twice;
+    # two spellings of one id in one slice are one member
     built = ratify(ps3)()
     assert [(k, s) for k, s, _ in built.rewrites] == [("proposal", None)]
     assert built.body["filed"] == []
-    built = ratify(PENDING({"a": {"members": ["B-1"], "type": "feature"}}),
-                   held=(E("B-1"),), stored={"a": (E("B-1"),)})()
-    assert ids_in(content_of(built, "behaviour", "a")) == ["B-1"]
+    built = ratify(PENDING({"a": S([raw(1)])}), held=(E(b(1)),), stored={"a": (E(b(1)),)})()
+    assert ids_in(content_of(built, "behaviour", "a")) == [b(1)]
     assert ids_in(content_of(built, "behaviour", None)) == []
+    press = ratify(PENDING({"a": S([raw(1), dot(1)])}))
+    built = press()
+    assert press.doc["slices"]["a"]["members"] == [b(1)]
+    assert built.body["slices"] == {"a": [b(1)]}
 
     # 6. reject: a pending proposal kept under last_rejection with the call's note, nothing else rewritten
     def reject(ps, body):
-        return Press(RejectHandler, "reject", FakeSlicing(ps), body)
+        return Press(RejectHandler, "reject", FakeSlicing(ps, entry_ids), body)
 
     e = refused(reject(PROPOSAL_NONE_STATE, {}))
     assert e.refusal.name == "NO_PROPOSAL_WAITING"
-    ps6 = PENDING({"a": {"members": ["B-1"], "type": "feature"}}, note="mine")
+    ps6 = PENDING({"a": S([raw(1)])}, note="mine")
     press = reject(ps6, {})
     built = press()
     assert press.doc == press.before
