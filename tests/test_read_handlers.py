@@ -1,12 +1,13 @@
-"""mu_spec.reads: the read tools' table, the R-form refusal and the read handlers' reach (T-606).
+"""mu_spec.reads: the read tools' table, the R-form refusal and the read handlers' reach (T-620).
 
 READ_HANDLERS names the 25 read tools, none of them a write tool, each bound to a top-level def of
 its own name in a module under mu_spec.reads; 23 are declared GET and score_slicing and audit_diff,
-read-only all the same, are declared POST as the running unit declares them (S-619).
-reason_outcome answers an R-form refusal with its extra fields and the message under 'reason'. Every
-read handler answers an Outcome over a runtime whose registry, assets, prompts and ship raise, and
-writes no file. Modules under test are imported inside the test, so a module not yet written fails
-only the tests that need it.
+read-only all the same, are declared POST as the running unit declares them (S-632). UNITS_FIELDS
+is get_units' key order. reason_outcome answers an R-form refusal with its extra fields and the
+message under 'reason'. Every read handler answers an Outcome over a runtime whose registry,
+assets, prompts and ship raise, get_units with exactly UNITS_FIELDS and no cut, list_issues from the
+store-wide issue log, and writes no file. Modules under test are imported inside the test, so a
+module not yet written fails only the tests that need it.
 """
 
 import ast
@@ -14,6 +15,7 @@ import collections.abc
 import dataclasses
 import importlib
 import importlib.util
+import json
 import pathlib
 import re
 
@@ -24,6 +26,7 @@ PROJECT = "p"
 READ_COUNT = 25
 POST_READS = frozenset({"score_slicing", "audit_diff"})  # read-only tools the running unit declares POST
 MESSAGE_ID = re.compile(r"^msg-\d+$")
+ISSUE_ID = re.compile(r"^iss-\d+$")
 
 
 class FakeGitHub:
@@ -128,6 +131,7 @@ def top_level_defs(module: str) -> set[str]:
 def test_read_handlers_table_reach_and_reason(tmp_path, monkeypatch):
     from mu_spec.reads import READ_HANDLERS
     from mu_spec.reads.graph import get_spine, reason_outcome
+    from mu_spec.reads.units import UNITS_FIELDS
 
     from mu_spec.refusals import CATALOGUE, Refused, refuse
     from mu_spec.registry import build_runtime
@@ -150,7 +154,9 @@ def test_read_handlers_table_reach_and_reason(tmp_path, monkeypatch):
     created = amended.get("created") if isinstance(amended, dict) else None
     assert isinstance(created, list) and len(created) == 1, f"the amendment created no one id: {amended!r}"
     i1 = created[0]
-    must(rt, "raise_issue", {"project": PROJECT, "target": i1, "kind": "additive", "claim": "rh"})
+    raised = must(rt, "raise_issue", {"project": PROJECT, "target": i1, "kind": "additive", "claim": "rh"})
+    iid = next((s for s in strings(raised) if ISSUE_ID.match(s)), None)
+    assert iid is not None, f"raise_issue answer names no iss- id: {raised!r}"
 
     rt2 = dataclasses.replace(rt, registry=Boom(), assets=Boom(), prompts=Boom(), ship=Boom())
 
@@ -167,6 +173,8 @@ def test_read_handlers_table_reach_and_reason(tmp_path, monkeypatch):
         assert module.startswith("mu_spec.reads."), (tool, module)
         assert tool in top_level_defs(module), f"{module} has no top-level def {tool}"
     assert sum(BY_NAME[tool].method == "GET" for tool in READ_HANDLERS) == READ_COUNT - len(POST_READS)
+    assert UNITS_FIELDS == ("project", "cut", "drift", "live"), UNITS_FIELDS
+    assert READ_HANDLERS["get_units"] == ("mu_spec.reads.units", "get_units"), READ_HANDLERS["get_units"]
 
     # 2. an R-form refusal: the extra fields and the message under 'reason', at its status
     with pytest.raises(Refused) as caught:
@@ -186,8 +194,14 @@ def test_read_handlers_table_reach_and_reason(tmp_path, monkeypatch):
         out = getattr(importlib.import_module(module), fn)(rt2, args_for(tool, i1))
         assert isinstance(out, Outcome) and isinstance(out.status, int), (tool, out)
         answers[tool] = out
-    for tool in ("get_spine", "get_entry", "list_issues"):
+    for tool in ("get_spine", "get_entry", "list_issues", "get_units"):
         assert answers[tool].status == 200, (tool, answers[tool])
+    units = answers["get_units"].body
+    assert list(units) == list(UNITS_FIELDS), list(units)
+    assert units["project"] == PROJECT, units["project"]
+    assert units["cut"] is None and units["drift"] is None, (units["cut"], units["drift"])
+    assert iid in json.dumps(plain(answers["list_issues"].body)), (
+        f"{iid} is missing from list_issues: {plain(answers['list_issues'].body)!r}")
     out_u = get_spine(rt2, {"project": "zz"})
     assert isinstance(out_u, Outcome)
     assert (out_u.status, plain(out_u.body)) == (

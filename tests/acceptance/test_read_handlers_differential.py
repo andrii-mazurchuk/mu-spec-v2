@@ -1,4 +1,4 @@
-"""Every GET tool discovery lists answers as on the running unit, on every acceptance project (T-580).
+"""Every GET tool discovery lists answers as on the running unit, on every acceptance project (T-619).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
@@ -6,8 +6,10 @@ a copy restored from the staged store, and reached only through S-519's call. Th
 the running unit, with path values taken from each project's own answers, then sent in order to each
 unit in turn; the answers are compared call for call under the clock rule of
 test_replayed_store_equals_running_unit (a read writes nothing, so in practice byte for byte), and
-each unit's store must equal the restored copy after its reads. Modules under test are imported
-inside the test, so a module not yet written fails only the tests that need it.
+each unit's store must equal the restored copy after its reads. score_slicing and audit_diff,
+declared POST, are not in this read set; test_post_reads_match_and_write_nothing compares them.
+Modules under test are imported inside the test, so a module not yet written fails only the tests
+that need it.
 """
 
 import json
@@ -17,7 +19,8 @@ from pathlib import Path
 START_VARIANT = "hhhhhh"  # every value healthy, reached on HEALTHY_PORT
 MAX_VALUES = 3
 PRECONDITION_TOOLS = ("get_spine", "get_waves", "check_gates", "get_reconciliation", "list_issues", "get_units",
-                      "list_modules", "list_cuts", "get_plan")
+                      "list_modules", "list_cuts", "get_plan", "propose_slicing", "get_insights")
+POST_READS = ("score_slicing", "audit_diff")  # declared POST, so never in the GET read set
 
 
 def decode(raw: bytes) -> object:
@@ -186,6 +189,8 @@ def test_every_read_matches_running_unit(request, tmp_path):
     names = {t.name for t in rt}
     missing = [n for n in PRECONDITION_TOOLS if n not in names]
     assert missing == [], f"the running unit's read set lacks {missing!r}"
+    posted = [n for n in POST_READS if n in names]
+    assert posted == [], f"the read set holds POST reads {posted!r}"
     called = {c.tool for _, c in k}
     never = [t.name for t in rt if t.params in ((), ("project",)) and t.name not in called]
     assert never == [], f"reads never called: {never!r}"
