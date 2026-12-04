@@ -1,9 +1,9 @@
-"""mu_spec.ship.part: the Ship part, its background runs, delegated Ship and its reads (T-430..T-436).
+"""mu_spec.ship.part: the Ship part, its background runs, delegated Ship and its reads (T-432..T-435, T-603..T-605).
 
-A run ends outcome commit, note, records, finish, end; a failed append ends it failed with one
-ship_failed record; the person's build check, the login learning, at most one run per project,
-delegated Ship's refusals and its lines-turn cut, and ship_read over the real part and over a
-read-only stand-in. GitHub is a fake client recording every request; no request leaves the process.
+A run with lines ends outcome commit, note, its one ending event, finish, end, and no run's end records
+a change line; a failed append ends it failed with one ship_failed record; the person's build check,
+the login learning, at most one run per project, delegated Ship's refusals and its lines-turn cut,
+ship_read over the real part and over a read-only stand-in, the three Ship tools and get_emission. GitHub is a fake client recording every request; no request leaves the process.
 Modules under test are imported inside the test, so a module not yet written fails only the tests
 that need it.
 """
@@ -33,14 +33,17 @@ RUN_ID = re.compile(r"^[0-9a-f]{12}$")
 DELEGATED_TEXT = ("refused, nothing was written: delegation, ready, gates, st_only, shipped, "
                   "tests_assigned did not hold. Anything outside the delegation is a person's press.")
 
-DOC = {"project": "p", "slices": {}, "allocation": {}, "modules": {"a.py": ["S-10 (was S-01)"]},
+DOC = {"project": "p", "slices": {}, "allocation": {}, "modules": {"a.py": ["S-1"]},
        "repo": "o/r", "labels": [], "pickup": []}
 CUT = {"seq": 1, "members": ["u1"],
-       "units": {"u1": {"anchor": "S-10 (was S-01)", "entries": ["S-10 (was S-01)"], "modules": ["a.py"],
+       "units": {"u1": {"anchor": "S-1", "entries": ["S-1"], "modules": ["a.py"],
                         "slices": ["core"], "body_bytes": 10}},
        "edges": {"u1": []}}
+PAYLOADS = {"u1": {"issued": True, "unit": {"key": "u1", "anchor": "S-1", "slices": ["core"]},
+                   "entries": [{"id": "S-1", "title": "Render", "purpose": "why", "body": "Body."}],
+                   "write_set": ["a.py"]}}
 SETTINGS = {"repo": "o/r", "labels": (), "pickup": (), "issues": {}, "orders": (), "lineage_keyed": True,
-            "next_seq": 1}
+            "next_seq": 1, "completed": frozenset(), "ship_seqs": ()}
 SHIP_LINE = {"seq": 1, "cut_seq": 1, "repo": "o/r", "issues": {}, "wired": []}
 ROLLBACK_LINE = {"kind": "rollback", "seq": 1, "cut_seq": 1, "repo": "o/r", "undone": [], "closed": {},
                  "failed": []}
@@ -250,6 +253,12 @@ class CutFacts:
     def retired_citations(self, state, cut):
         return ()
 
+    def ticket_payloads(self, state, cut):
+        return copy.deepcopy(PAYLOADS) if cut is not None else {}
+
+    def retired_map(self, state):
+        return {}
+
     def dead_end_body(self, state, cut):
         return None
 
@@ -309,6 +318,7 @@ def test_end_of_run_order(monkeypatch):
     from mu_spec.ship import part as ship_part
 
     order = []
+    every_order = []
     wrap_runs(monkeypatch, order)
 
     def fresh(plan_name, plan):
@@ -319,13 +329,18 @@ def test_end_of_run_order(monkeypatch):
         monkeypatch.setattr(ship_part, plan_name, plan)
         return rt, part
 
-    # 1. lines: the outcome commit, its note and records, then finish 'done', then end
+    def ended(part):
+        view = wait_ended(part, "p")
+        every_order.extend(order)
+        return view
+
+    # 1. lines: the outcome commit, its note, its one ending event, then finish 'done', then end
     rt, part = fresh("ship_plan", answering(PlanOutcome({"emitted": True, "project": "p", "repo": "o/r"},
                                                         (SHIP_LINE,))))
     a = part.press_ship(rt, "p", {})
     assert a.status == 202, a
-    view = wait_ended(part, "p")
-    assert order == ["commit", "note", "record:" + MUTATION_KIND, "record:tickets_emitted", "finish:done", "end"]
+    view = ended(part)
+    assert order == ["commit", "note", "record:tickets_emitted", "finish:done", "end"]
     (event,) = [r for r in rt.registry.writers["p"].records if r.kind == "tickets_emitted"]
     run_id = a.body["run_id"]
     assert holds_value(event.doc["refs"], run_id) or holds_value(event.doc["facts"], run_id)
@@ -336,16 +351,16 @@ def test_end_of_run_order(monkeypatch):
     rt, part = fresh("ship_plan", answering(PlanOutcome(
         {"emitted": False, "project": "p", "repo": "o/r", "reason": "r"}, ())))
     assert part.press_ship(rt, "p", {}).status == 202
-    view = wait_ended(part, "p")
-    assert order == ["append_log:" + MUTATION_KIND, "append_log:ship_failed", "finish:done", "end"]
+    view = ended(part)
+    assert order == ["append_log:ship_failed", "finish:done", "end"]
     assert "commit" not in order
     assert view["phase"] == "done"
 
     # 3. the plan raises: no writer turn, the ending recorded through the store, finish 'failed', end
     rt, part = fresh("ship_plan", raising(RuntimeError("x")))
     assert part.press_ship(rt, "p", {}).status == 202
-    view = wait_ended(part, "p")
-    assert order == ["append_log:" + MUTATION_KIND, "append_log:ship_failed", "finish:failed", "end"]
+    view = ended(part)
+    assert order == ["append_log:ship_failed", "finish:failed", "end"]
     assert "commit" not in order
     assert view["phase"] == "failed"
     assert view["error"] == "RuntimeError: x"
@@ -353,16 +368,27 @@ def test_end_of_run_order(monkeypatch):
 
     # 4. a rollback with lines is logged as tickets_rolled_back
     rt, part = fresh("rollback_plan", answering(PlanOutcome(
-        {"rolled_back": True, "project": "p", "repo": "o/r"}, (ROLLBACK_LINE,))))
+        {"rolled_back": True, "project": "p", "repo": "o/r", "cut_seq": 1, "closed": [], "failed": [],
+         "skipped": [], "counts": {"targeted": 0, "closed": 0, "failed": 0, "skipped": 0}}, (ROLLBACK_LINE,))))
     assert part.press_rollback(rt, "p", {}).status == 202
-    wait_ended(part, "p")
-    assert order == ["commit", "note", "record:" + MUTATION_KIND, "record:tickets_rolled_back", "finish:done",
-                     "end"]
+    ended(part)
+    assert order == ["commit", "note", "record:tickets_rolled_back", "finish:done", "end"]
+
+    # 5. a refused rollback: no writer turn and nothing recorded
+    rt, part = fresh("rollback_plan", answering(PlanOutcome(
+        {"rolled_back": False, "reason": "x", "repo": "o/r", "cut_seq": None, "project": "p"}, ())))
+    assert part.press_rollback(rt, "p", {}).status == 202
+    ended(part)
+    assert order == ["finish:done", "end"]
+
+    # 6. no run's end records a change line, by either path
+    assert "record:" + MUTATION_KIND not in every_order
+    assert "append_log:" + MUTATION_KIND not in every_order
 
 
 def test_failed_append_and_end_point(monkeypatch):
     from mu_spec.codec import MUTATION_KIND
-    from mu_spec.ship.part import build_ship, outcome_records, record_ending
+    from mu_spec.ship.part import build_ship, failed_records, record_ending
     from mu_spec.ship.plan import PlanOutcome
 
     from mu_spec.ship import part as ship_part
@@ -413,8 +439,13 @@ def test_failed_append_and_end_point(monkeypatch):
 
     # 3. record_ending drops a failing record and keeps the rest, in order
     scratch = RunRegistry(FixedClock(START))
-    run = scratch.admit("p", "person_ship", None, 0)
-    rec1, rec2 = outcome_records(run, {"emitted": True}, START)
+    ra = scratch.admit("a", "person_ship", None, 0)
+    rb = scratch.admit("b", "person_ship", None, 0)
+    at = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+    one, two = failed_records(ra, "E: one", at), failed_records(rb, "E: two", at)
+    assert len(one) == 1
+    assert len(two) == 1
+    rec1, rec2 = one[0], two[0]
 
     class FlakyStore:
         def __init__(self, failing):
@@ -766,6 +797,12 @@ class DelegatedFacts:
     def retired_citations(self, state, cut):
         return ()
 
+    def ticket_payloads(self, state, cut):
+        return {}
+
+    def retired_map(self, state):
+        return {}
+
     def dead_end_body(self, state, cut):
         return None
 
@@ -835,7 +872,7 @@ def test_delegated_refusals(tmp_path, monkeypatch):
 
     # 2. every condition holding, the cut refused: the cut's own answer last, no top-level reason
     c = raised("CUT_NO_MODULES", extra={"project": "p", "cut": False, "reason": None,
-                                        "unimplemented": ["S-10 (was S-01)"]})
+                                        "unimplemented": ["S-1"]})
     part.facts = DelegatedFacts(holding=True, cut=c)
     o = part.auto_ship(rt, args)
     assert o.status == 409, o
@@ -933,7 +970,7 @@ def test_delegated_refusals(tmp_path, monkeypatch):
     wait_ended(part, "p")
 
 
-def test_ship_read_and_members():
+def test_ship_read_and_members(tmp_path, monkeypatch):
     from mu_spec.codec import ProjectRecord
     from mu_spec.ship.access import Identity
     from mu_spec.ship.part import (
@@ -941,12 +978,15 @@ def test_ship_read_and_members():
         DASH_READ_MEMBERS,
         SETTINGS_KEYS,
         SHIP_READ_MEMBERS,
+        SHIP_TOOL_NAMES,
+        TOOL_HANDLERS,
         ShipPart,
         ShipRead,
         build_ship,
         ship_read,
     )
     from mu_spec.ship.plan import SHIP_SEQ_START
+    from mu_spec.writer import Outcome
     from mu_spec.writes import reasonform
     from mu_spec.writes import ship as writes_ship
 
@@ -975,8 +1015,11 @@ def test_ship_read_and_members():
            "pickup": []}
     state = ProjectRecord.from_doc("p", doc)
     settings = part.facts.settings(state)
+    assert SETTINGS_KEYS == ("repo", "labels", "pickup", "issues", "orders", "lineage_keyed", "next_seq",
+                             "completed", "ship_seqs")
     assert dict(settings) == {"repo": "o/r", "labels": ("x",), "pickup": (), "issues": {}, "orders": (),
-                              "lineage_keyed": True, "next_seq": SHIP_SEQ_START}
+                              "lineage_keyed": True, "next_seq": SHIP_SEQ_START, "completed": frozenset(),
+                              "ship_seqs": ()}
     assert list(settings) == list(SETTINGS_KEYS)
     assert part.facts.delegation(state) is None
     assert part.facts.delegation(ProjectRecord.from_doc("p", dict(doc, delegation="yes"))) is None
@@ -1041,3 +1084,80 @@ def test_ship_read_and_members():
     wait_until(lambda: P2.identity() is not None, 5.0, "the dashboard's learning learned no login")
     assert P2.identity() == Identity("octo", "User")
     assert notified.count(None) == 1
+
+    # 7. the three Ship tools, bound from one table, each answering its part method's Outcome unchanged
+    assert tuple(TOOL_HANDLERS) == SHIP_TOOL_NAMES == ("auto_ship", "check_ship_access", "get_emission")
+    shipped, checked = Outcome(202, {"from": "auto_ship"}), Outcome(200, {"from": "check_access"})
+
+    class RecordingShip:
+        def __init__(self):
+            self.calls = []
+
+        def auto_ship(self, runtime, args):
+            self.calls.append(("auto_ship", runtime, args))
+            return shipped
+
+        def check_access(self, runtime, args):
+            self.calls.append(("check_access", runtime, args))
+            return checked
+
+    fake = RecordingShip()
+    rt3 = SimpleNamespace(config=SimpleNamespace(github_token="t"), clock=SystemClock(), ship=fake)
+    args = {"project": "p"}
+    assert TOOL_HANDLERS["auto_ship"](rt3, args) is shipped
+    assert len(fake.calls) == 1
+    [(name, called_rt, called_args)] = fake.calls
+    assert name == "auto_ship"
+    assert called_rt is rt3
+    assert called_args is args
+    fake.calls.clear()
+    assert TOOL_HANDLERS["check_ship_access"](rt3, args) is checked
+    assert len(fake.calls) == 1
+    [(name, called_rt, called_args)] = fake.calls
+    assert name == "check_access"
+    assert called_rt is rt3
+    assert called_args is args
+
+    # 8. get_emission over a real runtime, and the same answer on a read-only stand-in
+    check_get_emission(tmp_path, monkeypatch)
+
+
+def check_get_emission(tmp_path, monkeypatch):
+    from mu_spec.ship.part import get_emission, serving_commit_of
+
+    doc = {"project": "p", "slices": {}, "allocation": {}, "modules": {}, "repo": "o/r", "labels": [],
+           "pickup": []}
+    # every request refused, so the real part never learns a login between the two reads
+    client = FakeClient(lambda method, path, body: (401, {"message": "Bad credentials"}))
+    rt4 = real_runtime(tmp_path, monkeypatch, client, doc=doc)
+    P3 = rt4.ship
+    assert P3.identity() is None
+
+    o = get_emission(rt4, {"project": "nope"})
+    assert (o.status, dict(o.body)) == (404, {"error": "unknown project 'nope'"})
+
+    o = get_emission(rt4, {"project": "p"})
+    assert o.status == 200, o
+    assert o.body["run"] is None
+    assert o.body["identity"] is None
+    assert o.body["build"] == serving_commit_of(rt4) == P3.facts.serving_commit(rt4)
+
+    asked = []
+
+    class Stand:
+        def marked_view(self, project):
+            return P3.marked_view(project)
+
+        def identity(self):
+            return P3.identity()
+
+        def __getattr__(self, name):
+            if not name.startswith("__"):
+                asked.append(name)
+            raise AttributeError(name)
+
+    rt5 = dataclasses.replace(rt4, ship=Stand())
+    o5 = get_emission(rt5, {"project": "p"})
+    assert o5.status == o.status
+    assert json.dumps(o5.body) == json.dumps(o.body)
+    assert asked == []
