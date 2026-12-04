@@ -920,9 +920,7 @@ export function main(): number {
     lines.push(`batch ${b}: ${COUNTERS.map((n) => `${n} ${counters.get(n)}`).join(", ")}`);
     for (const n of COUNTERS) if (counters.get(n) === 0) failures.push(`FAIL batch ${b}: counter ${n} is empty (0)`);
   }
-  const shown = failures.slice(0, 300);
-  lines.push(...shown);
-  if (failures.length > shown.length) lines.push(`... and ${failures.length - shown.length} more failures`);
+  lines.push(...failures);
   lines.push(failures.length === 0
     ? `schedcheck: every rule held on every trace and every counter was above zero in all ${BATCHES} batches`
     : `schedcheck: ${failures.length} failures`);
