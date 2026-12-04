@@ -90,6 +90,11 @@ export function unpressed(page: Page): Page {
   return page.origin !== null && page.origin.run === null ? { ...page, origin: null } : page;
 }
 
+/** A run ended: only that run's own origin is dropped; a press awaiting its run, or a newer run's, is kept. */
+export function ended(page: Page, run: string | null): Page {
+  return run !== null && page.origin !== null && page.origin.run === run ? { ...page, origin: null } : page;
+}
+
 export function opened(choice: Choice): Page {
   return {
     choice, epoch: 0, screen: { status: "loading" }, shownSeq: 0, fallback: true,
@@ -288,14 +293,13 @@ export function applyProgress(
       },
     };
   } else if (cls === "ended") {
-    const ended = sent.run;
-    p = {
+    const gone = sent.run;
+    p = ended({
       ...p,
-      endedRuns: ended !== null && !p.endedRuns.includes(ended) ? [...p.endedRuns, ended] : p.endedRuns,
+      endedRuns: gone !== null && !p.endedRuns.includes(gone) ? [...p.endedRuns, gone] : p.endedRuns,
       progress: null,
-      run: ended !== null && p.run !== null && p.run.id === ended ? null : p.run,
-      origin: p.origin !== null && p.origin.run === null ? p.origin : null,
-    };
+      run: gone !== null && p.run !== null && p.run.id === gone ? null : p.run,
+    }, gone);
   } else if (p.progress !== null) {
     p = { ...p, progress: { ...p.progress, current: false } };
   }
