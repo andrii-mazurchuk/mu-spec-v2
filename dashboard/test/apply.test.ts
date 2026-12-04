@@ -1,11 +1,12 @@
-// The page's request records and apply rules (S-462): T-444, that the screen part changes only for
+// The page's request records and apply rules (S-590): T-599, that the screen part changes only for
 // the current epoch and a newer send, applies the open fallback and no_project, fills a head in only
-// at its own token and marks a failed ask over a shown screen; T-443, that the list part applies by
+// at its own token and marks a failed ask over a shown screen; T-598, that the list part applies by
 // its own sequence, the chosen project's run part is kept and returned and sets the elapsed origin at
 // first sight, an ended run is never drawn again, and progress answers apply by project and sequence
-// with elapsed counted on the page's clock, a failure keeping the values not current; and T-446, that
+// with elapsed counted on the page's clock, a failure keeping the values not current; and T-597, that
 // the Ship samples keep the last SAMPLE_MAX points of one stage and the elapsed origin lives from the
-// press or first sight until a switch, an unconfirmed press or an end.
+// press or first sight until a switch, an unconfirmed press or an end of its own run, which a late
+// 'ended' of an earlier run never takes from a newer one.
 //
 // The module under test is imported inside each test, so a module not yet written fails only the
 // tests that need it.
@@ -201,7 +202,7 @@ test("list, run and progress parts", async () => {
   expect(page.progress?.current).toBe(true);
   pages.push(page);
 
-  // 7. ended: the run is remembered as ended, cleared, and its origin dropped
+  // 7. ended: the run is remembered as ended, cleared, and its own origin dropped
   pr = applyProgress(page, recordProgress(page, { seq: 24, run: "n:2" }), ans({ state: "ended" }), 7000);
   expect(pr.cls).toBe("ended");
   expect(pr.run).toBeNull();
@@ -232,8 +233,9 @@ test("list, run and progress parts", async () => {
 });
 
 test("samples and elapsed origin", async () => {
-  const { SAMPLE_MAX, sampled, pressed, unpressed, opened, switched, record, apply, recordProgress, applyProgress } =
-    await import("../src/apply.ts");
+  const {
+    SAMPLE_MAX, sampled, pressed, unpressed, ended, opened, switched, record, apply, recordProgress, applyProgress,
+  } = await import("../src/apply.ts");
   type Page = ReturnType<typeof opened>;
 
   /** A RunPart of run `id` in `stage`, `done` of twenty through it. */
@@ -245,8 +247,9 @@ test("samples and elapsed origin", async () => {
     applyProgress(page, recordProgress(page, { seq, run }), ans(body), now).page;
   const ask = (page: Page, seq: number) => record(page, { seq, epoch: page.epoch, kind: "ask", part: "whole" });
   const fresh = () => opened({ project: "p", view: "ship", filter: null });
-  /** A screen answer for the chosen project naming `run`. */
-  const screen = (run: unknown) => ans({ status: "preparing", token: null, list_token: "L", run });
+  /** A screen answer for the chosen project naming `run`, applied at `now`. */
+  const scr = (page: Page, seq: number, run: unknown, now: number) =>
+    apply(page, ask(page, seq), ans({ status: "preparing", token: null, list_token: "L", run }), now).page;
 
   // A. Samples
   expect(SAMPLE_MAX).toBe(10);
@@ -302,7 +305,7 @@ test("samples and elapsed origin", async () => {
   // 7. a screen answer naming a run with no origin held is its first sight
   let c = fresh();
   seq = 1;
-  c = apply(c, ask(c, seq), screen(rp("n:3", "issues", 1)), 4000).page;
+  c = scr(c, seq, rp("n:3", "issues", 1), 4000);
   expect(c.origin).toEqual({ run: "n:3", at: 4000 });
   seq += 1;
   c = prog(c, seq, "n:3", { state: "running", run: rp("n:3", "issues", 2), elapsed: 300 }, 10000);
@@ -315,7 +318,7 @@ test("samples and elapsed origin", async () => {
   expect(c.progress).toBeNull();
   c = switched(c, { project: "p", view: "ship", filter: null }, 2);
   seq += 1;
-  c = apply(c, ask(c, seq), screen(rp("n:3", "issues", 3)), 20000).page;
+  c = scr(c, seq, rp("n:3", "issues", 3), 20000);
   expect(c.origin).toEqual({ run: "n:3", at: 20000 });
   seq += 1;
   c = prog(c, seq, "n:3", { state: "running", run: rp("n:3", "issues", 4), elapsed: 300 }, 21000);
@@ -324,23 +327,23 @@ test("samples and elapsed origin", async () => {
   // 9. another run seen with no end of the held one gets its own origin and its own samples
   expect(c.origin?.run).toBe("n:3");
   seq += 1;
-  c = apply(c, ask(c, seq), screen(rp("n:5", "issues", 0)), 23000).page;
+  c = scr(c, seq, rp("n:5", "issues", 0), 23000);
   expect(c.origin).toEqual({ run: "n:5", at: 23000 });
   seq += 1;
   c = prog(c, seq, "n:5", { state: "running", run: rp("n:5", "issues", 1), elapsed: 300 }, 24000);
   expect(c.progress?.elapsed).toBe(1);
   expect(c.progress?.samples.points).toEqual([{ at: 24000, done: 1 }]);
 
-  // 10. an end drops the origin; the ended run is never sighted again; a new run is
+  // 10. an end drops the ended run's own origin; that run is never sighted again; a new run is
   seq += 1;
   c = prog(c, seq, "n:5", { state: "ended" }, 25000);
   expect(c.origin).toBeNull();
   expect(c.endedRuns).toContain("n:5");
   seq += 1;
-  c = apply(c, ask(c, seq), screen(rp("n:5", "issues", 1)), 26000).page;
+  c = scr(c, seq, rp("n:5", "issues", 1), 26000);
   expect(c.origin).toBeNull();
   seq += 1;
-  c = apply(c, ask(c, seq), screen(rp("n:4", "issues", 0)), 30000).page;
+  c = scr(c, seq, rp("n:4", "issues", 0), 30000);
   expect(c.origin).toEqual({ run: "n:4", at: 30000 });
   seq += 1;
   c = prog(c, seq, "n:4", { state: "running", run: rp("n:4", "issues", 1), elapsed: 300 }, 32000);
@@ -349,4 +352,25 @@ test("samples and elapsed origin", async () => {
   // 11. an end for a send with no run keeps a press still awaiting its run
   const e = prog(pressed(fresh(), 1000), 1, null, { state: "ended" }, 2000);
   expect(e.origin).toEqual({ run: null, at: 1000 });
+
+  // D. A late end after a newer run's first sight
+  // 12. the late 'ended' of n:1 never takes away the origin n:2's first sight set
+  let d = scr(fresh(), 1, rp("n:1", "issues", 1), 25000);
+  expect(d.origin).toEqual({ run: "n:1", at: 25000 });
+  d = scr(d, 2, rp("n:2", "issues", 1), 31806);
+  expect(d.origin).toEqual({ run: "n:2", at: 31806 });
+  d = prog(d, 3, "n:1", { state: "ended" }, 33894);
+  expect(d.origin).toEqual({ run: "n:2", at: 31806 });
+  expect(d.endedRuns).toContain("n:1");
+  d = prog(d, 4, "n:2", { state: "running", run: rp("n:2", "issues", 2), elapsed: 0 }, 36609);
+  expect(d.progress?.elapsed).toBe(4.803);
+  expect(d.origin).toEqual({ run: "n:2", at: 31806 });
+
+  // 13. ended drops only the ended run's own origin
+  const at = (origin: { run: string | null; at: number } | null): Page => ({ ...fresh(), origin });
+  for (const origin of [null, { run: null, at: 1000 }, { run: "n:2", at: 0 }]) {
+    expect(ended(at(origin), null).origin).toEqual(origin);
+  }
+  expect(ended(at({ run: "n:2", at: 0 }), "n:2").origin).toBeNull();
+  expect(ended(at({ run: "n:2", at: 0 }), "n:1").origin).toEqual({ run: "n:2", at: 0 });
 });
