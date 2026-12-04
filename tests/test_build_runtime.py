@@ -71,18 +71,19 @@ def listens(port: int) -> bool:
 
 
 def mid_save_prelude(pending_name: str) -> str:
-    """Code run before the bootstrap: the process exits when a pending manifest is about to be rolled
-    forward over an existing manifest, so the pending manifest is written and never settled."""
+    """Code run before the bootstrap: the process exits when the manifest is about to be written while a
+    pending manifest stands beside it, so the pending manifest is written and never settled. The
+    running unit writes the manifest in place with Path.write_text and then unlinks the pending one."""
     return (
-        "import os as _o\n"
+        "import os as _o, pathlib as _p\n"
         "def _stop(real):\n"
-        "    def wrapped(src, dst, *a, **k):\n"
-        f"        if _o.path.basename(_o.fspath(src)) == {pending_name!r} and _o.path.exists(dst):\n"
+        "    def wrapped(self, *a, **k):\n"
+        f"        if self.name == 'manifest.json' and self.with_name({pending_name!r}).exists():\n"
         f"            _o._exit({KILLED_STATUS})\n"
-        "        return real(src, dst, *a, **k)\n"
+        "        return real(self, *a, **k)\n"
         "    return wrapped\n"
-        "_o.replace = _stop(_o.replace)\n"
-        "_o.rename = _stop(_o.rename)\n"
+        "_p.Path.write_text = _stop(_p.Path.write_text)\n"
+        "_p.Path.write_bytes = _stop(_p.Path.write_bytes)\n"
     )
 
 
@@ -180,7 +181,7 @@ def call(base: str, tool: str, args: dict) -> tuple[int, bytes, object]:
 
 def request_id(body: object) -> object:
     if isinstance(body, dict):
-        for field in ("request_id", "id"):
+        for field in ("message_id", "request_id", "id"):
             if field in body:
                 return body[field]
         created = body.get("created")
