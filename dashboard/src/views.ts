@@ -42,10 +42,7 @@ export function shownRun(page: Page): { run: RunPart; elapsed: number | null; cu
   const p = page.progress;
   if (p !== null && p.run !== null) return { run: p.run, elapsed: p.elapsed, current: p.current, progress: p };
   if (page.run === null) return null;
-  const shown = { run: page.run, elapsed: null, current: true } as { run: RunPart; elapsed: number | null; current: boolean; progress: Progress | null };
-  // progress is null here; kept out of the enumerable fields, as the run part alone carries no progress
-  Object.defineProperty(shown, "progress", { value: null, enumerable: false });
-  return shown;
+  return { run: page.run, elapsed: null, current: true, progress: null };
 }
 
 export const SAMPLES_MIN = 4;
