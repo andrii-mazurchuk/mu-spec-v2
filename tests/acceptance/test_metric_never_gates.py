@@ -1,16 +1,20 @@
-"""No measured value changes an admission: fork pairs differing only in a measurement are admitted alike (T-386).
+"""No measured value or recorded audit changes an admission, and no measure reads audits (T-615).
 
-A differential test: neither unit is imported by this process. The inputs come from S-484's
-acceptance_inputs fixture; each unit is started alone by S-410's start through the shared launch, on
-its own copy restored from the staged store, and reached only through S-484's call. The whole sequence
+A differential test: neither unit is imported by this process. The inputs come from S-519's
+acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
+its own copy restored from the staged store, and reached only through S-519's call. The whole sequence
 runs on the running unit first, every request it sends recorded; the unit is stopped, the copy
-restored, and the same requests, the same bytes, are sent in the same order to the rebuilt unit.
+restored, and the same requests, the same bytes, are sent in the same order to the rebuilt unit, so
+the store-wide issue identifiers each call allocates are the same on both. Answers are compared under
+N: a fork's name, its issue identifier, times of day and numbers inside the run's clock window masked.
 Modules under test are imported inside the test, so a module not yet written fails only the tests
 that need it.
 """
 
 import json
 import re
+import time
+import urllib.parse
 from pathlib import Path
 
 START_VARIANT = "hhhhhh"  # every value healthy, reached on HEALTHY_PORT
@@ -18,6 +22,7 @@ ACTOR = "metric-gate"
 ID = re.compile(r"^[IBAST]-\d+$")
 TIME = re.compile(rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?")
 ROUTE_TABLE = Path("dashboard") / "src" / "actions.ts"
+RATIFY_BODY: dict = {}  # what the running unit's page sends for its ratify action
 
 
 def decode(raw: bytes) -> object:
@@ -48,14 +53,43 @@ def admitted(status: int) -> bool:
     return 200 <= status < 300
 
 
-def N(fork: str, raw: bytes) -> bytes:
-    return TIME.sub(b"<time>", raw.replace(fork.encode("utf-8"), b"<fork>"))
+def query_text(value: object) -> str:
+    return json.dumps(value) if isinstance(value, (list, dict)) else str(value)
 
 
-def verdict(raw: bytes) -> tuple:
-    body = decode(raw)
-    body = body if isinstance(body, dict) else {}
-    return body.get("admitted"), body.get("error"), body.get("reason")
+class Norm:
+    """N for one run: the fork names and each fork's issue identifier, and the run's clock window."""
+
+    def __init__(self, issues: dict[str, str], window: tuple[float, float]):
+        self.issues, self.window = issues, window
+
+    def clocked(self, doc: object) -> object:
+        if isinstance(doc, dict):
+            return {k: self.clocked(v) for k, v in doc.items()}
+        if isinstance(doc, list):
+            return [self.clocked(v) for v in doc]
+        if isinstance(doc, (int, float)) and not isinstance(doc, bool) \
+                and self.window[0] - 1 <= doc <= self.window[1] + 1:
+            return "<clock>"
+        return doc
+
+    def __call__(self, fork: str, raw: bytes) -> bytes:
+        out = raw.replace(fork.encode("utf-8"), b"<fork>")
+        if fork in self.issues:
+            out = out.replace(self.issues[fork].encode("utf-8"), b"<iss>")
+        out = TIME.sub(b"<time>", out)
+        doc = decode(out)
+        if doc is None and out.strip() != b"null":
+            return out
+        return json.dumps(self.clocked(doc)).encode("utf-8")
+
+    def text(self, fork: str, value: object) -> object:
+        return self(fork, value.encode("utf-8")).decode("utf-8") if isinstance(value, str) else value
+
+    def verdict(self, fork: str, raw: bytes) -> tuple:
+        body = decode(raw)
+        body = body if isinstance(body, dict) else {}
+        return body.get("admitted"), self.text(fork, body.get("error")), self.text(fork, body.get("reason"))
 
 
 def new_ids(raw: bytes, spine: bytes) -> set[str]:
@@ -98,7 +132,9 @@ class Script:
         self.sent: list[tuple[str, str, object]] = []
         self.answers: list[tuple[int, bytes]] = []
         self.keys: dict[str, int] = {}
+        self.issues: dict[str, str] = {}  # fork -> J_fork
         self.judged: list[tuple[str, str, int, int]] = []  # (call name, fork, its spine read, the call)
+        self.reads: list[tuple[str, str, int]] = []  # (read name, fork, the call) for assertion 3
 
     def send(self, method: str, path: str, body: object) -> tuple[int, bytes]:
         answer = self.call(self.port, method, path, body)
@@ -118,7 +154,11 @@ class Script:
         path = self.fill(spec["path"], {p: str(args[p]) for p in params})
         rest = {k: v for k, v in args.items() if k not in params}
         method = spec["method"].upper()
-        return self.send(method, path, rest if rest or method != "GET" else None)
+        if method == "GET":
+            if rest:
+                path += "?" + urllib.parse.urlencode({k: query_text(v) for k, v in rest.items()})
+            return self.send(method, path, None)
+        return self.send(method, path, rest)
 
     def judge(self, label: str, fork: str, name: str, **args: object) -> tuple[int, bytes]:
         """One call of C or C2, after the fork's spine read its new ids are taken against."""
@@ -126,10 +166,15 @@ class Script:
         spine = len(self.answers) - 1
         if name == "ratify":
             method, pattern = self.ratify
-            answer = self.send(method, "/" + self.fill(pattern, {"project": fork}).lstrip("/"), {})
+            answer = self.send(method, "/" + self.fill(pattern, {"project": fork}).lstrip("/"), dict(RATIFY_BODY))
         else:
             answer = self.tool(name, fork, project=fork, **args)
         self.judged.append((label, fork, spine, len(self.answers) - 1))
+        return answer
+
+    def read(self, name: str, fork: str) -> tuple[int, bytes]:
+        answer = self.tool(name, fork, project=fork)
+        self.reads.append((name, fork, len(self.answers) - 1))
         return answer
 
     def fork(self, source: str, name: str) -> None:
@@ -140,8 +185,9 @@ class Script:
         assert admitted(status), f"fork_project {source} -> {name} answered {status}: {raw!r}"
 
 
-def run_running(script: Script) -> list[tuple[str, str]]:
+def run_running(script: Script, window: tuple[float, float]) -> list[tuple[str, str]]:
     """The whole sequence on the running unit, its preconditions asserted; the (lo, hi) fork pairs judged."""
+    N = Norm(script.issues, window)
     status, raw = script.tool("list_projects", "")
     assert status == 200, f"list_projects answered {status}: {raw!r}"
     projects = [p if isinstance(p, str) else p["name"] for p in listing(raw)]
@@ -159,22 +205,24 @@ def run_running(script: Script) -> list[tuple[str, str]]:
         s = first(spines[p], r"^S-\d+$")
         x = next(((n, ms) for n, ms in slices(spines[p]).items() if len(ms) >= 2), None)
         lo, hi = f"mg-lo-{i}", f"mg-hi-{i}"
-        js = {}
         for f in (lo, hi):
             script.fork(p, f)
+        for f in (lo, hi):
             status, raw = script.tool("raise_issue", f, project=f, target=e, kind="additive", claim="metric gate")
             assert admitted(status), f"raise_issue on {f} answered {status}: {raw!r}"
-            js[f] = first(raw, r"^iss-")
-        for scope_args in ({"outcome": "flagged", "issues": [js[hi]], "run_id": "mg-1"},
-                           {"outcome": "pass", "run_id": "mg-2"}):
+            j = first(raw, r"^iss-")
+            assert j is not None, f"raise_issue on {f} names no issue: {raw!r}"
+            script.issues[f] = j
+        for audit in ({"outcome": "flagged", "issues": [script.issues[hi]], "run_id": "mg-1"},
+                      {"outcome": "pass", "run_id": "mg-2"}):
             status, raw = script.tool("record_audit", hi, project=hi, scope=[e], layer="I",
-                                      questions=["metric gate?"], auditor=ACTOR, **scope_args)
+                                      questions=["metric gate?"], auditor=ACTOR, **audit)
             assert admitted(status), f"record_audit on {hi} answered {status}: {raw!r}"
-        insights = {f: script.tool("get_insights", f, project=f)[1] for f in (lo, hi)}
-        assert N(lo, insights[lo]) != N(hi, insights[hi]), f"the audits move no insight of {p}"
+        events = {f: script.tool("list_events", f, project=f)[1] for f in (lo, hi)}
+        assert N(lo, events[lo]) != N(hi, events[hi]), f"the audits leave no event on the fork of {p}"
 
         for f in (lo, hi):
-            j = js[f]
+            j = script.issues[f]
             status, raw = script.judge("c1", f, "submit_amendment", in_response_to=j, entries=[
                 {"layer": "I", "title": "metric gate refused", "derives_from": ["S-999999"]}])
             assert not admitted(status), f"c1 admitted on {f}: {raw!r}"
@@ -185,6 +233,9 @@ def run_running(script: Script) -> list[tuple[str, str]]:
                 script.judge("c3", f, "split_slice", slice=x[0], into="mg-split", members=[x[1][0]])
                 split_sent = True
             script.judge("c4", f, "declare_module", path="mg/x.py", implements=[s] if s else [])
+        for f in (lo, hi):
+            script.read("get_insights", f)
+            script.read("get_units", f)
         pairs.append((lo, hi))
     assert split_sent, "no acceptance project lists a slice with two members"
 
@@ -210,7 +261,7 @@ def run_running(script: Script) -> list[tuple[str, str]]:
     for f in ("mg-one", "mg-many"):
         script.fork("mg-g", f)
     s_one, s_many = {"one": [ba, bb]}, {"one": [ba], "two": [bb]}
-    scores = [script.tool("score_slicing", "mg-g", project="mg-g", proposal=s) for s in (s_one, s_many)]
+    scores = [script.tool("score_slicing", "mg-g", project="mg-g", proposal=s)[1] for s in (s_one, s_many)]
     assert scores[0] != scores[1], f"the two slicings score alike: {scores!r}"
     for f, s in (("mg-one", s_one), ("mg-many", s_many)):
         status, raw = script.tool("submit_proposal", f, project=f, proposal=s)
@@ -225,16 +276,15 @@ def run_running(script: Script) -> list[tuple[str, str]]:
 
 
 def test_measured_value_never_changes_admission(request, tmp_path):
-    # S-484's session fixture, looked up in the test after its conftest is imported: a conftest
+    # S-519's session fixture, looked up in the test after its conftest is imported: a conftest
     # not yet written then fails this test as a missing module, not its setup.
     from tests.acceptance.conftest import call, fill
 
     inputs = request.getfixturevalue("acceptance_inputs")
 
     from startcheck.ownenv import own_env
-    from unitcheck.session import open_session
-
     from startcheck.runner import UnitCommand, restore, start, stop
+    from unitcheck.session import open_session
 
     ratify = ratify_route(inputs.rebuilt_install)
     root = tmp_path / "check"
@@ -245,25 +295,34 @@ def test_measured_value_never_changes_admission(request, tmp_path):
     def started(label, install):
         restore(str(root), inputs.staged_store, inputs.pristine_prompts)
         unit = start(UnitCommand(label, install), START_VARIANT, str(root), env, session.launcher())
-        assert unit.outcome == "listening" and unit.port is not None, (label, unit.outcome, unit.stderr)
+        if unit.outcome != "listening" or unit.port is None:
+            stop(unit)
+            raise AssertionError((label, unit.outcome, unit.stderr))
         return unit
 
     try:
+        # the running unit: its window spans the whole run, so it is closed only after the stop
+        w0 = time.time()
         unit = started("running", inputs.running_install)
+        window = [w0, float("inf")]
         try:
             script = Script(call, fill, unit.port, ratify)
-            pairs = run_running(script)
+            pairs = run_running(script, window)
         finally:
             stop(unit)
+        window[1] = time.time()
+        w0 = time.time()
         unit = started("rebuilt", inputs.rebuilt_install)
         try:
             rebuilt = [call(unit.port, method, path, body) for method, path, body in script.sent]
         finally:
             stop(unit)
+        rebuilt_window = (w0, time.time())
     finally:
         session.close()
 
     running = script.answers
+    n_run, n_reb = Norm(script.issues, (window[0], window[1])), Norm(script.issues, rebuilt_window)
     judged = {(label, fork): (spine, at) for label, fork, spine, at in script.judged}
     differs = []
     # 1. the two forks of each pair answer each call alike on the rebuilt unit
@@ -272,12 +331,24 @@ def test_measured_value_never_changes_admission(request, tmp_path):
             if (label, a) not in judged:
                 continue
             (sa, ca), (sb, cb) = judged[(label, a)], judged[(label, b)]
-            seen = [(rebuilt[c][0], verdict(rebuilt[c][1]), new_ids(rebuilt[c][1], rebuilt[s][1]))
-                    for s, c in ((sa, ca), (sb, cb))]
+            seen = [(rebuilt[c][0], n_reb.verdict(f, rebuilt[c][1]), new_ids(rebuilt[c][1], rebuilt[s][1]))
+                    for f, s, c in ((a, sa, ca), (b, sb, cb))]
             if seen[0] != seen[1]:
                 differs.append(("pair", label, a, b, rebuilt[ca], rebuilt[cb]))
     # 2. each call answers as on the running unit
     for (label, fork), (_, at) in judged.items():
-        if (rebuilt[at][0], N(fork, rebuilt[at][1])) != (running[at][0], N(fork, running[at][1])):
+        if (rebuilt[at][0], n_reb(fork, rebuilt[at][1])) != (running[at][0], n_run(fork, running[at][1])):
             differs.append(("running", label, fork, running[at], rebuilt[at]))
+    # 3. the audit pair's insights and units reads are equal between its forks, and equal the running unit's
+    reads = {(name, fork): at for name, fork, at in script.reads}
+    for a, b in pairs:
+        for name in ("get_insights", "get_units"):
+            if (name, a) not in reads:
+                continue
+            ra, rb = reads[(name, a)], reads[(name, b)]
+            if n_reb(a, rebuilt[ra][1]) != n_reb(b, rebuilt[rb][1]):
+                differs.append(("audits", name, a, b, rebuilt[ra], rebuilt[rb]))
+            for f, at in ((a, ra), (b, rb)):
+                if (rebuilt[at][0], n_reb(f, rebuilt[at][1])) != (running[at][0], n_run(f, running[at][1])):
+                    differs.append(("running", name, f, running[at], rebuilt[at]))
     assert differs == [], differs
