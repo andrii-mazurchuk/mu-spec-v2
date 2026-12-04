@@ -1,4 +1,4 @@
-"""mu_spec.ship.part: the Ship part, its background runs, delegated Ship and its reads (T-432..T-435, T-603..T-605).
+"""mu_spec.ship.part: the Ship part, its background runs, delegated Ship and its reads (T-432, T-435, T-603, T-604, T-624..T-626).
 
 A run with lines ends outcome commit, note, its one ending event, finish, end, and no run's end records
 a change line; a failed append ends it failed with one ship_failed record; the person's build check,
@@ -92,11 +92,32 @@ def busy_text(project, run_id):
     return f"an emission for '{project}' is already running (run {run_id})"
 
 
+def github_response(status, answer, reason_phrase="", headers=None):
+    """A full GitHubResponse (S-547): raw the answer as JSON text, b'' and body None when there is none."""
+    from mu_spec.github import GitHubResponse
+
+    raw = b"" if answer is None else json.dumps(answer).encode("utf-8")
+    return GitHubResponse(status=status, reason_phrase=reason_phrase, raw=raw, body=answer,
+                          headers={k.lower(): v for k, v in (headers or {}).items()})
+
+
+def check_fake_answer(status, answer):
+    """The fake client's answer to a scripted (status, answer) is a GitHubResponse with raw and body alike."""
+    from mu_spec.github import GitHubResponse
+
+    got = FakeClient(lambda method, path, body: (status, answer)).request("GET", "/user")
+    assert isinstance(got, GitHubResponse)
+    assert got.status == status
+    assert got.reason_phrase == ""
+    assert got.headers == {}
+    assert json.loads(got.raw) == got.body == answer
+
+
 class FakeClient:
     """A GitHubClient stand-in: request() records each call and answers from respond(method, path, body).
 
     A (method, path) in hold is held on its first arrival until release() (paths compared without their
-    leading '/'); answers are (status, body).
+    leading '/'); answers are (status, body), body None for none, each given back as a full GitHubResponse.
     """
 
     def __init__(self, respond=None, hold=()):
@@ -109,8 +130,6 @@ class FakeClient:
         self._release = threading.Event()
 
     def request(self, method, path, body=None):
-        from mu_spec.github import GitHubResponse
-
         key = (method, path.lstrip("/"))
         with self._lock:
             self.requests.append((method, path, body))
@@ -121,7 +140,7 @@ class FakeClient:
             self.arrived.set()
             assert self._release.wait(HOLD_WINDOW_S), f"held {method} {path} was never released"
         status, answer = self.respond(method, path, body)
-        return GitHubResponse(status=status, body=answer, headers={})
+        return github_response(status, answer)
 
     def release(self, respond=None):
         if respond is not None:
@@ -522,6 +541,7 @@ def test_identity_learning():
     from mu_spec.ship.access import Identity
     from mu_spec.ship.part import build_ship
 
+    check_fake_answer(200, {"login": "octo", "type": "User"})
     rt = fake_runtime([])
 
     # 1. a fresh part knows no login and sends nothing for it
@@ -558,7 +578,7 @@ def test_identity_learning():
     assert client.count("GET", "/user") == 0
 
     # 5. a refused token leaves nothing known, and the next learning tries again
-    client = FakeClient(lambda method, path, body: (401, {"message": "Bad credentials"}))
+    client = FakeClient(lambda method, path, body: (401, None))
     other = build_ship(client)
     other.learn_identity(rt)
     wait_until(lambda: client.count("GET", "/user") == 1, 5.0, "GET /user was not sent")
@@ -675,15 +695,16 @@ def test_busy_outcome_and_interim_write(tmp_path, monkeypatch):
 
     from mu_spec.ship import part as ship_part
 
+    check_fake_answer(201, {"number": 5, "id": 50})
+
     def respond(method, path, body):
         p = path.lstrip("/")
         if (method, p) == ("GET", "repos/o/r"):
-            return 200, {"full_name": "o/r", "permissions": {"push": True}}
+            return 200, {"permissions": {"push": True}}
         if method == "GET" and p.startswith("repos/o/r/issues?"):
             return 200, []
         if (method, p) == ("POST", "repos/o/r/issues"):
-            body = body or {}
-            return 201, gh_issue(5, body.get("labels", ()), body.get("title", ""), body.get("body", ""))
+            return 201, {"number": 5, "id": 50, "html_url": "https://github.com/o/r/issues/5", "state": "open"}
         if m := re.match(r"^repos/o/r/issues/(\d+)$", p):
             return 200, gh_issue(int(m.group(1)))
         return 200, []
@@ -992,6 +1013,8 @@ def test_ship_read_and_members(tmp_path, monkeypatch):
 
     from mu_spec.ship import part as ship_part
 
+    check_fake_answer(200, {"login": "octo", "type": "User"})
+
     # 1. the declared members and the re-exports
     client = FakeClient(hold=(("GET", "/user"),))
     part = build_ship(client)
@@ -1128,7 +1151,7 @@ def check_get_emission(tmp_path, monkeypatch):
     doc = {"project": "p", "slices": {}, "allocation": {}, "modules": {}, "repo": "o/r", "labels": [],
            "pickup": []}
     # every request refused, so the real part never learns a login between the two reads
-    client = FakeClient(lambda method, path, body: (401, {"message": "Bad credentials"}))
+    client = FakeClient(lambda method, path, body: (401, None))
     rt4 = real_runtime(tmp_path, monkeypatch, client, doc=doc)
     P3 = rt4.ship
     assert P3.identity() is None
