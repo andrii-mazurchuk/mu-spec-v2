@@ -167,7 +167,7 @@ def call(base: str, tool: str, args: dict) -> tuple[int, bytes, object]:
 
 def request_id(body: object) -> object:
     if isinstance(body, dict):
-        for field in ("request_id", "id"):
+        for field in ("message_id", "request_id", "id"):
             if field in body:
                 return body[field]
         created = body.get("created")
