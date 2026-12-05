@@ -185,7 +185,10 @@ class _Facts:
         return retired_citations(state, cut)
 
     def ticket_payloads(self, state: ProjectRecord, cut: Mapping) -> Mapping[str, Mapping]:
-        return {key: work_unit_answer(state, cut, key) for key in cut.get("members") or ()}
+        members = cut.get("members")
+        if members is None:
+            members = [u["key"] for u in cut.get("units") or ()]
+        return {key: work_unit_answer(state, cut, key) for key in members}
 
     def retired_map(self, state: ProjectRecord) -> Mapping[str, str]:
         return retired_map(view_of(state))
