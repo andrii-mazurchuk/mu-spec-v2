@@ -1,4 +1,4 @@
-"""One project's writer: a FIFO worker that checks against committed state, then commits (S-602).
+"""One project's writer: a FIFO worker that checks against committed state, then commits (S-640).
 
 Each ProjectWriter owns one queue and one worker thread; every write, dry run and snapshot of its
 project is one job on that queue, handled one at a time in arrival order. A job is one of three
@@ -11,7 +11,8 @@ store-root lines (inbox, issue log) in order, records the events, appends an adm
 key line and then the change-log line. A turn allocating an issue identifier runs up to its
 store-root lines under the store-wide issue hold. A failed manifest, stored-file, lines, store-root
 or key-line write reaches the caller of submit; a failed lifecycle-log append is swallowed and its
-record dropped.
+record dropped. A refused call that is not a dry run writes nothing and records only what the
+handler's refusal_log_records names for it, after the issue hold has been left.
 """
 
 from __future__ import annotations
@@ -97,6 +98,7 @@ NO_APPENDS: Mapping[str, tuple[Mapping[str, object], ...]] = types.MappingProxyT
 INBOX_FILE = "inbox"     # the request inbox (store.append_inbox)
 ISSUES_FILE = "issues"   # the store-wide issue log (store.append_issues)
 ROOT_FILES: tuple[str, ...] = (INBOX_FILE, ISSUES_FILE)
+REFUSAL_RECORDS = "refusal_log_records"   # the optional WriteHandler method the refusal path reads
 
 
 @dataclass(frozen=True)
@@ -150,6 +152,16 @@ class WriteHandler(Protocol):
     def recast_dry(self, result: Built | Refused) -> Outcome: ...
 
     # optional: allocates_issue = True for a handler whose build allocates a new issue identifier
+    # optional: refusal_log_records(call, refused, at) -> tuple[LogRecord, ...], read by REFUSAL_RECORDS
+
+
+@dataclass(frozen=True)
+class _Refusal:
+    """A refused job that is not a dry run: its answer, and what the handler's records are made from."""
+
+    outcome: Outcome
+    refused: Refused
+    at: datetime.datetime
 
 
 class _Job:
@@ -261,6 +273,12 @@ class ProjectWriter:
             landed = self._land(call, handler)
         if isinstance(landed, Outcome):
             return landed
+        if isinstance(landed, _Refusal):
+            # the handler's records for this refusal, once the issue hold has been left
+            refusal_records = getattr(handler, REFUSAL_RECORDS, None)
+            if refusal_records is not None:
+                self._record(refusal_records(call, landed.refused, landed.at))
+            return landed.outcome
         kind, built, at = landed
         records = handler.log_records(call, built, at)
         self._record([r for r in records if r.kind != MUTATION_KIND])
@@ -269,8 +287,9 @@ class ProjectWriter:
         self._record([r for r in records if r.kind == MUTATION_KIND])
         return Outcome(built.status, built.body)
 
-    def _land(self, call: WriteCall, handler: WriteHandler) -> Outcome | tuple[str, Built, datetime.datetime]:
-        """Steps 1 to 6b: an Outcome when the job ends early, else the kind of turn landed."""
+    def _land(self, call: WriteCall,
+              handler: WriteHandler) -> Outcome | _Refusal | tuple[str, Built, datetime.datetime]:
+        """Steps 1 to 6b: an Outcome or a _Refusal when the job ends early, else the kind of turn landed."""
         project, store = self._project, self._store
         at = self._clock.now()
         state = store.read(project)
@@ -289,7 +308,7 @@ class ProjectWriter:
         except Refused as r:
             if call.dry_run:
                 return handler.recast_dry(r)
-            return Outcome(r.status, refusal_body(r))
+            return _Refusal(Outcome(r.status, refusal_body(r)), r, at)
         kind = self._kind(call, state, doc, built)
         if call.dry_run:
             return handler.recast_dry(built)
