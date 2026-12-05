@@ -1,9 +1,11 @@
-"""mu_spec.docs: the two docs tools answer from the install alone (T-581).
+"""mu_spec.docs: the two docs tools answer from the install alone (T-631).
 
-list_docs and get_doc give the same answer for any store and working directory, find every
-DOC_ORDER page through the runtime's InstallAssets, refuse an unknown name or a page the install
-lacks NO_DOCUMENT, and never read the store, the registry or the Ship part. Modules under test are
-imported inside the test, so a module not yet written fails only the tests that need it.
+The six shipped pages sit at their declared paths under DOCS_DIR, nothing else does, and the
+.gitattributes line keeps their bytes. list_docs and get_doc give the same answer for any store and
+working directory, list the pages in the running unit's sorted-name order, read each page through
+the runtime's InstallAssets at page_path(relpath), refuse an unknown name or a page whose exact path
+the install lacks NO_DOCUMENT, and never read the store, the registry or the Ship part. Modules under
+test are imported inside the test, so a module not yet written fails only the tests that need it.
 """
 
 import ast
@@ -112,70 +114,110 @@ def forbidden_loads(source: str) -> list[str]:
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr in FORBIDDEN]
 
 
-def answer(o) -> tuple:
-    return o.status, plain(o.body)
+def assert_refused(o, name: str) -> None:
+    """o is the JSON NO_DOCUMENT 404 for name, with no raw bytes."""
+    from mu_spec.refusals import CATALOGUE
+
+    assert o.status == 404, (name, o)
+    assert o.raw is None, (name, o)
+    assert plain(o.body) == {"error": CATALOGUE["NO_DOCUMENT"].template.format(name=name)}, (name, o)
 
 
 def test_docs_from_install_only(tmp_path, monkeypatch):
-    from mu_spec.docs import DOC_ORDER, DOC_TOOLS, DOCS_DIR, get_doc, list_docs
-
-    from mu_spec.refusals import CATALOGUE
+    from mu_spec.docs import (
+        DOC_ORDER,
+        DOC_PAGES,
+        DOC_TOOLS,
+        DOC_TYPE,
+        DOCS_ATTRIBUTES_LINE,
+        DOCS_DIR,
+        get_doc,
+        list_docs,
+        page_path,
+    )
 
     key = name_key()
+    PKG = pathlib.Path(importlib.util.find_spec("mu_spec").origin).parent
+    REPO = PKG.parent
 
     rtA = runtime_over(tmp_path / "a", monkeypatch)
     rtB = runtime_over(tmp_path / "b", monkeypatch)
     create(rtB, "p")
 
     W = tmp_path / "w"
-    for n in DOC_ORDER:
-        for decoy in (W / DOCS_DIR / n, W / DOCS_DIR / f"{n}.md"):
-            decoy.parent.mkdir(parents=True, exist_ok=True)
-            decoy.write_bytes(b"WRONG")
+    for _, r in DOC_PAGES:
+        decoy = W / page_path(r)
+        decoy.parent.mkdir(parents=True, exist_ok=True)
+        decoy.write_bytes(b"WRONG")
 
     rtA2 = dataclasses.replace(rtA, store=Boom(), registry=Boom(), ship=Boom())
-    first = DOC_ORDER[0]
+    first, first_rel = DOC_PAGES[0]
+    HIDDEN = page_path(first_rel)
 
     class StubAssets:
-        """rtA's assets, but first's page missing from the install."""
+        """rtA's assets, but the one path HIDDEN missing from the install (plain string equality)."""
 
         def read(self, rel):
-            p = pathlib.PurePosixPath(rel.replace("\\", "/"))
-            if p.parent == pathlib.PurePosixPath(DOCS_DIR.replace("\\", "/")) and first in (p.name, p.stem):
+            if rel == HIDDEN:
                 return None
             return rtA.assets.read(rel)
 
-    rtA3 = dataclasses.replace(rtA2, assets=StubAssets())
+    SA = StubAssets()
+    rtA3 = dataclasses.replace(rtA2, assets=SA)
 
     # 1. the declarations
     assert dict(DOC_TOOLS) == {"list_docs": "list_docs", "get_doc": "get_doc"}
-    assert len(DOC_ORDER) >= 1
-    assert len(set(DOC_ORDER)) == len(DOC_ORDER), DOC_ORDER
+    assert DOCS_DIR == "docs_pages"
+    assert [r for _, r in DOC_PAGES] == ["CLAUDE.md", "CONTEXT.md", "docs/DESIGN.md", "README.md",
+                                         "docs/TICKETS.md", "UNIT_CONTRACT.md"]
+    assert DOC_ORDER == tuple(n for n, _ in DOC_PAGES) == (
+        "claude", "context", "design", "readme", "tickets", "unit_contract")
+    assert DOC_ORDER == tuple(sorted(DOC_ORDER))
+    for n, r in DOC_PAGES:
+        assert n == pathlib.PurePosixPath(r).stem.lower(), (n, r)
+        assert page_path(r) == "docs_pages/" + r, r
+    assert first == "claude" and HIDDEN == "docs_pages/CLAUDE.md"
+    assert DOCS_ATTRIBUTES_LINE == "mu_spec/docs_pages/** binary"
 
-    # 2. the same answers over an empty store with no store parts, and over a store with a project,
-    # from a working directory holding decoy pages
+    # 2. the shipped layout: exactly the six pages under DOCS_DIR, readable through the assets, and
+    # the .gitattributes line keeping their bytes
+    shipped = {p.relative_to(PKG).as_posix() for p in (PKG / DOCS_DIR).rglob("*") if p.is_file()}
+    assert shipped == {page_path(r) for _, r in DOC_PAGES}, shipped
+    assert not [p for p in shipped if p.endswith(".py")], shipped
+    for _, r in DOC_PAGES:
+        assert rtA.assets.read(page_path(r)) is not None, r
+    attributes = (REPO / ".gitattributes").read_bytes().decode("utf-8").split("\n")
+    assert DOCS_ATTRIBUTES_LINE in [line.removesuffix("\r") for line in attributes], attributes
+
+    # 3. the same answers over an empty store with no store parts, and over a store with a project,
+    # from a working directory holding a decoy at every exact page path
     monkeypatch.chdir(W)
     l2 = list_docs(rtA2, {})
     assert l2.status == 200, l2
     assert plain(l2.body) == plain(list_docs(rtB, {}).body)
+    listed = json.dumps(plain(l2.body))
+    at = [listed.find(json.dumps(n)) for n in DOC_ORDER]
+    assert -1 not in at and at == sorted(at) and len(set(at)) == len(at), (listed, at)
     for n in DOC_ORDER:
         g = get_doc(rtA2, {key: n})
         assert g.status == 200, (n, g)
-        assert plain(g.body) == plain(get_doc(rtB, {key: n}).body), n
-        assert b"WRONG" not in json.dumps(plain(g.body)).encode(), (n, g)
+        assert g.raw is not None, (n, g)
+        assert g.content_type == DOC_TYPE, (n, g)
+        assert g.raw == get_doc(rtB, {key: n}).raw, n
+        assert b"WRONG" not in g.raw, (n, g)
 
-    # 3. an unknown name
-    assert answer(get_doc(rtA2, {key: UNKNOWN_NAME})) == (
-        404, {"error": CATALOGUE["NO_DOCUMENT"].template.format(name=UNKNOWN_NAME)})
+    # 4. an unknown name
+    assert_refused(get_doc(rtA2, {key: UNKNOWN_NAME}), UNKNOWN_NAME)
 
-    # 4. a listed page the install lacks, read through the assets at call time
-    assert answer(get_doc(rtA3, {key: first})) == (
-        404, {"error": CATALOGUE["NO_DOCUMENT"].template.format(name=first)})
+    # 5. a listed page whose exact path the install lacks, read through the assets at call time
+    assert SA.read(HIDDEN) is None
+    assert SA.read(page_path(DOC_PAGES[1][1])) is not None
+    assert_refused(get_doc(rtA3, {key: first}), first)
     for n in DOC_ORDER[1:]:
         g = get_doc(rtA3, {key: n})
         assert g.status == 200, (n, g)
 
-    # 5. by AST, the module reads no store, registry or ship attribute
+    # 6. by AST, the module reads no store, registry or ship attribute
     assert forbidden_loads("def f(rt): return rt.store") == ["line 1: .store"]
     spec = importlib.util.find_spec("mu_spec.docs")
     assert spec is not None and spec.origin is not None
