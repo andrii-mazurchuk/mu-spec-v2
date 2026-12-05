@@ -1,9 +1,10 @@
-"""The one port of the running unit's graph, gate, slice-structure and wave engine (S-634).
+"""The one port of the running unit's graph, gate, slice-structure and wave engine (S-635).
 
 Pure functions over a GraphView: the project's stored entries in the running unit's load order, its
 slices and its declared modules, taken from a committed ProjectRecord (view_of) or a candidate built
 from one (with_entries, split_view). Each answers what the running unit's graph, gates, body,
-slice_gates and waves modules, and its storage write's module repointing, answer for the same stored
+slice_gates and waves modules, its live-identifier listing and retired map, and its storage write's
+module repointing, answer for the same stored
 facts at 5556b7f: the same fields, finding kinds, detail texts and order. Findings are returned as
 data and never raised; the handler that reads them refuses at its place in its CheckOrder. Nothing
 here reads a clock, the environment, a file or a log, and no mu_spec module is imported but
@@ -1398,6 +1399,26 @@ def gates_delta(before: Mapping[str, object], after: Mapping[str, object]) -> Ma
     }
 
 
+# -- live and retired identifiers (the running unit's cut and Ship reads) ---------------------------
+
+
+def live_ids(view: GraphView, layer: str) -> tuple[str, ...]:
+    """Every live entry's id at layer, in spine order: the list CUT_NO_MODULES names as unimplemented."""
+    return tuple(str(e.id) for e in Graph(view)._entries() if e.id.layer == layer)
+
+
+def retired_map(view: GraphView) -> Mapping[str, str]:
+    """Every superseded id -> the live end of its supersession chain, in spine order; a chain that ends
+    in no live entry (a dead end) is left out."""
+    graph = Graph(view)
+    out: dict[str, str] = {}
+    for old in sorted(graph._superseded, key=_sort_key):
+        end = _live_successor(graph, old)
+        if end in graph:
+            out[str(old)] = str(end)
+    return out
+
+
 # -- an amendment's facts (the running unit's service._submit_amendment) ----------------------------
 
 
@@ -1529,6 +1550,10 @@ def same_wave_edges(before: GraphView, created: Sequence[Mapping[str, object]], 
 
 GRAPH_NAMES: tuple[str, ...] = (
     'GraphView', 'view_of', 'with_entries', 'split_view', 'Graph', 'tests_of_dependents', 'supersession_facts',
-    'repoint_modules', 'new_edge_findings', 'slice_findings', 'gate_report', 'gates_delta', 'waves', 'same_wave_edges',
+    'repoint_modules', 'new_edge_findings', 'slice_findings', 'gate_report', 'gates_delta', 'live_ids', 'retired_map',
+    'waves', 'same_wave_edges',
 )
-GRAPH_CALLERS: tuple[str, ...] = ('mu_spec.writes.amendments', 'mu_spec.writes.slices', 'mu_spec.reads.graph', 'mu_spec.reads.units')
+GRAPH_CALLERS: tuple[str, ...] = (
+    'mu_spec.writes.amendments', 'mu_spec.writes.slices', 'mu_spec.reads.graph', 'mu_spec.reads.units',
+    'mu_spec.rules.units',
+)
