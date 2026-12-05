@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from types import MappingProxyType
+from urllib.parse import unquote
 
 from mu_spec.refusals import Refused, refusal_body, refuse
 from mu_spec.registry import Runtime
@@ -93,11 +94,14 @@ def list_docs(runtime: Runtime, args: Mapping[str, object]) -> Outcome:
 
 
 def get_doc(runtime: Runtime, args: Mapping[str, object]) -> Outcome:
-    # the running unit looks the name up lowercased and names it in its refusal as given
+    # the running unit percent-decodes the name, looks it up lowercased and names it in its refusal
+    # as received
     name = args.get("name")
     text = None
-    if isinstance(name, str) and name.lower() in _RELPATHS:
-        text = _text(runtime, name.lower())
+    if isinstance(name, str):
+        key = unquote(name).lower()
+        if key in _RELPATHS:
+            text = _text(runtime, key)
     if text is None:
         try:
             refuse("NO_DOCUMENT", name=name)
