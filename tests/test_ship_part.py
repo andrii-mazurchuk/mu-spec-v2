@@ -1,9 +1,9 @@
-"""mu_spec.ship.part: the Ship part, its background runs, delegated Ship and its reads (T-432, T-435, T-603, T-604, T-624..T-626).
+"""mu_spec.ship.part: the Ship part, its background runs, delegated Ship and its reads (T-432, T-435, T-603, T-604, T-624, T-625, T-644).
 
 A run with lines ends outcome commit, note, its one ending event, finish, end, and no run's end records
 a change line; a failed append ends it failed with one ship_failed record; the person's build check,
 the login learning, at most one run per project, delegated Ship's refusals and its lines-turn cut,
-ship_read over the real part and over a read-only stand-in, the three Ship tools and get_emission. GitHub is a fake client recording every request; no request leaves the process.
+ship_read over the real part and over a read-only stand-in, the three Ship tools and get_emission's key layout with and without a run. GitHub is a fake client recording every request; no request leaves the process.
 Modules under test are imported inside the test, so a module not yet written fails only the tests
 that need it.
 """
@@ -1141,29 +1141,42 @@ def test_ship_read_and_members(tmp_path, monkeypatch):
     assert called_rt is rt3
     assert called_args is args
 
-    # 8. get_emission over a real runtime, and the same answer on a read-only stand-in
+    # 8. get_emission over a real runtime: its key layout with and without a run, and the same answer on
+    # a read-only stand-in
     check_get_emission(tmp_path, monkeypatch)
 
 
 def check_get_emission(tmp_path, monkeypatch):
-    from mu_spec.ship.part import get_emission, serving_commit_of
+    from mu_spec.ship.part import EMISSION_HEAD, EMISSION_TAIL, get_emission, serving_commit_of
+    from mu_spec.ship.plan import PlanOutcome
+
+    from mu_spec.ship import part as ship_part
 
     doc = {"project": "p", "slices": {}, "allocation": {}, "modules": {}, "repo": "o/r", "labels": [],
            "pickup": []}
-    # every request refused, so the real part never learns a login between the two reads
+    # every request refused, so the real part never learns a login between the reads
     client = FakeClient(lambda method, path, body: (401, None))
     rt4 = real_runtime(tmp_path, monkeypatch, client, doc=doc)
     P3 = rt4.ship
     assert P3.identity() is None
+    assert EMISSION_HEAD == ("project", "running")
+    assert EMISSION_TAIL == ("cut_seq", "already", "shipped", "unassigned_tests", "undeclared_test_paths",
+                             "token", "identity", "emissions", "build")
 
+    # a. an unknown project
     o = get_emission(rt4, {"project": "nope"})
     assert (o.status, dict(o.body)) == (404, {"error": "unknown project 'nope'"})
 
+    # b. no run in this process: the head then the tail, no run field at all
     o = get_emission(rt4, {"project": "p"})
     assert o.status == 200, o
-    assert o.body["run"] is None
+    assert list(o.body) == list(EMISSION_HEAD) + list(EMISSION_TAIL)
+    for absent in ("run", "run_id", "phase"):
+        assert absent not in o.body, absent
+    assert o.body["running"] is False
     assert o.body["identity"] is None
     assert o.body["build"] == serving_commit_of(rt4) == P3.facts.serving_commit(rt4)
+    assert list(o.body)[-1] == "build"
 
     asked = []
 
@@ -1179,8 +1192,35 @@ def check_get_emission(tmp_path, monkeypatch):
                 asked.append(name)
             raise AttributeError(name)
 
+    # c. the same answer on a read-only stand-in, no other member read
     rt5 = dataclasses.replace(rt4, ship=Stand())
     o5 = get_emission(rt5, {"project": "p"})
     assert o5.status == o.status
     assert json.dumps(o5.body) == json.dumps(o.body)
     assert asked == []
+
+    # d. a run held: the run view's fields after its own 'running', between the head and the tail
+    held = threading.Event()
+
+    def held_plan(*a, **k):
+        assert held.wait(HOLD_WINDOW_S), "the held plan was never released"
+        return PlanOutcome({"emitted": False, "project": "p", "repo": "o/r", "reason": "r"}, ())
+
+    monkeypatch.setattr(ship_part, "ship_plan", held_plan)
+    try:
+        a = P3.press_ship(rt4, "p", {})
+        assert a.status == 202, a
+        h = get_emission(rt4, {"project": "p"})
+        v = P3.run_view("p")
+        assert h.status == 200, h
+        assert v is not None and v["running"] is True, v
+        assert next(iter(v)) == "running", list(v)
+        assert list(h.body) == ["project", "running"] + list(v)[1:] + list(EMISSION_TAIL)
+        assert h.body["running"] is True
+        assert h.body["run_id"] == v["run_id"]
+        assert h.body["phase"] == "running"
+        assert "run" not in h.body
+        assert h.body["shipped"] is None
+    finally:
+        held.set()
+    wait_ended(P3, "p")
