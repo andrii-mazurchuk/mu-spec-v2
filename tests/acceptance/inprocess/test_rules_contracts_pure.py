@@ -1,5 +1,5 @@
 """The contract-check engine's functions are pure over every project of a restored acceptance copy,
-gated on soundness and keyed by the live units (T-637).
+gated on soundness and keyed by the live units, each mapped to its preview ticket's contract (T-651).
 
 An in-process check over the stored copy (S-519's second kind): it runs only the rebuilt package, in
 the test process, which the subtree's rebuilt_package fixture checks is imported from the rebuilt
@@ -53,10 +53,10 @@ class FakeGitHub:
 
 def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypatch):
     from mu_spec.rules.contracts import (
-        contract_of,
         contracts,
         keyed_by_lineage,
-        render_ticket,
+        preview_contract,
+        preview_ticket,
         shipped_units,
         would_ship,
     )
@@ -114,7 +114,7 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
             raise AssertionError(f"a contracts function called {name}{args!r}")
         return raised
 
-    sound_projects, unsound, shipped, no_cut = [], [], [], []
+    sound_projects, sound_with_live, unsound, shipped, no_cut = [], [], [], [], []
     for p in projects:
         record = rt.store.read(p)
         with monkeypatch.context() as m:
@@ -156,11 +156,16 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
                 else:
                     assert ws is None, (p, plain(ws))
 
-                # 5. every live unit's ticket and contract
+                # 5. every live unit's ticket and contract, and contracts maps it to that contract
                 for k in sorted(live):
-                    a = work_unit_answer(record, rc, k)
-                    t = twice(render_ticket, record, a)
-                    assert isinstance(twice(contract_of, t), str), (p, k)
+                    a = work_unit_answer(record, resolved_cut(record), k)
+                    t = twice(preview_ticket, record, a)
+                    pc = twice(preview_contract, t)
+                    assert isinstance(pc, str), (p, k, type(pc))
+                    if c is not None:
+                        assert pc == c[k], (p, k)
+                if sound and live:
+                    sound_with_live.append(p)
 
                 # 6. with its Ship log removed, nothing has shipped
                 r0 = ProjectRecord.from_doc(p, d0, {n: lg for n, lg in record.logs.items() if n != SHIP_LOG_NAME},
@@ -177,5 +182,6 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
     print(f"projects with shipped units: {len(shipped)} {shipped!r}")
     print(f"projects whose resolved cut refused: {len(no_cut)} {no_cut!r}")
     assert sound_projects, f"no project is sound; read {projects!r}"
+    assert sound_with_live, f"no sound project has a live unit; sound {sound_projects!r}"
     assert fake.requests == [], fake.requests
     assert tree_bytes(W) == tree_bytes(Path(acceptance_inputs.staged_store)), "a file under the copy changed"
