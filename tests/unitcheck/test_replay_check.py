@@ -1,7 +1,7 @@
-"""unitcheck.replay: the replay check's lines, cut-body completion, stored inputs, reads and run (T-656..T-659, T-661..T-663).
+"""unitcheck.replay: the replay check's lines, cut-body completion, stored inputs, reads and run (T-657, T-658, T-661..T-663, T-667, T-669).
 
 test_lines_classify_start_store reads a scratch pristine store's log, classifies its lines and builds a start
-store from it; test_whole_of_and_agreement, test_complete and test_completion_and_no_state judge the reading of
+store from it, each made project read from its own tool's made-name input; test_whole_of_and_agreement, test_complete and test_completion_and_no_state judge the reading of
 a cut body, the value agreement, the completion and the lines left out for changing no state over literal
 bodies; test_stored_inputs reads a scratch issue log, key log and inbox; test_project_reads_and_param_values
 judges the reads compared after each write; test_replay_run_scripted drives run over scripted running and
@@ -29,12 +29,13 @@ EXCLUDED_W = ("submit_amendment", "raise_issue", "post_request")  # never W, bes
 
 # A scripted unit, configured by CONFIG. It keeps CONFIG["counter"] in <store root>/<projects>/<p>/ per project;
 # a project is present when its folder is. POST CONFIG["create"] makes the project its body names under
-# CONFIG["name_input"] (409 when present); POST /projects/<p>/fork makes the one named under the same input with
-# <p>'s count (404 when <p> is absent, 409 when the new one is present); any other POST under /projects/<p>/ adds
-# one to <p>'s count and any GET there reads it (404 when <p> is absent); any other path answers 404. Every
-# answer is its JSON doc, sorted keys. CONFIG["nonce"] adds one random value per process to every answer;
-# CONFIG["tweak"] ("<method> <path>") changes one byte of that request's answer. Every request but GET /health
-# is noted in CONFIG["requests"], after a {"start": true} line each process writes first.
+# CONFIG["create_input"] (409 when present); POST /projects/<p>/fork makes the one named under
+# CONFIG["fork_input"] with <p>'s count (404 when <p> is absent, 409 when the new one is present); any other POST
+# under /projects/<p>/ adds one to <p>'s count and any GET there reads it (404 when <p> is absent); any other
+# path answers 404. Every answer is its JSON doc, sorted keys. CONFIG["nonce"] adds one random value per process
+# to every answer; CONFIG["tweak"] ("<method> <path>") changes one byte of that request's answer. Every request
+# but GET /health is noted in CONFIG["requests"] with the status it was answered, after a {"start": true} line
+# each process writes first.
 UNIT_MAIN = r'''
 import json, os, random, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -83,7 +84,7 @@ def answer(method, path, body):
     if not isinstance(doc, dict):
         doc = {}
     if method == "POST" and path == CONFIG["create"]:
-        return made(doc.get(CONFIG["name_input"]), 0)
+        return made(doc.get(CONFIG["create_input"]), 0)
     parts = path.split("/")
     if len(parts) < 4 or parts[0] != "" or parts[1] != "projects":
         return 404, {"error": "no such route"}
@@ -91,7 +92,7 @@ def answer(method, path, body):
     if not present(project):
         return 404, {"error": "no such project"}
     if method == "POST" and leaf == "fork":
-        return made(doc.get(CONFIG["name_input"]), count(project))
+        return made(doc.get(CONFIG["fork_input"]), count(project))
     if method == "POST":
         n = count(project) + 1
         keep(project, n)
@@ -112,9 +113,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET" and path == "/health":
             status, out = 200, b"{}"
         else:
-            note({"method": self.command, "path": self.path, "body": body.decode("latin-1")})
             with LOCK:
                 status, doc = answer(self.command, path, body)
+            note({"method": self.command, "path": self.path, "body": body.decode("latin-1"), "status": status})
             if CONFIG["nonce"]:
                 doc["nonce"] = NONCE
             out = json.dumps(doc, sort_keys=True).encode()
@@ -294,6 +295,7 @@ def test_lines_classify_start_store(tmp_path):
         build_start_store,
         classify,
         line_project,
+        made_project,
         read_lines,
     )
     from unitcheck.runs import ReplayHistory, confirm
@@ -301,6 +303,9 @@ def test_lines_classify_start_store(tmp_path):
     from mu_spec.outside import PROJECTS_SUBDIR
 
     assert tuple(LINE_KEYS) == ("route", "path", "actor", "status", "body", "result", "was"), LINE_KEYS
+    # The running unit's create_project reads body 'project', fork_project body 'name'.
+    assert dict(MADE_NAME_INPUT) == {CREATE_TOOL: "project", FORK_TOOL: "name"}, MADE_NAME_INPUT
+    CN, FN = MADE_NAME_INPUT[CREATE_TOOL], MADE_NAME_INPUT[FORK_TOOL]
     W = w_tool()
     pr = tool_spec("post_request")
     assert "{project}" not in pr.path, pr.path
@@ -316,13 +321,13 @@ def test_lines_classify_start_store(tmp_path):
     create = path_of(CREATE_TOOL, "a")
     stored = ("a", "b", "c", "d", "x")
     P = pristine(tmp_path / "P", stored, [
-        ("a", create, 201, {MADE_NAME_INPUT: "a"}, {"project": "a"}),                    # 0
+        ("a", create, 201, {CN: "a"}, {"project": "a"}),                                  # 0
         None,                                                                             # an event
         ("a", path_of("submit_amendment", "a"), 200, amend, {"created": ["S-1"]}),        # 1
-        ("a", path_of(FORK_TOOL, "a"), 201, {MADE_NAME_INPUT: "b"}, {"project": "b"}),    # 2
-        ("x", path_of(FORK_TOOL, "x"), 201, {MADE_NAME_INPUT: "c"}, {"project": "c"}),    # 3
+        ("a", path_of(FORK_TOOL, "a"), 201, {FN: "b"}, {"project": "b"}),                 # 2
+        ("x", path_of(FORK_TOOL, "x"), 201, {FN: "c"}, {"project": "c"}),                 # 3
         ("d", path_of(W, "d"), 200, {"actor": "x"}, {}),                                  # 4
-        ("e", create, 409, {MADE_NAME_INPUT: "e"}, {"error": "exists"}),                  # 5
+        ("e", create, 409, {CN: "e"}, {"error": "exists"}),                               # 5
         (None, "/no/such/route", 404, {}, {"error": "no such route"}),                    # 6
         (None, pr.path, 200, {"type": "comment"}, {"message_id": "msg-2"}),               # 7
         ("a", path_of(W, "a"), 200, cut8, {}),                                            # 8
@@ -343,20 +348,43 @@ def test_lines_classify_start_store(tmp_path):
     six = lines[6].call
     assert (six.kind, six.name, six.path) == ("unrouted", "", "/no/such/route"), six
     assert confirm(ReplayHistory("u", REPLAY_SCRIPT, (six,))) == ()
-    assert lines[5].admitted is False, lines[5]
-    assert all(line.admitted is True for i, line in enumerate(lines) if i != 5), [line.admitted for line in lines]
+    # Admitted exactly for a 2xx status: the refused create (409) and the unrouted call (404) are not.
+    assert lines[5].admitted is False and lines[6].admitted is False, (lines[5], lines[6])
+    assert all(line.admitted is True for i, line in enumerate(lines) if i not in (5, 6)), [
+        line.admitted for line in lines]
     assert lines[8].cut is True, lines[8]
     assert lines[9].cut is False and lines[10].cut is False, (lines[9].cut, lines[10].cut)
     assert lines[7].call.body == json.dumps({"type": "comment"}, separators=BODY_SEPARATORS,
                                             ensure_ascii=ENSURE_ASCII).encode("utf-8"), lines[7].call.body
 
+    assert (made_project(lines[0]), made_project(lines[2]), made_project(lines[5])) == ("a", "b", None)
     want = {0: "a", 2: "b", 3: "c", 4: "d", 5: "e", 6: None, 7: None}
     assert {i: line_project(lines[i]) for i in want} == want
     cut0 = ('{"x": "' + "y" * 3000)[:CLIP_AT] + CLIP_MARK
-    assert MADE_NAME_INPUT not in cut0
+    assert CN not in cut0
     early = dataclasses.replace(lines[0], call=dataclasses.replace(lines[0].call, body=cut0.encode("utf-8")),
                                 cut=True, project="g")
+    assert made_project(early) is None, early
     assert line_project(early) == "g"
+
+    # Each made project is read from its own tool's made-name input, never the other's.
+    P2 = pristine(tmp_path / "P2", (), [
+        ("h", create, 201, {"name": "h"}, {"project": "h"}),                              # 0: no 'project'
+        ("k", create, 201, {"name": "g", "project": "k"}, {"project": "k"}),              # 1
+        ("k", path_of(FORK_TOOL, "k"), 201, {"project": "zz", "name": "m"}, {"project": "m"}),  # 2
+    ])
+    lines2 = read_lines(str(P2))
+    assert len(lines2) == 3, lines2
+    assert made_project(lines2[0]) is None and line_project(lines2[0]) == "h", lines2[0]
+    assert made_project(lines2[1]) == "k", lines2[1]
+    assert made_project(lines2[2]) == "m", lines2[2]
+    c2 = classify(lines2, {}, ())
+    assert tuple(c2.replayed) == ("k", "m"), c2
+    assert dict(c2.source) == {"m": "k"}, c2
+    assert tuple(c2.stored_state) == ("h",), c2
+    assert dict(c2.ending) == {}, c2
+    fields2 = repr((c2.replayed, c2.stored_state, c2.source, c2.ending, c2.no_project_ending))
+    assert not standalone("g", fields2) and not standalone("zz", fields2), fields2
 
     c = classify(lines, {}, stored)
     assert tuple(c.replayed) == ("a", "b"), c
@@ -856,15 +884,17 @@ def test_project_reads_and_param_values():
 
 
 def unit(base, name, label, requests, nonce=False, tweak=None):
-    """A scratch install of UNIT_MAIN under base/name, at its start module, and its UnitCommand."""
-    from unitcheck.replay import CREATE_TOOL, MADE_NAME_INPUT
+    """A scratch install of UNIT_MAIN under base/name, at its start module, and its UnitCommand. Like the
+    running unit, it reads a create's project from body 'project' and a fork's from body 'name'."""
+    from unitcheck.replay import CREATE_TOOL
 
     from mu_spec.outside import ENV_NAMES, PROJECTS_SUBDIR
     from startcheck.runner import ENTRY_FILE, UnitCommand
 
     config = {"host": ENV_NAMES["host"], "port": ENV_NAMES["port"], "state": ENV_NAMES["state_dir"],
               "projects": PROJECTS_SUBDIR, "counter": COUNTER, "create": tool_spec(CREATE_TOOL).path,
-              "name_input": MADE_NAME_INPUT, "requests": str(requests), "nonce": nonce, "tweak": tweak}
+              "create_input": "project", "fork_input": "name", "requests": str(requests), "nonce": nonce,
+              "tweak": tweak}
     install = base / name
     start = install.joinpath(*ENTRY_FILE)
     start.parent.mkdir(parents=True)
@@ -873,8 +903,9 @@ def unit(base, name, label, requests, nonce=False, tweak=None):
     return UnitCommand(label=label, install_root=str(install))
 
 
-def segments(requests):
-    """The (method, path, body) of each request a scripted unit noted, one list per process, in order."""
+def segments(requests, with_status=False):
+    """The (method, path, body) of each request a scripted unit noted, one list per process, in order; with
+    with_status, (method, path, body, status)."""
     out = []
     for text in requests.read_text(encoding="utf-8").split("\n"):
         if not text:
@@ -883,7 +914,8 @@ def segments(requests):
         if doc.get("start"):
             out.append([])
         else:
-            out[-1].append((doc["method"], doc["path"], doc["body"].encode("latin-1")))
+            seen = (doc["method"], doc["path"], doc["body"].encode("latin-1"))
+            out[-1].append((*seen, doc["status"]) if with_status else seen)
     return out
 
 
@@ -899,6 +931,7 @@ def run_records():
     """The scripted store's log, positions 0..9."""
     from unitcheck.replay import CLIP_AT, CLIP_MARK, CREATE_TOOL, DRY_RESULT, FORK_TOOL, MADE_NAME_INPUT
 
+    CN, FN = MADE_NAME_INPUT[CREATE_TOOL], MADE_NAME_INPUT[FORK_TOOL]
     e0, e1, e2 = entries()
     W = w_tool()
     B = dumps({"in_response_to": "msg-1", "actor": "a", "entries": [e0, e1, e2]})
@@ -909,12 +942,12 @@ def run_records():
     assert len(dry) > CLIP_AT and dry.index('"created"') < CLIP_AT
     amend = path_of("submit_amendment", "a")
     return [
-        ("a", path_of(CREATE_TOOL, "a"), 201, {MADE_NAME_INPUT: "a"}, {"project": "a"}),   # 0
+        ("a", path_of(CREATE_TOOL, "a"), 201, {CN: "a"}, {"project": "a"}),                # 0
         ("a", path_of(W, "a"), 200, {"actor": "x", "pos": 1}, {}),                          # 1
         ("a", amend, 200, cut, res),                                                        # 2: cut, admitted
         ("a", amend, 409, cut, {"error": "conflict"}),                                      # 3: cut, refused
         ("a", action_path("emit_tickets", "a"), 202, {}, {}),                               # 4: ship
-        ("a", path_of(FORK_TOOL, "a"), 201, {MADE_NAME_INPUT: "b"}, {"project": "b"}),      # 5
+        ("a", path_of(FORK_TOOL, "a"), 201, {FN: "b"}, {"project": "b"}),                   # 5
         ("b", path_of(W, "b"), 200, {"actor": "x", "pos": 6}, {}),                          # 6
         ("d", path_of(W, "d"), 200, {"actor": "x", "pos": 7}, {}),                          # 7: 'd' never created
         (None, "/no/such/route", 404, {}, {"error": "no such route"}),                      # 8
@@ -929,9 +962,12 @@ def test_replay_run_scripted(tmp_path, monkeypatch):
     from unitcheck.replay import (
         CLIP_AT,
         CLIP_MARK,
+        CREATE_TOOL,
         DECLARATION_GAP_S,
+        FORK_TOOL,
         GATE_READS,
         INCOMPLETE,
+        MADE_NAME_INPUT,
         NO_PROJECT,
         REPLAY_SCRIPT,
         ReplayTally,
@@ -944,6 +980,9 @@ def test_replay_run_scripted(tmp_path, monkeypatch):
     from mu_spec.outside import PROJECTS_SUBDIR
     from startcheck.runner import UnitCommand
 
+    # The running unit's create_project reads body 'project', fork_project body 'name'.
+    CN, FN = MADE_NAME_INPUT[CREATE_TOOL], MADE_NAME_INPUT[FORK_TOOL]
+    assert (CN, FN) == ("project", "name"), (CN, FN)
     monkeypatch.setattr(unitcheck.replay, "STORED_INPUTS", SI)
     W = w_tool()
     pr = tool_spec("post_request")
@@ -996,9 +1035,16 @@ def test_replay_run_scripted(tmp_path, monkeypatch):
                               read_calls=read_calls, work=str(work))
             lines = read_lines(str(P))
             completed2 = completion(str(P), lines, 2).body if len(lines) > 2 else None
+        got = {k: segments(v) if v.exists() else [] for k, v in requests.items()}
+        assert len(got["running"]) >= 2 and len(got["rebuilt"]) >= 1, {k: len(v) for k, v in got.items()}
+        # The replay runs: the running unit's first two processes and the rebuilt unit's first; the later ones
+        # are the swap runs.
         return {"report": report, "out": out, "noted": noted, "recorder": recorder, "work": work, "P": P,
                 "lines": lines, "completed2": completed2, "running": running, "rebuilt": rebuilt,
-                "requests": {k: segments(v) if v.exists() else [] for k, v in requests.items()}}
+                "requests": got,
+                "replay_runs": {"r1": got["running"][0], "r2": got["running"][1], "b": got["rebuilt"][0]},
+                "statuses": {k: segments(v, with_status=True) for k, v in requests.items()},
+                "swap_runs": got["running"][2:] + got["rebuilt"][1:]}
 
     def answer_main(position):
         return stored_values() if position == 2 else None
@@ -1029,9 +1075,13 @@ def test_replay_run_scripted(tmp_path, monkeypatch):
     want_posts = sorted([sig(lines[0].call), sig(lines[1].call), sig(lines[2].call, body2), sig(lines[5].call),
                          sig(lines[6].call), sig(lines[8].call)])
     assert all(line.position != 9 for line, _ in case["recorder"].calls), case["recorder"].calls
-    run_segments, rebuilt_segments = case["requests"]["running"], case["requests"]["rebuilt"]
-    assert len(run_segments) >= 2 and len(rebuilt_segments) >= 1, (len(run_segments), len(rebuilt_segments))
-    r1, r2, b = run_segments[0], run_segments[1], rebuilt_segments[0]
+    replay_runs = case["replay_runs"]
+    r1, r2, b = replay_runs["r1"], replay_runs["r2"], replay_runs["b"]
+    create_path = lines[0].call.path
+    for label, which, i in (("r1", "running", 0), ("r2", "running", 1), ("b", "rebuilt", 0)):
+        made = [(body, status) for m, p, body, status in case["statuses"][which][i] if (m, p) == ("POST", create_path)]
+        assert made and json.loads(made[0][0]) == {CN: "a"}, (label, made)
+        assert 200 <= made[0][1] < 300, (label, made)  # the start store lacks a
     for label, sent in (("r1", r1), ("r2", r2), ("b", b)):
         assert posts(sent) == want_posts, (label, posts(sent))
         routes = [(m, p) for m, p, _ in sent]
@@ -1085,6 +1135,16 @@ def test_replay_run_scripted(tmp_path, monkeypatch):
     assert any(same_path(root, case["rebuilt"].install_root) and same_path(source_of(i), work / "r1")
                for i, root in launches), events
 
+    # The swap runs send only read_calls' reads and GATE_READS, never a line of the sequence.
+    def read_pattern(tool, p):
+        return re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(path_of(tool, p)))
+
+    allowed = [read_pattern(tool, p) for tool in ("get_units", *GATE_READS) for p in ("a", "b", "d")]
+    assert case["swap_runs"], "no swap run"
+    for sent in case["swap_runs"]:
+        for m, p, body in sent:
+            assert m == "GET" and any(re.fullmatch(a, p.split("?")[0]) for a in allowed), (m, p, body)
+
     # V1: line 2 cannot be completed; a and its fork b end at stored state, and the check still passes.
     case = drive(run_records(), lambda position: None)
     report, out = case["report"], case["out"]
@@ -1095,10 +1155,8 @@ def test_replay_run_scripted(tmp_path, monkeypatch):
     for p, n in report.stored_state.items():
         print(f"{p}: {INCOMPLETE} ({n} lines not sent)")
     assert set(report.replayed) == {NO_PROJECT}, report.replayed
-    for label, segs in case["requests"].items():
-        assert segs, label
-        for sent in segs:
-            assert posts(sent) == [sig(case["lines"][8].call)], (label, posts(sent))
+    for label, sent in case["replay_runs"].items():
+        assert posts(sent) == [sig(case["lines"][8].call)], (label, posts(sent))
     assert [h.name for h in out.histories] == [NO_PROJECT], out.histories
     P = case["P"]
     start = Path(out.start_store) / PROJECTS_SUBDIR
@@ -1119,12 +1177,10 @@ def test_replay_run_scripted(tmp_path, monkeypatch):
     assert report.passed is True, report
     assert report.no_project_ending == 10, report.no_project_ending
     assert report.no_project_not_sent == 3, report.no_project_not_sent
-    for label, segs in case["requests"].items():
-        assert segs, label
-        for sent in segs:
-            paths = [p for _, p, _ in sent]
-            assert pr.path not in paths and "/no/such/route2" not in paths, (label, paths)
-            assert sig(lines[8].call) in sent and sig(lines[13].call) in sent, label
+    for label, sent in case["replay_runs"].items():
+        paths = [p for _, p, _ in sent]
+        assert pr.path not in paths and "/no/such/route2" not in paths, (label, paths)
+        assert sig(lines[8].call) in sent and sig(lines[13].call) in sent, label
 
     # V3: the rebuilt unit answers line 6 with one byte changed.
     case = drive(run_records(), answer_main, rebuilt_kw={"tweak": f"POST {path_of(W, 'b')}"})

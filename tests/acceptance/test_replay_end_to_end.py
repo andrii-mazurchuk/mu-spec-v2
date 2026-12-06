@@ -1,14 +1,16 @@
-"""End to end: the replay check over the acceptance copy, its start store and its histories (T-660).
+"""End to end: the replay check over the acceptance copy, its start store and its histories (T-670).
 
 The replay check runs over the staged acceptance store with the running and the rebuilt install, the reads at
 every read point left to project_reads; it must pass, classify as classify does over every cut admitted line's
-completion, give every left-out line a reason that matches it, and hand off a start store that is the copy less
-exactly the replayed projects and histories every one of which confirms. Every other project is reported as
-history incomplete. The basename is unique under tests/ (tests/unitcheck/test_replay_check.py is the replay
+completion, replay or end every project a whole admitted create line names under body 'project', give every
+left-out line a reason that matches it, and hand off a start store that is the copy less exactly the replayed
+projects and histories every one of which confirms. Every other project is reported as history incomplete. The
+basename is unique under tests/ (tests/unitcheck/test_replay_check.py is the replay
 module's unit test). The modules under test are imported inside the test, so while they are absent only this
 test fails.
 """
 
+import json
 from pathlib import Path
 
 
@@ -22,6 +24,7 @@ def test_replay_end_to_end(acceptance_inputs, tmp_path):
     from startcheck.ownenv import own_env as launch_env
     from unitcheck.invariants import stored_projects
     from unitcheck.replay import (
+        CREATE_TOOL,
         INCOMPLETE,
         LEFT_OUT,
         LEFT_OUT_REASONS,
@@ -67,6 +70,22 @@ def test_replay_end_to_end(acceptance_inputs, tmp_path):
         print(f"{p}: {INCOMPLETE} ({n} lines not sent)")
     assert dict(report.ending) == dict(c.ending), (report.ending, c.ending)
     assert report.no_project_ending == c.no_project_ending, (report.no_project_ending, c.no_project_ending)
+
+    # Every project a whole admitted create line names is replayed, or ended by a cut line it cannot complete.
+    # The literal 'project' is the running unit's create_project input, written here and not read from the
+    # module, so a replay module reading the wrong input cannot agree with itself.
+    created = set()
+    for line in lines:
+        if line.admitted and not line.cut and line.call.kind == "tool" and line.call.name == CREATE_TOOL:
+            try:
+                doc = json.loads(line.call.body)
+            except ValueError:
+                continue
+            if isinstance(doc, dict) and isinstance(doc.get("project"), str):
+                created.add(doc["project"])
+    for p in sorted(created):
+        assert p in report.replayed or p in report.ending, (p, sorted(report.replayed), report.ending)
+    print(f"created in the log: {len(created)}, replayed: {sum(p in report.replayed for p in created)}")
 
     by_position = {line.position: line for line in lines}
     for p, tally in report.replayed.items():
