@@ -1,12 +1,12 @@
-"""mu_spec.actions: the eight person-only action handlers and the one action dispatch (T-572..T-575).
+"""mu_spec.actions: the eight person-only action handlers and the one action dispatch (T-575, T-653..T-655).
 
 bind_actions takes exactly the ACTIONS names and match_action reads an action route as (name,
 project); no tool module reaches the actions module and the start never reads runtime.ship; the
 Ship presses are the Ship part's own, ratify and reject read the one SlicingFacts given, and
 handle_action answers only once its handler has returned.
 Through handle_action each writer action refuses in the running unit's check order with nothing
-written, set_labels stores as the running unit does, the cut's reason-form refusals come from the
-Ship part's facts, and a failed store write escapes unchanged. Modules under test are imported
+written, set_labels stores as the running unit does, the cut's reason-form refusals are the ones
+the Ship part's take_cut raises, answered unchanged, and a failed store write escapes unchanged. Modules under test are imported
 inside the test, so a module not yet written fails only the tests that need it.
 """
 
@@ -50,25 +50,35 @@ NO_MODULES_TEXT = ("no modules are declared, so there is nothing to cut. A work 
 class FakeFacts:
     """A ShipFacts recording every call by name with its positional arguments.
 
-    gate_report answers report(state); take_cut answers cut(*args) when cut is callable, else cut.
+    take_cut answers cut(*args) (which may raise a refusal); gate_report answers report(state).
+    Either one left None, and every other member, raises AssertionError when called.
     """
 
-    def __init__(self, report=lambda state: SOUND, cut=None):
-        self.report = report
+    def __init__(self, cut=None, report=None):
         self.cut = cut
+        self.report = report
         self.calls = []
-
-    def gate_report(self, state):
-        self.calls.append(("gate_report", (state,)))
-        return copy.deepcopy(self.report(state))
-
-    def spec_ids(self, state):
-        self.calls.append(("spec_ids", (state,)))
-        return SPEC_IDS
 
     def take_cut(self, *args):
         self.calls.append(("take_cut", args))
-        return self.cut(*args) if callable(self.cut) else self.cut
+        if self.cut is None:
+            raise AssertionError("facts.take_cut called")
+        return self.cut(*args)
+
+    def gate_report(self, state):
+        self.calls.append(("gate_report", (state,)))
+        if self.report is None:
+            raise AssertionError("facts.gate_report called")
+        return copy.deepcopy(self.report(state))
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+
+        def member(*args, **kwargs):
+            raise AssertionError(f"facts.{name} called")
+
+        return member
 
     def called(self, name):
         return [args for called, args in self.calls if called == name]
@@ -175,9 +185,8 @@ def runtime_over(base, monkeypatch, ship, doc=None):
     """build_runtime over a scratch state directory under base, its Ship part ship; with doc, the
     directory holds project 'p' with that manifest, written at record_path."""
     from mu_spec.codec import ProjectRecord, encode_record, record_path
-    from mu_spec.registry import build_runtime
-
     from mu_spec.outside import PROJECTS_SUBDIR
+    from mu_spec.registry import build_runtime
 
     state = base / "state"
     cwd = base / "cwd"
@@ -192,18 +201,15 @@ def runtime_over(base, monkeypatch, ship, doc=None):
 
 
 def request_id(body):
-    if isinstance(body, collections.abc.Mapping):
-        for field in ("request_id", "id"):
-            if field in body:
-                return body[field]
-        created = body.get("created")
-        if isinstance(created, (list, tuple)) and len(created) == 1:
-            return created[0]
-    pytest.fail(f"post_request answer names no request id: {body!r}")
+    """The new request's id: the post_request answer names it under 'message_id' and no other key."""
+    if isinstance(body, collections.abc.Mapping) and "message_id" in body:
+        return body["message_id"]
+    pytest.fail(f"post_request answer names no 'message_id': {body!r}")
 
 
 def create(rt, project):
-    """Project created through rt.registry by the create_project tool, nothing else written to it."""
+    """Project created as the tools do it: post_request 'initiate', then create_project citing its
+    message id; nothing else written to it."""
     from mu_spec.tools.catalogue import dispatch
 
     o = dispatch(rt, "post_request", {"type": "initiate", "title": f"project {project}", "project": project,
@@ -420,7 +426,18 @@ def test_check_orders(tmp_path, monkeypatch):
 def test_labels_and_cut_refusals(tmp_path, monkeypatch):
     from mu_spec.actions import action_handlers, bind_actions, handle_action
 
-    facts = FakeFacts(report=lambda state: UNSOUND if state.name == "u" else SOUND)
+    from mu_spec.refusals import refuse
+
+    def take_cut(state, at, note):
+        if state.name == "u":
+            refuse("CUT_UNSOUND", extra={"project": "u", "cut": False, "reason": None,
+                                         "gates": copy.deepcopy(UNSOUND)})
+        if state.name == "m":
+            refuse("CUT_NO_MODULES", extra={"project": "m", "cut": False, "reason": None,
+                                            "unimplemented": list(SPEC_IDS)})
+        raise AssertionError(f"take_cut pressed for {state.name!r}")
+
+    facts = FakeFacts(cut=take_cut)
     ship = FakeShip(facts)
     rt = runtime_over(tmp_path, monkeypatch, ship)
     for project in ("p", "u", "m"):
@@ -472,27 +489,37 @@ def test_labels_and_cut_refusals(tmp_path, monkeypatch):
     assert not stored("p")["labels"]
     assert stored("p")["pickup"] == ["claimed"]
 
-    # 6. an unsound graph refuses in reason form from the Ship part's facts
+    # 6. take_cut's CUT_UNSOUND answers unchanged in reason form, nothing stored
     s = copy.deepcopy(stored("u"))
     status, body = act("cut_units", "u", {})
     assert status == 409, body
-    assert list(body)[:3] == ["project", "cut", "reason"]
+    assert list(body) == ["project", "cut", "reason", "gates"]
     assert body["project"] == "u"
     assert body["cut"] is False
     assert body["reason"] == UNSOUND_TEXT
     assert body["gates"] == UNSOUND
     assert "error" not in body
     assert stored("u") == s
-    assert facts.called("take_cut") == []
+    cuts = facts.called("take_cut")
+    assert len(cuts) == 1, cuts
+    assert cuts[0][0].name == "u"
+    assert cuts[0][2] is None
 
-    # 7. a sound graph with no modules declared refuses with the spec ids unimplemented
+    # 7. take_cut's CUT_NO_MODULES answers unchanged with the spec ids unimplemented
     status, body = act("cut_units", "m", {})
     assert status == 409, body
+    assert body["project"] == "m"
+    assert body["cut"] is False
     assert body["reason"] == NO_MODULES_TEXT
     assert body["unimplemented"] == list(SPEC_IDS)
     assert "gates" not in body
     assert "error" not in body
-    assert facts.called("take_cut") == []
+    cuts = facts.called("take_cut")[1:]
+    assert len(cuts) == 1, cuts
+    assert cuts[0][0].name == "m"
+
+    # no facts member but take_cut was asked
+    assert [name for name, _ in facts.calls if name != "take_cut"] == []
     assert ship.ships == [] and ship.rollbacks == []
 
 
@@ -511,7 +538,7 @@ def test_failed_store_write_escapes(tmp_path, monkeypatch):
     def taken(state, at, note):
         return Built({"project": "p", "cut": True, "seq": 1}, 200, appends={CUT_LOG_NAME: (cut_line(at, note),)})
 
-    rt = runtime_over(tmp_path, monkeypatch, FakeShip(FakeFacts(cut=taken)), doc=D_MOD)
+    rt = runtime_over(tmp_path, monkeypatch, FakeShip(FakeFacts(cut=taken, report=lambda state: SOUND)), doc=D_MOD)
     bound = bind_actions(action_handlers(rt, UnusedSlicing()))
     manifest = record_path(rt.config.root, "p")
     cut_log = manifest.parent / CUT_LOG_NAME
