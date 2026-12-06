@@ -1,8 +1,8 @@
-"""End to end: the invariants check over the acceptance copy forms every attempt somewhere and passes (T-507).
+"""End to end: the invariants check over the acceptance copy forms every attempt somewhere and passes (T-676).
 
 The check runs the running and the rebuilt install over the staged acceptance store, the same staged copy and
-prompts the replay check takes, the bracket reads left to project_reads; it must form every attempt on some
-project and pass. The basename is unique under tests/ (tests/unitcheck/test_invariants_check.py is the
+prompts the replay check takes, its facts read from the five declared sources and the bracket reads left to
+project_reads (read_calls None); it must form every attempt on some project and pass. The basename is unique under tests/ (tests/unitcheck/test_invariants_check.py is the
 invariants module's unit test). The modules under test are imported inside the test, so while they are absent
 only this test fails.
 """
@@ -16,9 +16,9 @@ def files(root):
 
 
 def test_invariants_end_to_end(acceptance_inputs, tmp_path):
-    from startcheck.ownenv import own_env as launch_env
     from unitcheck.invariants import NO_ATTEMPT_RULES, run, stored_projects
 
+    from startcheck.ownenv import own_env as launch_env
     from startcheck.runner import UnitCommand
 
     inputs = acceptance_inputs
@@ -34,6 +34,9 @@ def test_invariants_end_to_end(acceptance_inputs, tmp_path):
     for a in report.attempts:
         if a.call is None:
             print(f"{a.project}: {a.attempt} ({a.rule}) not formed: {a.why_not}")
+    for v in report.verdicts:
+        if v.after_landed:
+            print(f"{v.project}: {v.attempt} ({v.rule}) judged after an earlier attempt landed")
     assert report.unformed == (), report.unformed
     assert report.outbound == (), report.outbound
     faulted = [(v.project, v.attempt, v.faults) for v in report.verdicts if v.faults != ()]
