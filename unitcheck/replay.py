@@ -19,7 +19,6 @@ import json
 import os
 import re
 import shutil
-import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -950,7 +949,9 @@ def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, 
         work: str | None = None) -> tuple[ReplayReport, ReplayOutput | None]:
     """The replay check: classify, build the start store, replay on both units, compare, report and hand off."""
     check_root, pristine_store, pristine_prompts = str(check_root), str(pristine_store), str(pristine_prompts)
-    work = work if work is not None else tempfile.mkdtemp(prefix="unitcheck-replay-")
+    # Under check_root by default, beside the fixed locations restore resets, so no environment variable is read.
+    work = work if work is not None else os.path.join(check_root, "replay")
+    os.makedirs(work, exist_ok=True)
     session = open_session(own_env)
     controls = []
     try:
