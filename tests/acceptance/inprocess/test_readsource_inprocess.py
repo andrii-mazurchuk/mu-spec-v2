@@ -1,4 +1,4 @@
-"""In process over a working copy of the acceptance store: every read through a ReadRuntime equals dispatch (S-454).
+"""In process over a working copy of the acceptance store: every read through a ReadRuntime equals dispatch (S-611).
 
 T-502 pins, for every stamped project of the copy, that each bundle read, an entry read and a layer
 read answered by run_read on a ReadRuntime over the project's snapshot equal the same tool
@@ -62,16 +62,16 @@ def files_state(root: Path) -> dict:
 
 
 def test_read_runtime_equals_dispatch(acceptance_inputs, tmp_path, monkeypatch):
-    from mu_spec.codec import CUT_LOG_NAME, encode_log_line
     from mu_spec.dash.readsource import ReadRuntime, run_read
+
+    from mu_spec.codec import CUT_LOG_NAME, encode_log_line
     from mu_spec.dash.snapshot import SHIP_EVENT_KINDS, take_snapshot
     from mu_spec.dash.stamps import Stamps, canonical
     from mu_spec.dash.views import BUNDLE, ENTRY_TOOL, LAYER_TOOL
+    from mu_spec.outside import ENV_NAMES
     from mu_spec.registry import build_runtime
     from mu_spec.ship.part import build_ship
     from mu_spec.tools.catalogue import dispatch
-
-    from mu_spec.outside import ENV_NAMES
 
     # Arrange: a working copy of the staged store; the runtime over it; one shared Ship part
     state = tmp_path / "state"

@@ -1,9 +1,10 @@
-"""mu_spec.dash.readsource: SnapshotStore, SnapshotShip, ReadRuntime and run_read (S-454).
+"""mu_spec.dash.readsource: SnapshotStore, SnapshotShip, ReadRuntime and run_read (S-611).
 
-T-171 pins that a SnapshotStore refuses every write and every other project, that records given by
-the store boundary are answered without decoding, that given with Ship events is refused, and that
-the cached identity's login and type reach the emission read exactly as on the real runtime. The
-fixture project is created through the registry on a temporary store; GitHub is a fake client that
+T-652 pins that a SnapshotStore refuses every WRITE_MEMBERS write (allocating_issues at the call)
+and every other project, that the record, inbox and issue log given by the store boundary are
+answered without decoding, that given with Ship events is refused, and that the cached identity's
+login and type reach the emission read exactly as on the real runtime. The fixture project is
+created through the tools (post_request, create_project) on a temporary store; GitHub is a fake client that
 answers GET /user, and no request leaves the process. Modules under test are imported inside the
 test, so a module not yet written fails only the tests that need it.
 """
@@ -20,10 +21,14 @@ import pytest
 from mu_spec.outside import FixedClock
 
 T = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
-ACTOR = "a"
 POLL_S = 0.02
 LEARN_WINDOW_S = 5.0
 MISSING = object()
+REQUEST_ID_KEY = "message_id"
+EXPECTED_WRITE_MEMBERS = (
+    "write_record", "replace_file", "append_lines", "append_key_line", "create_project",
+    "append_inbox", "append_issues", "allocating_issues", "append_log",
+)
 
 
 class FakeClient:
@@ -54,14 +59,10 @@ def set_environment(monkeypatch, **texts: str) -> None:
 
 
 def request_id(body):
-    if isinstance(body, collections.abc.Mapping):
-        for field in ("request_id", "id"):
-            if field in body:
-                return body[field]
-        created = body.get("created")
-        if isinstance(created, (list, tuple)) and len(created) == 1:
-            return created[0]
-    pytest.fail(f"post_request answer names no request id: {body!r}")
+    """The id post_request answers, under REQUEST_ID_KEY and no other."""
+    if not isinstance(body, collections.abc.Mapping) or REQUEST_ID_KEY not in body:
+        pytest.fail(f"post_request answer has no {REQUEST_ID_KEY!r}: {body!r}")
+    return body[REQUEST_ID_KEY]
 
 
 def dispatched(rt, tool: str, args: dict):
@@ -105,9 +106,12 @@ def at(value, path):
 
 
 def runtime_with_p(tmp_path, monkeypatch):
-    """A runtime with a token over a temporary store, "p" created through the registry, its observer
-    the returned Stamps, its clock FixedClock(T) and its Ship part's cached identity learned as
-    Identity("octo", "User") from the fake GET /user."""
+    """A runtime with a token over a temporary store, "p" created through the tools, its observer the
+    returned Stamps (attached to the store's read), its clock FixedClock(T) and its Ship part's cached
+    identity learned as Identity("octo", "User") from the fake GET /user.
+
+    create_project is sent {"name": "p", "request": rid} and the inputs its declared schema requires,
+    project and in_response_to, naming the same project and request."""
     from mu_spec.dash.stamps import Stamps
     from mu_spec.registry import build_runtime
     from mu_spec.ship.access import Identity
@@ -120,9 +124,10 @@ def runtime_with_p(tmp_path, monkeypatch):
     set_environment(monkeypatch, port="9100", state_dir=str(state), github_token="t")
     stamps = Stamps()
     rt = build_runtime(ship_builder=build_ship, observer=stamps, clock=FixedClock(T), github=FakeClient())
+    stamps.attach(rt.store.read)
     rid = request_id(dispatched(rt, "post_request", {
-        "type": "initiate", "title": "read source project", "project": "p", "actor": ACTOR}))
-    dispatched(rt, "create_project", {"project": "p", "in_response_to": rid, "actor": ACTOR})
+        "type": "initiate", "title": "read source project", "body": "a project for the read source"}))
+    dispatched(rt, "create_project", {"name": "p", "request": rid, "project": "p", "in_response_to": rid})
     rt.ship.learn_identity(rt)
     wait_until(lambda: rt.ship.identity() is not None, LEARN_WINDOW_S, "the login was not learned")
     assert rt.ship.identity() == Identity("octo", "User")
@@ -130,40 +135,45 @@ def runtime_with_p(tmp_path, monkeypatch):
 
 
 def test_read_runtime_isolation(tmp_path, monkeypatch):
-    from mu_spec.dash import readsource
     from mu_spec.dash.readsource import (
+        WRITE_MEMBERS,
         Given,
         ReadOnly,
         ReadRuntime,
         SnapshotStore,
         run_read,
     )
+
+    from mu_spec.dash import readsource
     from mu_spec.dash.snapshot import take_snapshot
     from mu_spec.dash.stamps import canonical
     from mu_spec.dash.views import BUNDLE
     from mu_spec.ship.access import Identity
     from mu_spec.tools.catalogue import dispatch
 
-    # Arrange: "p" through the registry, its record and the inbox doc, one snapshot of it
+    # Arrange: "p" through the tools, its record, the inbox and the issue log, one snapshot of it
     runtime, stamps = runtime_with_p(tmp_path, monkeypatch)
     ship = runtime.ship
     config = runtime.config
     clock = runtime.clock
     r = runtime.store.read("p")
     d = runtime.store.read_inbox()
+    i = runtime.store.read_issues()
     assert r is not None
     snap = take_snapshot("p", stamps, ship.marked_view, (), lambda: Identity("octo", "User"))
 
-    # 1. every write refused; another project unknown; only "p" listed
+    # 1. every write member refused, allocating_issues at the call; another project unknown; only "p" listed
     st = SnapshotStore(snap)
-    with pytest.raises(ReadOnly):
-        st.write_record()
-    with pytest.raises(ReadOnly):
-        st.create_project()
-    with pytest.raises(ReadOnly):
-        st.write_inbox()
-    with pytest.raises(ReadOnly):
-        st.append_log()
+    assert WRITE_MEMBERS == EXPECTED_WRITE_MEMBERS
+    for m in WRITE_MEMBERS:
+        member = getattr(st, m, None)
+        assert member is not None, f"SnapshotStore has no {m}"
+        with pytest.raises(ReadOnly):
+            member()
+    entered = []
+    with pytest.raises(ReadOnly), st.allocating_issues():
+        entered.append(1)
+    assert entered == []
     assert st.read("other") is None
     assert st.project_names() == ["p"]
 
@@ -172,20 +182,21 @@ def test_read_runtime_isolation(tmp_path, monkeypatch):
         raise AssertionError("a decode function was called with given passed")
 
     with monkeypatch.context() as patched:
-        patched.setattr(readsource, "decode_record", boom)
-        patched.setattr(readsource, "decode_inbox", boom)
-        patched.setattr(readsource, "decode_log_line", boom)
-        rt = ReadRuntime(snap, config, clock, Given(r, d))
+        for decoder in ("decode_record", "decode_inbox", "decode_issues", "decode_log_line",
+                        "decode_project_log", "decode_stored_file"):
+            patched.setattr(readsource, decoder, boom)
+        rt = ReadRuntime(snap, config, clock, Given(r, d, i))
         for name in BUNDLE:
             out = run_read(rt, *BUNDLE[name])
             assert isinstance(out, bytes), name
             assert {"status", "body"} <= set(json.loads(out)), name
         assert rt.store.read("p") is r
         assert rt.store.read_inbox() is d
+        assert rt.store.read_issues() is i
 
     # 3. given with Ship events is refused
     with pytest.raises(ValueError):
-        SnapshotStore(dataclasses.replace(snap, events=(b"x",)), Given(r, d))
+        SnapshotStore(dataclasses.replace(snap, events=(b"x",)), Given(r, d, i))
 
     # 4. the emission read through the snapshot equals the real runtime's, login and type included
     got = run_read(ReadRuntime(snap, config, clock), *BUNDLE["emission"])
