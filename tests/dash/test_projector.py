@@ -1,11 +1,12 @@
-"""mu_spec.dash.projector: build, one snapshot to one project's Projection (S-456).
+"""mu_spec.dash.projector: build, one snapshot to one project's Projection (S-612).
 
-T-453 pins that a build answers each bundle read once and joins heads in HEAD order, that a
+T-671 pins that a build answers each bundle read once and joins heads in HEAD order, that a
 repeat build is byte-equal, that each view's token moves with the marker, the cached identity's
 type, the inbox and given exactly where coverage says, and that the run part is copied from a
-real run registry's progress view alone, never from the emission view. The fixture store is
-seeded through the real write path. Modules under test are imported inside the test, so a module
-not yet written fails only the tests that need it.
+real run registry's progress view alone, never from the emission view. The fixture project is
+built in process through the unit's own tools and person-only actions, every write answering 2xx.
+Modules under test are imported inside the test, so a module not yet written fails only the tests
+that need it.
 """
 
 import collections
@@ -21,22 +22,10 @@ ACTOR = "a"
 MARKER = ("n", 1, "bot")
 ORDER_SAME_UNDER_GIVEN = ("order", "read", "waves", "modules", "ship")
 INBOX_VIEWS = ("spine", "queues")
-
-
-class FakeGitHub:
-    """A GitHubClient stand-in: every method call on it is recorded as a request, none is sent."""
-
-    def __init__(self) -> None:
-        self.requests = []
-
-    def __getattr__(self, name):
-        if name.startswith("__"):
-            raise AttributeError(name)
-
-        def request(*args, **kwargs):
-            self.requests.append((name, args, kwargs))
-
-        return request
+REQUEST_ID_FIELD = "message_id"   # the id post_request answers
+SLICE = "s1"
+S_FILE = "src/core.py"
+T_FILE = "tests/test_core.py"
 
 
 def set_environment(monkeypatch, **texts: str) -> None:
@@ -59,40 +48,49 @@ def plain(body):
     return json.loads(json.dumps(body, default=default))
 
 
-def request_id(body):
-    if isinstance(body, dict):
-        for field in ("request_id", "id"):
-            if field in body:
-                return body[field]
-        created = body.get("created")
-        if isinstance(created, list) and len(created) == 1:
-            return created[0]
-    raise AssertionError(f"post_request answer names no request id: {body!r}")
-
-
 def dispatched(rt, tool: str, args: dict):
+    """One tool call through the catalogue's dispatch; it must answer 2xx, else the fixture stops here."""
     from mu_spec.tools.catalogue import dispatch
 
     outcome = dispatch(rt, tool, args)
-    assert 200 <= outcome.status < 300, f"{tool} {args!r} refused: {outcome!r}"
+    assert 200 <= outcome.status < 300, f"{tool} {args!r} answered {outcome.status}: {outcome.body!r}"
     return plain(outcome.body)
 
 
 def acted(rt, bound, name: str, body: dict):
-    """One person-only action on "p" through its declared route; it must answer 2xx."""
+    """One person-only action on "p" through the action dispatch, as a press reaches it; it must answer 2xx."""
     from mu_spec.actions import handle_action
     from mu_spec.declarations import ACTIONS
 
     (spec,) = [s for s in ACTIONS if s.name == name]
     outcome = handle_action(rt, bound, spec.method, spec.path.replace("{project}", "p"), body)
-    assert outcome is not None and 200 <= outcome.status < 300, f"{name} refused: {outcome!r}"
+    assert outcome is not None, f"{name}: no action matched {spec.method} {spec.path}"
+    assert 200 <= outcome.status < 300, f"{name} {body!r} answered {outcome.status}: {outcome.body!r}"
     return plain(outcome.body)
 
 
+def amended(rt, rid: str, entry: dict, slice_name: str | None = None) -> str:
+    """One submit_amendment on "p" citing rid, creating entry alone; its new id."""
+    args = {"project": "p", "in_response_to": rid, "actor": ACTOR, "entries": [entry]}
+    if slice_name is not None:
+        args["slice"] = slice_name
+    body = dispatched(rt, "submit_amendment", args)
+    created = body.get("created")
+    assert isinstance(created, list) and len(created) == 1, f"submit_amendment {args!r} answered {body!r}"
+    return created[0]
+
+
+def entry(layer: str, parent: str | None) -> dict:
+    return {"layer": layer, "title": f"p {layer}", "body": f"the {layer} entry of p",
+            "derives_from": [] if parent is None else [parent]}
+
+
 def seeded_runtime(tmp_path, monkeypatch):
-    """A runtime over a fresh store holding "p" with an entry in every layer and one cut unit, and an
-    inbox holding one request for "p"; its observer is the returned Stamps. Returns (runtime, Stamps,
-    {layer: entry id})."""
+    """A runtime over a fresh state directory holding "p" with one entry in every layer, one cut unit and
+    its cut-log line, and an inbox holding one request for "p"; its observer is the returned Stamps.
+    Returns (runtime, Stamps, {layer: entry id})."""
+    from mu_spec.main import bind_slicing
+
     from mu_spec.actions import action_handlers, bind_actions
     from mu_spec.dash.stamps import Stamps
     from mu_spec.registry import build_runtime
@@ -103,28 +101,40 @@ def seeded_runtime(tmp_path, monkeypatch):
     cwd.mkdir()
     monkeypatch.chdir(cwd)
     set_environment(monkeypatch, port="9100", state_dir=str(state))
-    stamps = Stamps()
-    rt = build_runtime(ship_builder=build_ship, observer=stamps, github=FakeGitHub())
 
-    rid = request_id(dispatched(rt, "post_request", {
-        "type": "initiate", "title": "projector project", "project": "p", "actor": ACTOR}))
+    # 1. the runtime, its stamps attached to the store's read
+    stamps = Stamps()
+    rt = build_runtime(ship_builder=build_ship, observer=stamps)
+    stamps.attach(rt.store.read)
+
+    # 2. the inbox's one request for p, its id read under post_request's own key
+    a = dispatched(rt, "post_request", {"type": "initiate", "title": "projector project",
+                                        "body": "a project for the projector", "project": "p", "actor": ACTOR})
+    assert REQUEST_ID_FIELD in a, f"post_request answered no {REQUEST_ID_FIELD!r}: {a!r}"
+    rid = a[REQUEST_ID_FIELD]
+
+    # 3. p, created citing that request, with create_project's declared inputs
     dispatched(rt, "create_project", {"project": "p", "in_response_to": rid, "actor": ACTOR})
-    ids = {}
-    parent = []
-    for layer in ("I", "B", "A", "S", "T"):
-        entry = {"layer": layer, "title": f"p {layer}", "body": f"the {layer} entry of p", "derives_from": parent}
-        body = dispatched(rt, "submit_amendment", {
-            "project": "p", "in_response_to": rid, "actor": ACTOR, "entries": [entry]})
-        assert isinstance(body.get("created"), list) and len(body["created"]) == 1, body
-        ids[layer] = body["created"][0]
-        parent = [ids[layer]]
-    s_id = ids["S"]
-    dispatched(rt, "declare_module", {"project": "p", "path": "src/core.py", "implements": [s_id], "actor": ACTOR})
-    dispatched(rt, "submit_proposal", {"project": "p", "proposal": {"core": [s_id]}, "note": "first",
+
+    # 4. an I entry, then a B entry deriving from it
+    ids = {"I": amended(rt, rid, entry("I", None))}
+    ids["B"] = amended(rt, rid, entry("B", ids["I"]))
+
+    # 5. the slice s1 holding the B entry, by a proposal ratified through the action dispatch
+    bound = bind_actions(action_handlers(rt, bind_slicing(rt)))
+    dispatched(rt, "submit_proposal", {"project": "p", "proposal": {SLICE: [ids["B"]]}, "note": "one slice",
                                        "actor": ACTOR})
-    bound = bind_actions(action_handlers(rt))
-    acted(rt, bound, "ratify", {})
-    acted(rt, bound, "cut_units", {})
+    acted(rt, bound, "ratify", {"actor": "dashboard"})
+
+    # 6. A and S entries in s1, then a T entry naming no slice
+    ids["A"] = amended(rt, rid, entry("A", ids["B"]), SLICE)
+    ids["S"] = amended(rt, rid, entry("S", ids["A"]), SLICE)
+    ids["T"] = amended(rt, rid, entry("T", ids["S"]))
+
+    # 7. the S entry's and the T entry's files declared, then one cut
+    dispatched(rt, "declare_module", {"project": "p", "path": S_FILE, "implements": [ids["S"]], "actor": ACTOR})
+    dispatched(rt, "declare_module", {"project": "p", "path": T_FILE, "implements": [ids["T"]], "actor": ACTOR})
+    acted(rt, bound, "cut_units", {"note": "", "actor": "dashboard"})
     return rt, stamps, ids
 
 
@@ -151,26 +161,27 @@ def keys_anywhere(value) -> set:
 
 
 def test_build_parts_and_tokens(tmp_path, monkeypatch):
-    from mu_spec.dash import projector
     from mu_spec.dash.projector import Given, ReadRuntime, build
+
+    from mu_spec.dash import projector
     from mu_spec.dash.runpart import run_part
     from mu_spec.dash.snapshot import strip_progress, take_snapshot
     from mu_spec.dash.stamps import INBOX_KEY, Stamp, record_digest
     from mu_spec.dash.views import BUNDLE, ENTRY_TOOL, HEAD, LAYER_TOOL, LAYERS
     from mu_spec.ship.access import Identity
-
     from mu_spec.ship.runs import PROGRESS_FIELDS, RunRegistry
 
-    # Arrange: the seeded store, its snapshot, the records the store holds at that snapshot
+    # Arrange: the seeded project and its snapshot (step 8)
     rt, stamps, ids = seeded_runtime(tmp_path, monkeypatch)
     config = rt.config
     clock = FixedClock(T)
-    snap = take_snapshot("p", stamps, lambda name: (MARKER, None), (), lambda: Identity("bot", "Bot"))
-    assert snap.marker == MARKER
-    assert snap.progress is None
-    given = Given(record=rt.store.read("p"), inbox=rt.store.read_inbox())
+    snap = dataclasses.replace(take_snapshot("p", stamps, rt.ship.marked_view, ()),
+                               identity=Identity("bot", "Bot"), marker=MARKER, progress=None)
 
     real_run_read = projector.run_read
+    alone = ReadRuntime(snap, config, clock)
+    J = json.loads(real_run_read(alone, "get_spine", {}))
+    spine_ids = [row["id"] for row in J["body"]["spine"]]
     calls = []
 
     def counting(read_rt, tool, inputs):
@@ -197,11 +208,11 @@ def test_build_parts_and_tokens(tmp_path, monkeypatch):
     assert {tool for tool, _ in others} <= {ENTRY_TOOL, LAYER_TOOL}, others
 
     # 2. the spine head joins its HEAD reads in order, each run_read's own bytes; spine has no rest, ship has
-    alone = ReadRuntime(snap, config, clock, None)
     head = json.loads(P.views["spine"].head.fields)
     assert list(head) == list(HEAD["spine"])
     for name in HEAD["spine"]:
-        assert head[name] == json.loads(real_run_read(alone, *BUNDLE[name])), name
+        assert set(head[name]) == {"status", "body"}, (name, head[name])
+        assert head[name] == json.loads(real_run_read(ReadRuntime(snap, config, clock), *BUNDLE[name])), name
     assert P.views["spine"].rest is None
     assert P.views["ship"].rest is not None
 
@@ -216,12 +227,8 @@ def test_build_parts_and_tokens(tmp_path, monkeypatch):
     read = P.views["read"]
     assert set(read.selections) == set(LAYERS)
     assert read.head == read.selections["B"][0]
-    spine_names = [name for name in BUNDLE if BUNDLE[name][0] == "get_spine"]
-    assert len(spine_names) == 1, spine_names
-    listed = [row["id"] for row in json.loads(real_run_read(alone, *BUNDLE[spine_names[0]]))["spine"]]
-    assert set(ids.values()) <= set(listed)
-    assert set(P.views["spine"].selections) == set(listed)
-    assert len(P.views["spine"].selections) == len(set(listed))
+    assert set(P.views["spine"].selections) == set(spine_ids)
+    assert set(spine_ids) == set(ids.values()), (spine_ids, ids)
 
     # 5. only the marker's counter changes: ship's token moves, spine's does not
     Q = build(dataclasses.replace(snap, marker=("n", 2, "bot")), config, clock)
@@ -232,17 +239,9 @@ def test_build_parts_and_tokens(tmp_path, monkeypatch):
     R = build(dataclasses.replace(snap, identity=Identity("bot", "User")), config, clock)
     assert R.views["ship"].token != P.views["ship"].token
 
-    # 7. only the inbox digest changes: queues' and spine's tokens move, order's does not
-    dispatched(rt, "post_request", {"type": "initiate", "title": "another project", "project": "q",
-                                    "actor": ACTOR})
-    b2 = stamps.get(INBOX_KEY).data
-    assert b2 != snap.inbox.data
-    U = build(dataclasses.replace(snap, inbox=Stamp(b2, record_digest(b2), 1)), config, clock)
-    for view in INBOX_VIEWS:
-        assert U.views[view].token != P.views[view].token, view
-    assert U.views["order"].token == P.views["order"].token
-
-    # 8. with given: every part byte-equal; tokens equal off the inbox, different on it
+    # 8. with given, the records the store holds at the snapshot: every part byte-equal; tokens equal
+    # off the inbox and issue log, different on them (run before step 7, whose write moves the inbox)
+    given = Given(rt.store.read("p"), rt.store.read_inbox(), rt.store.read_issues())
     G = build(snap, config, clock, given=given)
     assert parts(G) == parts(P)
     assert G.run == P.run
@@ -250,6 +249,16 @@ def test_build_parts_and_tokens(tmp_path, monkeypatch):
         assert G.views[view].token == P.views[view].token, view
     for view in INBOX_VIEWS:
         assert G.views[view].token != P.views[view].token, view
+
+    # 7. only the inbox digest changes: queues' and spine's tokens move, order's does not
+    dispatched(rt, "post_request", {"type": "feature", "title": "another request", "project": "p",
+                                    "actor": ACTOR})
+    b2 = stamps.get(INBOX_KEY).data
+    assert b2 != snap.inbox.data
+    U = build(dataclasses.replace(snap, inbox=Stamp(b2, record_digest(b2), 1)), config, clock)
+    for view in INBOX_VIEWS:
+        assert U.views[view].token != P.views[view].token, view
+    assert U.views["order"].token == P.views["order"].token
 
     # 9. the run part: null without progress; copied from a real registry's progress view, never from run
     assert P.run == b"null"
