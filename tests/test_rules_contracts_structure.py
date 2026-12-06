@@ -1,4 +1,8 @@
-"""mu_spec/rules/contracts.py is the one owner of the amendment preview's contract check, by AST (T-636).
+"""mu_spec/rules/contracts.py is the one owner of the amendment preview's contract check, by AST (T-650).
+
+Its names never collide with the Ship part's own (SHIP_PART_NAMES): defined_elsewhere, a helper of this
+test that parses and never imports, finds a CONTRACTS_NAMES name defined in any other module, the Ship
+part's included, and is checked on fixture copies of the package in tmp_path.
 
 A plain unit test: it parses the package's source with ast and imports from the package only
 mu_spec.rules.contracts, for its declared tuples, mu_spec.rules.units, for UNITS_NAMES, and
@@ -11,8 +15,10 @@ imported inside the test, so a module not yet written fails only the tests that 
 """
 
 import ast
+import shutil
 import sys
 from collections import Counter
+from pathlib import Path
 
 from tests.test_rules_graph_structure import (
     imports,
@@ -29,9 +35,34 @@ from tests.test_rules_graph_structure import (
 ENGINE = "mu_spec.rules.contracts"
 ALLOWED = ("mu_spec.codec", "mu_spec.order", "mu_spec.rules.graph", "mu_spec.rules.units")
 NEVER = ("mu_spec.github", "mu_spec.ship", "mu_spec.store", "mu_spec.measure", "mu_spec.writer", "mu_spec.registry")
-NAMES = ('shipped_units', 'keyed_by_lineage', 'render_ticket', 'contract_of', 'contracts', 'would_ship')
+NAMES = ('shipped_units', 'keyed_by_lineage', 'preview_ticket', 'preview_contract', 'contracts', 'would_ship')
+PART_NAMES = ('ticket_of', 'render_ticket', 'contract_of')
 CALLERS = ('mu_spec.writes.amendments',)
-DECLARED = {"SHIP_KINDS", "WOULD_SHIP_FIELDS", "CONTRACTS_NAMES", "CONTRACTS_CALLERS"}
+DECLARED = {"SHIP_KINDS", "WOULD_SHIP_FIELDS", "SHIP_PART_NAMES", "CONTRACTS_NAMES", "CONTRACTS_CALLERS"}
+
+
+def defined_elsewhere(pkg_dir: Path, names) -> list[tuple[str, str]]:
+    """Sorted (m, n) for every module m under pkg_dir but the engine and every n among names that m
+    defines at top level; parsing only, never importing."""
+    wanted = set(names)
+    return sorted((m, n) for m, path in package_modules(pkg_dir).items() if m != ENGINE
+                  for n in top_defs(parse(path)) & wanted)
+
+
+def _give(copy: Path, rel: str, text: str) -> None:
+    """Append text to the copy's file rel when present, else write it, with an empty __init__.py for
+    any package directory between the copy's top and the file that the copy lacks."""
+    path = copy / rel
+    for d in path.relative_to(copy).parents:
+        init = copy / d / "__init__.py"
+        if d != Path(".") and not init.exists():
+            init.parent.mkdir(parents=True, exist_ok=True)
+            init.write_text("")
+    if path.exists():
+        old = path.read_text(encoding="utf-8")
+        path.write_text(old + ("" if old.endswith("\n") or not old else "\n") + text + "\n", encoding="utf-8")
+    else:
+        path.write_text(text + "\n", encoding="utf-8")
 
 
 def _would_ship_calls(tree: ast.Module, module: str, package: bool = False) -> list[ast.Call]:
@@ -88,7 +119,7 @@ def _would_ship_calls(tree: ast.Module, module: str, package: bool = False) -> l
     return out
 
 
-def test_rules_contracts_one_owner():
+def test_rules_contracts_one_owner(tmp_path):
     # the call finder, self-checked on snippets first
     assert _would_ship_calls(ast.parse("from mu_spec.rules.contracts import would_ship\nwould_ship(a, b)"),
                              CALLERS[0])
@@ -106,6 +137,7 @@ def test_rules_contracts_one_owner():
         CONTRACTS_CALLERS,
         CONTRACTS_NAMES,
         SHIP_KINDS,
+        SHIP_PART_NAMES,
         WOULD_SHIP_FIELDS,
     )
 
@@ -116,13 +148,16 @@ def test_rules_contracts_one_owner():
     # 1. the declared tuples
     assert CONTRACTS_NAMES == NAMES, CONTRACTS_NAMES
     assert len(CONTRACTS_NAMES) == 6 == len(set(CONTRACTS_NAMES))
+    assert SHIP_PART_NAMES == PART_NAMES, SHIP_PART_NAMES
+    assert sorted(set(CONTRACTS_NAMES) & set(SHIP_PART_NAMES)) == []
+    assert sorted({'render_ticket', 'contract_of', 'ticket_of'} & set(CONTRACTS_NAMES)) == []
     assert SHIP_KINDS == ('edit', 'follow_up'), SHIP_KINDS
     assert WOULD_SHIP_FIELDS == ('key', 'number', 'ship'), WOULD_SHIP_FIELDS
     assert CONTRACTS_CALLERS == CALLERS, CONTRACTS_CALLERS
     assert sorted(set(CONTRACTS_NAMES) & set(UNITS_NAMES)) == []
     assert sorted(set(CONTRACTS_NAMES) & set(GRAPH_NAMES)) == []
 
-    # 2. contracts.py's public defs are exactly CONTRACTS_NAMES, each once; no public class; the four assignments
+    # 2. contracts.py's public defs are exactly CONTRACTS_NAMES, each once; no public class; the five assignments
     top = package_dir()
     modules = package_modules(top)
     assert ENGINE in modules and modules[ENGINE].name == "contracts.py", sorted(modules)
@@ -139,17 +174,25 @@ def test_rules_contracts_one_owner():
     bad = sorted(n for n in named
                  if not any(under(n, a) for a in ALLOWED) and n.split(".")[0] not in sys.stdlib_module_names)
     assert bad == [], f"{ENGINE} imports {bad!r}"
+    assert sorted(n for n in named if n == "mu_spec.ship" or n.startswith("mu_spec.ship.")) == []
     assert sorted(n for n in named if any(under(n, m) for m in NEVER)) == []
 
     # 4. the engine defines no units or graph name, and no other module defines a CONTRACTS_NAMES name
     assert sorted(top_defs(C) & (set(UNITS_NAMES) | set(GRAPH_NAMES))) == []
-    for m, path in modules.items():
-        if m == ENGINE:
-            continue
-        clash = sorted(top_defs(parse(path)) & set(CONTRACTS_NAMES))
-        assert clash == [], f"{m} defines {clash!r}"
+    assert defined_elsewhere(top, CONTRACTS_NAMES) == []
 
-    # 5. the amendment handler exists, imports the engine and calls its would_ship
+    # 5. on fixture copies: the Ship part's own names are allowed, a CONTRACTS_NAMES name under it is not
+    one = tmp_path / "one" / "mu_spec"
+    shutil.copytree(top, one)
+    _give(one, "ship/plan.py", "def ticket_of(u):\n    return u")
+    _give(one, "ship/render.py", "def render_ticket(a):\n    return a\ndef contract_of(t):\n    return t")
+    assert defined_elsewhere(one, CONTRACTS_NAMES) == []
+    two = tmp_path / "two" / "mu_spec"
+    shutil.copytree(top, two)
+    _give(two, "ship/render.py", "def preview_contract(t):\n    return t")
+    assert defined_elsewhere(two, CONTRACTS_NAMES) == [('mu_spec.ship.render', 'preview_contract')]
+
+    # 6. the amendment handler exists, imports the engine and calls its would_ship
     for c in CONTRACTS_CALLERS:
         assert c in modules, f"{c} is not a module of the package"
         package = modules[c].name == "__init__.py"
@@ -158,5 +201,5 @@ def test_rules_contracts_one_owner():
         assert any(under(n, ENGINE) for n in found), f"{c} never imports {ENGINE}"
         assert _would_ship_calls(tree, c, package=package), f"{c} never calls {ENGINE}.would_ship"
 
-    # 6. the source sweep passes
+    # 7. the source sweep passes
     assert sweep(top.parent) == []
