@@ -170,7 +170,7 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
                 # 6. with its Ship log removed, nothing has shipped
                 r0 = ProjectRecord.from_doc(p, d0, {n: lg for n, lg in record.logs.items() if n != SHIP_LOG_NAME},
                                             record.keys, record.files)
-                assert tuple(shipped_units(r0)) == (), (p, plain(shipped_units(r0)))
+                assert shipped_units(r0) == (),(p, plain(shipped_units(r0)))
 
         # 7. the record held and unchanged, nothing opened
         assert rt.store.read(p) is record, p
