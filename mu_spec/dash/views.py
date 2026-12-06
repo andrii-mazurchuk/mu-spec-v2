@@ -1,10 +1,11 @@
-"""The reads every screen is drawn from and how each view carries them (S-476).
+"""The reads every screen is drawn from and how each view carries them (S-610).
 
 BUNDLE is today's page's bundle less list_projects; the entry and layer reads are ENTRY_TOOL and
 LAYER_TOOL. HEAD and REST name, per view, the bundle reads its first request carries and those its
 fill-in carries: the head holds what the status and title lines are drawn from and every effect read
 of the controls the view draws, so queues has no rest and its head holds the spine (ratify's effect
-read). SERVER_FILTER is the one filter a view's read answers; LOCAL_FILTERS the page answers alone.
+read). INBOX_READS, ISSUES_READS and MARKER_READS name the reads of each store-wide record.
+SERVER_FILTER is the one filter a view's read answers; LOCAL_FILTERS the page answers alone.
 """
 
 from __future__ import annotations
@@ -12,7 +13,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from mu_spec.dash.projection import VIEWS
-from mu_spec.dash.snapshot import COVERAGE, INBOX, INBOX_VIEWS, MARKER
+from mu_spec.dash.snapshot import (
+    COVERAGE,
+    INBOX,
+    INBOX_VIEWS,
+    ISSUES,
+    ISSUES_VIEWS,
+    MARKER,
+)
 
 BUNDLE: Mapping[str, tuple[str, Mapping[str, object]]] = {   # read name -> (registered tool, inputs besides project)
     "spine": ("get_spine", {}),        "gates": ("check_gates", {}),      "waves": ("get_waves", {}),
@@ -27,6 +35,7 @@ LAYER_TOOL = "review_layer"        # inputs: project, layer, after (paged until 
 LAYERS = ("I", "B", "A", "S", "T")
 DEFAULT_LAYER = "B"
 INBOX_READS = ("requests",)        # the BUNDLE reads that read the request inbox
+ISSUES_READS = ("issues",)         # the BUNDLE reads that read the store-wide issue log
 MARKER_READS = ("emission", "emitted", "ship_failed")   # the BUNDLE reads that read the run state, the login or the Ship events
 HEAD: Mapping[str, tuple[str, ...]] = {
     "spine":   ("spine", "modules", "gates", "units", "requests"),
@@ -52,9 +61,11 @@ LOCAL_FILTERS: Mapping[str, tuple[str, ...]] = {   # answered by the page from w
     "modules": ("file", "fold"), "queues": ("list", "sort", "request"), "ship": ("horizon", "unit"),
 }
 
-# Consistency with S-418: inbox reads are drawn exactly in INBOX_VIEWS, run-state reads only where
-# coverage holds the marker.
+# Consistency with the snapshot entry: inbox reads are drawn exactly in INBOX_VIEWS, issue-log reads
+# exactly in ISSUES_VIEWS, run-state reads only where coverage holds the marker.
 assert set(HEAD) == set(REST) == set(VIEWS)
 assert {v for v in VIEWS for n in HEAD[v] + REST[v] if n in INBOX_READS} == set(INBOX_VIEWS)
+assert {v for v in VIEWS for n in HEAD[v] + REST[v] if n in ISSUES_READS} == set(ISSUES_VIEWS)
 assert all(INBOX in COVERAGE[v] for v in VIEWS for n in HEAD[v] + REST[v] if n in INBOX_READS)
+assert all(ISSUES in COVERAGE[v] for v in VIEWS for n in HEAD[v] + REST[v] if n in ISSUES_READS)
 assert all(MARKER in COVERAGE[v] for v in VIEWS for n in HEAD[v] + REST[v] if n in MARKER_READS)
