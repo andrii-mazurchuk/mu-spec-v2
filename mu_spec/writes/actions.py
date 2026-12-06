@@ -1,4 +1,4 @@
-"""The six writer person-only actions' write handlers and their checks (S-616).
+"""The six writer person-only actions' write handlers and their checks (S-647).
 
 Cut units, ratify, reject, set repo, set labels and grant delegation each run as one turn on the
 project's writer, checked in the running unit's order with refusals from the one catalogue. The
@@ -276,9 +276,6 @@ class _Handler:
 # -- cut units ------------------------------------------------------------------------------------
 
 
-_REASON_SLOT = None  # the reason slot of a REASON_FORM refusal, filled with its message
-
-
 class CutUnitsHandler(_Handler):
     def __init__(self, facts: object) -> None:
         self._facts = facts
@@ -287,19 +284,10 @@ class CutUnitsHandler(_Handler):
 
     def build(self, state: ProjectRecord, call: WriteCall, doc: dict, ids: IdAllocator,
               at: datetime.datetime) -> Built:
-        facts = self._facts
-        project = state.name
-        report = facts.gate_report(state)  # type: ignore[attr-defined]
-        if not report["sound"]:
-            self._refuse("CUT_UNSOUND", extra={"project": project, "cut": False, "reason": _REASON_SLOT,
-                                               "gates": report})
-        if not doc.get("modules"):
-            self._refuse("CUT_NO_MODULES", extra={
-                "project": project, "cut": False, "reason": _REASON_SLOT,
-                "unimplemented": list(facts.spec_ids(state)),  # type: ignore[attr-defined]
-            })
+        # every refusal of a cut (CUT_UNSOUND, CUT_NO_MODULES among them) is the work-unit engine's,
+        # raised inside take_cut; nothing about the cut is judged here
         try:
-            return facts.take_cut(state, at, call.args.get("note"))  # type: ignore[attr-defined,no-any-return]
+            return self._facts.take_cut(state, at, call.args.get("note"))  # type: ignore[attr-defined,no-any-return]
         except Refused as r:
             self.refused = r
             raise
