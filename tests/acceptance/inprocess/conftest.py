@@ -1,7 +1,8 @@
-"""The in-process subtree: checks over the stored copy that import the rebuilt package (S-508).
+"""The in-process subtree: checks over the stored copy that import the rebuilt package (S-655).
 
 Only modules under tests/acceptance/inprocess import mu_spec. rebuilt_package, autouse for the
-subtree, fails every check unless mu_spec comes from the rebuilt install at the repository root.
+subtree, fails every check unless every home in mu_spec's __path__ is the rebuilt install at the
+repository root, so a mu_spec with or without __init__.py is found the same way.
 written_store hands a check that asks for it a session copy of the committed store the running unit
 wrote (WRITTEN_SUBDIR beside this file); it launches nothing and reads no environment.
 """
@@ -9,6 +10,7 @@ wrote (WRITTEN_SUBDIR beside this file); it launches nothing and reads no enviro
 import os
 import shutil
 from pathlib import Path
+from typing import Sequence  # noqa: UP035 -- the import list S-655 declares
 
 import pytest
 
@@ -22,22 +24,23 @@ WRITTEN_CR_TEXT = "{path!r} holds a CR byte in {file!r}: the store the running u
 NOT_REBUILT_TEXT = "mu_spec was imported from {found!r}, not from the rebuilt install {expected!r}"
 
 
-def _same_dir(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+def package_homes(locations: Sequence[str]) -> tuple[str, ...]:
+    """For each entry of a package's __path__, in order: the absolute directory that holds it."""
+    return tuple(os.path.dirname(os.path.abspath(entry)) for entry in locations)
 
 
 @pytest.fixture(scope="session", autouse=True)
 def rebuilt_package(acceptance_inputs: "AcceptanceInputs") -> None:  # noqa: F821
+    # __path__, never __file__: a namespace mu_spec (no __init__.py) has no __file__, one portion per home
     expected = acceptance_inputs.rebuilt_install
     try:
         import mu_spec
     except ImportError:
-        found = None
+        homes: tuple[str, ...] = ()
     else:
-        init = getattr(mu_spec, "__file__", None)
-        found = os.path.dirname(os.path.dirname(os.path.abspath(init))) if init else None
-    if found is None or not _same_dir(found, expected):
-        pytest.fail(NOT_REBUILT_TEXT.format(found=found, expected=expected), pytrace=False)
+        homes = package_homes(list(mu_spec.__path__))
+    if not homes or any(os.path.normcase(h) != os.path.normcase(expected) for h in homes):
+        pytest.fail(NOT_REBUILT_TEXT.format(found=os.pathsep.join(homes), expected=expected), pytrace=False)
 
 
 @pytest.fixture(scope="session")
