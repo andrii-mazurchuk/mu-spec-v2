@@ -1,8 +1,8 @@
-"""The six writer person-only actions' handlers in mu_spec.writes.actions (T-608, T-609, T-610).
+"""The six writer person-only actions' handlers in mu_spec.writes.actions (T-649, T-609, T-610).
 
-Their checks before the project lookup are held apart as PRE_ORDERS; cut units judges soundness by
-the one gate report, then modules absent or empty, and returns take_cut's Built unchanged as a lines
-turn; the manifest actions change only their keys, in order, over literal manifests in today's
+Their checks before the project lookup are held apart as PRE_ORDERS; cut units calls only take_cut,
+re-raising its refusals unchanged and returning its Built unchanged as a lines turn, judging neither
+soundness nor modules itself; the manifest actions change only their keys, in order, over literal manifests in today's
 layout, and carry no rewrites. Through a real writer a taken cut appends one cut-log line, leaves
 the manifest bytes as they were and records its one change line last, after the action's event, and
 a failed append raises out of submit with nothing appended or recorded. Ratify and reject are judged
@@ -37,45 +37,47 @@ D_LAB = dict(D_MOD, labels=["old"], pickup=["claimed"])
 
 SOUND = {"sound": True, "complete": True, "clean": True, "findings": [], "cosmetic": [], "slice_findings": []}
 UNSOUND = dict(SOUND, sound=False, findings=[{"kind": "orphan", "id": "B-9"}])
-CONDITIONS = {"ok": False, "sound": True, "modules": True, "dead_ends": ["B-3"],
-              "cycle": ["a", "b", "a"], "dead_blockers": ["S-9"]}
-SPEC_IDS = ("S-1", "S-2")
 UNSOUND_TEXT = "graph is unsound -- it contains orphaned entries"
+NO_MODULES_TEXT = ("no modules are declared, so there is nothing to cut. A work unit is a set of files and the "
+                   "entries they implement; with no module map every entry is unimplemented and no unit has "
+                   "anything to write")
 
 
 class FakeFacts:
-    """A ShipFacts recording every call by name with its positional arguments.
+    """A ShipFacts whose take_cut records each call with its positional arguments.
 
-    gate_report answers report; take_cut raises cut when it is an exception and answers it otherwise.
+    take_cut raises cut when it is an exception, answers cut(*args) when it is callable and cut
+    otherwise. Every other member (gate_report, gate_conditions, spec_ids, latest_cut, settings and
+    the rest) raises AssertionError when called: the cut handler uses facts only through take_cut.
     """
 
-    def __init__(self, report, cut=None):
-        self.report = report
+    def __init__(self, cut=None):
         self.cut = cut
-        self.calls = []
-
-    def gate_report(self, state):
-        self.calls.append(("gate_report", (state,)))
-        return copy.deepcopy(self.report)
-
-    def gate_conditions(self, state):
-        self.calls.append(("gate_conditions", (state,)))
-        return copy.deepcopy(CONDITIONS)
-
-    def spec_ids(self, state):
-        self.calls.append(("spec_ids", (state,)))
-        return SPEC_IDS
+        self.cuts = []
 
     def take_cut(self, *args):
-        self.calls.append(("take_cut", args))
+        self.cuts.append(args)
         if isinstance(self.cut, BaseException):
             raise self.cut
         if callable(self.cut):
             return self.cut(*args)
         return self.cut
 
-    def called(self, name):
-        return [args for called, args in self.calls if called == name]
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+
+        def member(*args, **kwargs):
+            raise AssertionError(f"the cut handler called facts.{name}; it may call only take_cut")
+
+        return member
+
+
+class SoundFacts(FakeFacts):
+    """A FakeFacts whose gate_report answers SOUND."""
+
+    def gate_report(self, state):
+        return copy.deepcopy(SOUND)
 
 
 class FakeIds:
@@ -196,8 +198,9 @@ def test_writer_action_handlers():
     for action in ("cut_units", "ratify", "reject"):
         assert tuple(PRE_ORDERS[action]) == (), action
 
-    # 3. cut units
+    # 3. cut units: take_cut alone judges the cut; every other facts member raises AssertionError
     cut_call = WriteCall("cut_units", {"note": "n"}, "a", None, False)
+    assert tuple(CutUnitsHandler.check_order) == ()
 
     def cut(d, facts):
         state = state_of(d)
@@ -207,62 +210,60 @@ def test_writer_action_handlers():
         h = CutUnitsHandler(facts)
         return h, state, doc, before, ids
 
-    # 3a. an unsound graph refuses, whatever the manifest holds
-    facts = FakeFacts(UNSOUND)
+    def refused(name, extra):
+        with pytest.raises(Refused) as caught:
+            refuse(name, extra=extra)
+        return caught.value
+
+    # 3a. take_cut's CUT_UNSOUND is kept and re-raised unchanged
+    cu = refused("CUT_UNSOUND", {"project": "p", "cut": False, "reason": None, "gates": UNSOUND})
+    facts = FakeFacts(cu)
     h, state, doc, before, ids = cut(D_MOD, facts)
-    e = raised_by(h.build, state, cut_call, doc, ids, AT)
-    assert e.refusal.name == "CUT_UNSOUND"
-    assert e.status == 409
-    assert h.refused is e
-    b = answer_body(e)
-    assert list(b)[:3] == ["project", "cut", "reason"]
+    assert raised_by(h.build, state, cut_call, doc, ids, AT) is cu
+    assert h.refused is cu
+    assert cu.status == 409
+    b = answer_body(cu)
+    assert list(b) == ["project", "cut", "reason", "gates"]
     assert b["project"] == "p"
     assert b["cut"] is False
     assert b["reason"] == UNSOUND_TEXT
     assert b["gates"] == UNSOUND
     assert "error" not in b
     assert doc == before
-    assert facts.called("take_cut") == []
+    assert ids.allocated == []
+    assert facts.cuts == [(state, AT, "n")]
 
-    # 3b. a sound graph with modules empty, and with modules absent, refuses with no gates
-    for d in (D_EMPTY, D_ABSENT):
-        facts = FakeFacts(SOUND)
-        h, state, doc, before, ids = cut(d, facts)
-        e = raised_by(h.build, state, cut_call, doc, ids, AT)
-        assert e.refusal.name == "CUT_NO_MODULES", d
-        assert e.status == 409
-        assert h.refused is e
-        b = answer_body(e)
-        assert b["unimplemented"] == list(SPEC_IDS)
-        assert "gates" not in b
-        assert "error" not in b
-        assert doc == before
-        assert facts.called("take_cut") == [], d
-
-    # 3c. soundness is checked before modules
-    facts = FakeFacts(UNSOUND)
+    # 3b. take_cut's CUT_NO_MODULES is kept and re-raised unchanged
+    cn = refused("CUT_NO_MODULES", {"project": "p", "cut": False, "reason": None, "unimplemented": ["S-1", "S-2"]})
+    facts = FakeFacts(cn)
     h, state, doc, before, ids = cut(D_EMPTY, facts)
-    assert raised_by(h.build, state, cut_call, doc, ids, AT).refusal.name == "CUT_UNSOUND"
+    assert raised_by(h.build, state, cut_call, doc, ids, AT) is cn
+    assert h.refused is cn
+    assert cn.status == 409
+    b = answer_body(cn)
+    assert cn.message == NO_MODULES_TEXT
+    assert b["reason"] == cn.message
+    assert b["unimplemented"] == ["S-1", "S-2"]
+    assert "gates" not in b
+    assert "error" not in b
+    assert facts.cuts == [(state, AT, "n")]
 
-    # 3d. take_cut's refusal is kept and re-raised unchanged
-    with pytest.raises(Refused) as caught:
-        refuse("CUT_NO_MODULES", extra={"project": "p", "cut": False, "reason": None, "unimplemented": []})
-    c = caught.value
-    facts = FakeFacts(SOUND, cut=c)
-    h, state, doc, before, ids = cut(D_MOD, facts)
-    assert raised_by(h.build, state, cut_call, doc, ids, AT) is c
-    assert h.refused is c
-    assert facts.called("take_cut") == [(state, AT, "n")]
-
-    # 3e. dead ends, a cycle and dead blockers never refuse a cut; take_cut's Built is returned unchanged
+    # 3c. a manifest declaring no modules is not refused by the handler: take_cut's Built is returned
     bt = Built({"project": "p", "cut": True, "seq": 1}, 200, appends={CUT_LOG_NAME: (cut_line(AT, "n"),)})
-    facts = FakeFacts(SOUND, cut=bt)
+    for d in (D_EMPTY, D_ABSENT):
+        facts = FakeFacts(bt)
+        h, state, doc, before, ids = cut(d, facts)
+        assert h.build(state, cut_call, doc, ids, AT) is bt, d
+        assert h.refused is None
+
+    # 3d. a taken cut's Built is returned unchanged, doc and ids untouched
+    facts = FakeFacts(bt)
     h, state, doc, before, ids = cut(D_MOD, facts)
     assert h.build(state, cut_call, doc, ids, AT) is bt
     assert h.refused is None
     assert doc == before
     assert ids.allocated == []
-    assert facts.called("take_cut") == [(state, AT, "n")]
+    assert facts.cuts == [(state, AT, "n")]
 
     # 4. set labels: labels checked before pickup, stored trimmed with first occurrences kept
     def labels(body):
@@ -393,7 +394,7 @@ def test_cut_through_writer(tmp_path, monkeypatch):
     def taken(state, at, note):
         return Built({"project": "p", "cut": True, "seq": 1}, 200, appends={CUT_LOG_NAME: (cut_line(at, note),)})
 
-    facts = FakeFacts(SOUND, cut=taken)
+    facts = SoundFacts(taken)
     m0 = manifest.read_bytes()
     c0 = cut_log.read_bytes() if cut_log.exists() else b""
     log0 = rt.store.read_log(project="p")
