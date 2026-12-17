@@ -1,11 +1,12 @@
-"""mu_spec.dash.assemble: build_dash_parts, the one construction site of the dashboard's server parts (S-356).
+"""mu_spec.dash.assemble: build_dash_parts, the one construction site of the dashboard's server parts (S-614).
 
-T-144 pins that, over a store holding two projects and a runtime built with build_ship and a real
+T-680 pins that, over a store holding two projects and a runtime built with build_ship and a real
 Stamps, the published list names exactly the registry's projects, the parts hand over the Ship part's
 one marker, its nonce and the very Stamps, and the Stamps' one observer is taken; and that, with a fake
-Ship part and a fake Dispatcher, the generation source is set to stamps.generation before the
-dispatcher is constructed and started, the dispatcher is given the store's read_inbox and the Ship
-part's identity as bound methods and not their results, and start is given the store's whole log (two
+Ship part and a fake Dispatcher with exactly S-613's parameters, the generation source is set to
+stamps.generation before the dispatcher is constructed and started, the dispatcher is given the store's
+read_inbox and read_issues and the Ship part's identity and progress_view as bound methods and not their
+results, no worker factory and the runtime's clock, and start is given the store's whole log (two
 records of different kinds and projects, appended before the runtime is built), in full and in order.
 Modules under test are imported inside the test, so a module not yet written fails only the tests that
 need it.
@@ -112,19 +113,19 @@ class FakeShip:
         self.learned.append(runtime)
 
 
-def dispatcher_arguments(stamps, marked_view, marker, names, config, clock, read_inbox,
-                         worker=None, identity=None, progress_view=None, learn=None):
-    """The Dispatcher's parameters as S-355 names them; binds a call's arguments to their names."""
-
-
 def fake_dispatcher_class(order: list, made: list):
-    """A Dispatcher stand-in listing its construction and start(log) in order; each one made in made."""
+    """A Dispatcher stand-in with exactly S-613's parameters, listing its construction and start(log)
+    in order; each one made in made, its call bound to parameter names, defaults applied, in given."""
 
     class FakeDispatcher:
-        def __init__(self, *args, **kwargs) -> None:
+        def __init__(self, stamps, marked_view, marker, names, config, clock, read_inbox,
+                     worker=None, identity=None, progress_view=None, learn=None, read_issues=None) -> None:
+            bound = inspect.signature(FakeDispatcher.__init__).bind(
+                self, stamps, marked_view, marker, names, config, clock, read_inbox, worker=worker,
+                identity=identity, progress_view=progress_view, learn=learn, read_issues=read_issues)
+            bound.apply_defaults()
+            self.given = {name: value for name, value in bound.arguments.items() if name != "self"}
             order.append("Dispatcher")
-            bound = inspect.signature(dispatcher_arguments).bind(*args, **kwargs)
-            self.given = dict(bound.arguments)
             self.published = object()
             self.logs: list = []
             made.append(self)
@@ -182,13 +183,20 @@ def test_build_dash_parts_order(tmp_path, monkeypatch):
     assert source == stamps.generation
     assert inspect.ismethod(source) and source.__self__ is stamps
 
-    # 5. read_inbox and identity as bound methods, not their results; start given the whole log
+    # 5. read_inbox, read_issues, identity and progress_view as bound methods, not their results; no
+    # worker factory; the runtime's clock; start given the whole log
     assert len(made) == 1
     given = made[0].given
     assert given["read_inbox"] == runtime.store.read_inbox
     assert inspect.ismethod(given["read_inbox"]) and given["read_inbox"].__self__ is runtime.store
+    assert given["read_issues"] == runtime.store.read_issues
+    assert inspect.ismethod(given["read_issues"]) and given["read_issues"].__self__ is runtime.store
     assert given["identity"] == fake_ship.identity
     assert inspect.ismethod(given["identity"]) and given["identity"].__self__ is fake_ship
+    assert given["progress_view"] == fake_ship.progress_view
+    assert inspect.ismethod(given["progress_view"]) and given["progress_view"].__self__ is fake_ship
+    assert given["worker"] is None
+    assert given["clock"] is runtime.clock
     assert len(made[0].logs) == 1
     whole = list(runtime.store.read_log())
     assert len(whole) == 2
@@ -197,15 +205,12 @@ def test_build_dash_parts_order(tmp_path, monkeypatch):
     given_log = list(made[0].logs[0])
     assert [record.doc for record in given_log] == [record.doc for record in whole]
 
-    # the rest of what the dispatcher is handed, as S-356 names it, and no worker factory
+    # the rest of what the dispatcher is handed, as S-614 names it
     assert given["stamps"] is stamps
     assert given["marked_view"] == fake_ship.marked_view
     assert given["marker"] is fake_ship.marker
     assert sorted(given["names"]) == sorted(runtime.registry.names())
     assert given["config"] is runtime.config
-    assert given["clock"] is runtime.clock
-    assert given["progress_view"] == fake_ship.progress_view
-    assert "worker" not in given
 
     # learn is learn_identity bound to this runtime: never called here, once per call after
     assert fake_ship.learned == []
