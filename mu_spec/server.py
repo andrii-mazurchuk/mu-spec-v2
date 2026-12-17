@@ -1,8 +1,9 @@
 """The request server: one thread per request over the listener the start sequence bound, and route,
-its one fixed route order (S-615).
+its one fixed route order (S-673).
 
 route tries, in order: the two dashboard reads on their raw bytes, the page file, today's body parse,
-the unit contract, the person-only actions through route_action, the tools through the catalogue,
+the unit contract handed the counts read for /stats and the structure read for /stats/structure, the
+person-only actions through route_action, the tools through the catalogue,
 then not found. An Outcome is sent as its raw bytes with its content type when it carries them and as
 JSON otherwise. A close-without-answer, and an exception escaping an action or a tool, is sent as a
 closed connection: no status line and no text, as the running unit ends a request whose handler lets
@@ -38,8 +39,8 @@ from mu_spec.tools.catalogue import dispatch, find_tool
 from mu_spec.writer import Outcome
 
 __all__ = [
-    "CLOSED", "JSON_TYPE", "PAGE_ASSET", "PAGE_METHOD", "PAGE_ROUTE", "PAGE_TYPE", "Reply", "Served",
-    "outcome_reply", "route", "serve",
+    "CLOSED", "JSON_TYPE", "PAGE_ASSET", "PAGE_METHOD", "PAGE_ROUTE", "PAGE_TYPE", "STRUCTURE_PATH", "Reply",
+    "Served", "counts_for", "outcome_reply", "route", "serve",
 ]
 
 PAGE_METHOD = "GET"
@@ -47,6 +48,7 @@ PAGE_ROUTE = "/dashboard"        # the running unit's dashboard route
 PAGE_ASSET = "dashboard.html"    # the committed page, relative to the mu_spec package directory
 PAGE_TYPE = "text/html; charset=utf-8"
 JSON_TYPE = "application/json"
+STRUCTURE_PATH = "/stats/structure"   # the one count route answered from Served.structure
 NO_DASHBOARD = {"error": "no dashboard"}   # 404, the running unit's answer when the page file is absent
 
 # the running unit's server.handle change line for a POST no route takes
@@ -63,8 +65,9 @@ class Served:
 
     runtime: Runtime
     bound: Mapping[str, ActionHandler]
-    counts: CountsRead
+    counts: CountsRead        # the /stats counts read bound to the runtime
     dash: DashParts
+    structure: CountsRead     # the /stats/structure counts read bound to the runtime
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,11 @@ class Reply:
 
 
 CLOSED = Reply(None, JSON_TYPE, b"")
+
+
+def counts_for(served: Served, path: str) -> CountsRead:
+    """The count read the contract is handed for path: the structure read for STRUCTURE_PATH, else counts."""
+    return served.structure if path == STRUCTURE_PATH else served.counts
 
 
 def _json(status: int, value: object) -> Reply:
@@ -188,7 +196,7 @@ def route(served: Served, method: str, target: str, body: bytes, received_at: fl
     # 4. the unit contract; the time is read here, once per request
     now = runtime.clock.now()
     try:
-        c = answer(runtime.prompts, served.counts, method, path, now.timestamp())
+        c = answer(runtime.prompts, counts_for(served, path), method, path, now.timestamp())
     except Exception:  # noqa: BLE001
         return CLOSED
     if c is not None:
