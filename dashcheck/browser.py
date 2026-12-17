@@ -918,6 +918,26 @@ def choose_unit(o: Opened, key: str) -> None:
     o.drawn()
 
 
+_UNIT_CARD = ".timeline button.card"
+_PICKED_UNIT_JS = ("() => [...document.querySelectorAll('.timeline button.card.picked')]"
+                   ".map((e) => (e.querySelector('span') || e).innerText.trim())")
+
+
+def choose_unit_card(o: Opened) -> str | None:
+    """Clicks the last unit card the order view shows, not the one it opened on unless it is the only one;
+    returns its shown label."""
+    cards = o.doc().locator(_UNIT_CARD + ":visible:not(.picked)")
+    if not cards.count():
+        cards = o.doc().locator(_UNIT_CARD + ":visible")
+    if not cards.count():
+        return None
+    card = cards.last
+    label = card.locator("span").first.inner_text(timeout=WAIT_S * 1000).strip()
+    card.click(timeout=WAIT_S * 1000)
+    o.drawn()
+    return label
+
+
 def _new_context(browser, scheme: str = "light", project: str | None = None, project_key: str | None = None,
                  visibility: bool = False):
     context = browser.new_context(color_scheme=scheme, viewport={"width": 1440, "height": 1100})
@@ -1068,6 +1088,22 @@ def _selection_faults(o: Opened, project: str, view: str, filt: str | None, when
         on = doc.evaluate("() => [...document.querySelectorAll('[data-block=filter] .on')].map((e) => e.innerText.trim())")
         if on != [filt]:
             faults.append(f"{when}: the selected layer markers are {on}, not [{filt!r}]")
+    if view == "order" and filt is not None:
+        picked = doc.evaluate(_PICKED_UNIT_JS)
+        if picked != [filt]:
+            faults.append(f"{when}: the selected unit markers are {picked}, not [{filt!r}]")
+        title = doc.evaluate("() => { const h = document.querySelector('[data-block=helper] h2');"
+                             " return h ? h.innerText.trim() : null; }")
+        if title != filt:
+            faults.append(f"{when}: the unit panel shows {title!r}, not the chosen unit {filt!r}")
+    if view == "spine" and filt is not None:
+        focus = doc.evaluate("() => [...document.querySelectorAll('li.focus > button')].map((e) => e.innerText.trim())")
+        if len(focus) != 1 or not focus[0].startswith(filt + " ·"):
+            faults.append(f"{when}: the focused entry markers are {focus}, not [{filt!r}]")
+        title = doc.evaluate("() => { const h = document.querySelector('[data-block=helper] h2');"
+                             " return h ? h.innerText.trim() : null; }")
+        if not (title or "").startswith(filt + " ·"):
+            faults.append(f"{when}: the entry panel shows {title!r}, not the chosen entry {filt!r}")
     return faults
 
 
@@ -1096,9 +1132,12 @@ def _seeded_run(r: Run, facts: StoreFacts, defaults, norm: Callable[[str], str],
                         r.faults["page_rule"] += _selection_faults(o, project, view, layer, f"after layer {layer}")
                         seen_seed |= SEED_TEXT in o.texts()
                 elif filt == "unit" and facts.units.get(project):
-                    key = facts.units[project][-1]
-                    choose_unit(o, key)
-                    r.faults["page_rule"] += _selection_faults(o, project, view, key, f"after unit {key}")
+                    label = choose_unit_card(o)
+                    if label is None:
+                        r.faults["page_rule"].append(f"view {view}: no unit card to choose, though the store "
+                                                     f"holds units {list(facts.units[project])}")
+                    else:
+                        r.faults["page_rule"] += _selection_faults(o, project, view, label, f"after unit {label}")
                 elif filt == "entry" and facts.entries.get(project):
                     entry = facts.entries[project][0]
                     type_search(o, entry)
@@ -1204,22 +1243,70 @@ def _tokenless_run(r: Run, placement: str, side: str, slice_colours: set[str]) -
     r.faults["tokenless"] += place_faults(run_name, places["running"], places["rebuilt"])
 
 
-def _open_steps(r: Run, which: str, facts: StoreFacts) -> list[tuple[str, str, str]]:
-    """The open and reload steps on one dashboard: (step, its address, the project its picker shows)."""
-    out: list[tuple[str, str, str]] = []
+# What the page shows as chosen, read by one rule from either page: the heading (view and project), the
+# picker's project, the selected view tab, the focused spine entry, the find box, the picked slice, unit,
+# file and row, and every toggle that is on (the read view's layer, the queues view's list, the edges).
+_SHOWN_JS = """() => {
+  const first = (e) => ((e.innerText || '').trim().split('\\n')[0] || '').trim();
+  const all = (s) => [...document.querySelectorAll(s)].map(first);
+  const sel = document.querySelector('select');
+  return {
+    heading: all('h1'),
+    project: [sel ? sel.value : ''],
+    view: all('.views .selected'),
+    entry: all('li.focus > button'),
+    find: [...document.querySelectorAll('input[title="Find in corpus"]')].map((e) => e.value),
+    slice: [...document.querySelectorAll('.picked')].map((e) => e.dataset.slice !== undefined ? 'slice ' + e.dataset.slice : first(e)),
+    on: all('.toggle.on'),
+  };
+}"""
+
+
+@dataclass(frozen=True)
+class OpenStep:
+    step: str
+    address: str                        # the page's own address, from its path on (the frame's origin differs by run)
+    shown: Mapping[str, tuple[str, ...]]
+
+
+def _open_steps(r: Run, which: str, facts: StoreFacts) -> list[OpenStep]:
+    """The open and reload steps on one dashboard, every kept selection chosen through the page itself."""
+    out: list[OpenStep] = []
     project = facts.names[-1] if len(facts.names) > 1 else facts.names[0]
-    entries = facts.entries.get(project) or ("",)
-    kept = "?" + urllib.parse.urlencode({"q": entries[0], "slice": "x", "layer": "A", "file": "f", "list": "issues"})
+    entries = facts.entries.get(project) or ()
 
     def state(o: Opened, step: str) -> None:
         doc = o.doc()
-        shown = doc.evaluate(
-            "() => { const p = document.querySelector('[data-block=project]');"
-            " const s = p && p.querySelector('select'); return s ? s.value : (p ? p.innerText.trim() : ''); }")
-        out.append((step, urllib.parse.urlsplit(doc.url).fragment, shown))
+        split = urllib.parse.urlsplit(doc.url)
+        shown = {k: tuple(v) for k, v in doc.evaluate(_SHOWN_JS).items()}
+        out.append(OpenStep(step, urllib.parse.urlunsplit(("", "", split.path, split.query, split.fragment)), shown))
+
+    def step(o: Opened, name: str, act: Callable[[], None]) -> None:
+        try:
+            act()
+        except Exception as exc:  # noqa: BLE001 -- a selection the page offers no way to make is a judged fault
+            r.faults["open"].append(f"{which} page, {name}: could not be chosen: {type(exc).__name__}: "
+                                    f"{str(exc).splitlines()[0] if str(exc) else ''}")
+        state(o, name)
+
+    def click(o: Opened, selector: str, last: bool = False) -> None:
+        found = o.doc().locator(selector)
+        (found.last if last else found.first).click(timeout=WAIT_S * 1000)
+        o.drawn()
+
+    def press(o: Opened, pattern: str, what: str) -> None:
+        _click_text(o.doc(), re.compile(pattern), what)
+        o.drawn()
+
+    def find(o: Opened, text: str) -> None:
+        box = o.doc().locator('input[title="Find in corpus"]').first
+        box.fill(text, timeout=WAIT_S * 1000)
+        box.press("Enter")
+        o.drawn()
 
     unit = r.unit(which, "seeded")
     context = _new_context(r.browser)
+    kept_address = ""
     try:
         o = Opened(context, r.proxy, "framed")
         mark = r.proxy.mark()
@@ -1229,22 +1316,31 @@ def _open_steps(r: Run, which: str, facts: StoreFacts) -> list[tuple[str, str, s
             if len(reads) != 1:
                 r.faults["open"].append(f"the page open sent {len(reads)} screen reads, not one")
         state(o, "fresh open")
-        switch_project(o, project)
-        switch_view(o, "read")
-        state(o, "after choosing a project and a view")
-        o.doc().evaluate("(h) => { location.hash = h; }", "#/read" + kept)
-        o.drawn()
-        o.reload()
-        state(o, "reload with kept selections")
+        step(o, "choose a project", lambda: switch_project(o, project))
+        step(o, "choose the spine view", lambda: switch_view(o, "spine"))
+        if entries:
+            step(o, f"choose spine entry {entries[0]}",
+                 lambda: press(o, r"^\s*" + re.escape(entries[0]) + r"\s*·", entries[0]))
+        step(o, "choose the read view", lambda: switch_view(o, "read"))
+        step(o, "choose layer A", lambda: choose_layer(o, "A"))
+        step(o, "choose the last slice in the outline", lambda: click(o, ".outline li > button:visible", last=True))
+        step(o, "type a read search", lambda: find(o, entries[0] if entries else "x"))
+        step(o, "choose the modules view", lambda: switch_view(o, "modules"))
+        step(o, "choose the last file", lambda: click(o, "li:not(.picked) > button.link:visible", last=True))
+        step(o, "choose the queues view", lambda: switch_view(o, "queues"))
+        step(o, "choose the issues list", lambda: press(o, r"^\s*Issues\b", "Issues"))
+        step(o, "choose the read view again", lambda: switch_view(o, "read"))
+        kept_address = urllib.parse.urlsplit(o.doc().url).fragment
+        step(o, "reload with the kept selections", o.reload)
         stop(unit)
         _prepare(r.check_root, r.pristine_store, r.pristine_prompts, "seeded", r.seeded)
         shutil.rmtree(os.path.join(_projects(r.check_root), project))
         unit = _started(r.cmds[which], r.check_root, r.own_env, r.launcher)
-        o.reload()
-        state(o, "reload with the remembered project absent")
-        o.doc().evaluate("(h) => { location.hash = h; }", f"#/{UNKNOWN_VIEW}" + kept)
-        o.reload()
-        state(o, "an address naming an unknown view")
+        step(o, "reload with the remembered project absent", o.reload)
+        # the page's own kept part, as it wrote it, behind a view name no page has
+        query = kept_address.split("?", 1)[1] if "?" in kept_address else ""
+        unknown = f"#/{UNKNOWN_VIEW}" + (f"?{query}" if query else "")
+        step(o, "open an address naming an unknown view with the kept selections", lambda: o.open(unknown))
     finally:
         context.close()
         stop(unit)
@@ -1254,11 +1350,16 @@ def _open_steps(r: Run, which: str, facts: StoreFacts) -> list[tuple[str, str, s
 def _open_run(r: Run, facts: StoreFacts) -> None:
     today = _open_steps(r, "running", facts)
     rebuilt = _open_steps(r, "rebuilt", facts)
-    for (step, a_addr, a_proj), (_, b_addr, b_proj) in zip(today, rebuilt, strict=False):
-        if a_proj != b_proj:
-            r.faults["open"].append(f"{step}: today's page shows project {a_proj!r}, the rebuilt page {b_proj!r}")
-        if a_addr != b_addr:
-            r.faults["open"].append(f"{step}: today's address part is {a_addr!r}, the rebuilt page's {b_addr!r}")
+    for a, b in zip(today, rebuilt, strict=False):
+        if a.step != b.step:
+            r.faults["open"].append(f"today's page took the step {a.step!r} where the rebuilt page took {b.step!r}")
+            break
+        if a.address != b.address:
+            r.faults["open"].append(f"{a.step}: today's address is {a.address!r}, the rebuilt page's {b.address!r}")
+        for part in sorted(set(a.shown) | set(b.shown)):
+            if a.shown.get(part) != b.shown.get(part):
+                r.faults["open"].append(f"{a.step}: today's page shows {part} {list(a.shown.get(part, ()))}, "
+                                        f"the rebuilt page {list(b.shown.get(part, ()))}")
     if len(today) != len(rebuilt):
         r.faults["open"].append(f"today's page took {len(today)} steps, the rebuilt page {len(rebuilt)}")
 
@@ -1280,10 +1381,15 @@ def _wait_read(proxy: Proxy, mark: int, after: float, timeout: float, ok: bool =
 def _hide(r: Run, o: Opened, other, mark: int, after: float, length: float, name: str) -> float:
     """One hide placed against the next ask answered 200 after `after`; returns the show time."""
     faults = r.faults["wiring"]
-    ask = _wait_read(r.proxy, mark, after, ASK_INTERVAL_S * 2 + WAIT_S)
-    if ask is None:
-        faults.append(f"{name}: no screen read answered 200 to place the hide against")
-        return time.monotonic()
+    deadline = time.monotonic() + ASK_INTERVAL_S * 2 + WAIT_S
+    while True:
+        ask = _wait_read(r.proxy, mark, after, max(0.0, deadline - time.monotonic()))
+        if ask is None:
+            faults.append(f"{name}: no screen read answered 200 to place the hide against")
+            return time.monotonic()
+        if time.monotonic() <= ask.at + HIDE_START_S:
+            break
+        after = ask.at   # its hide instant has passed: place the hide against the next ask instead
     time.sleep(max(0.0, ask.at + HIDE_START_S - time.monotonic()))
     hidden_at = time.monotonic()
     other.bring_to_front()
@@ -1321,7 +1427,7 @@ def _wiring_run(r: Run) -> None:
         faults += [f"idle minute: {f}" for f in idle_faults(sorted(x.at for x in _screen_reads(minute)))]
         faults += [f"idle minute: a progress ask at {x.at:.3f}" for x in minute if x.unit_path == "/" + PROGRESS_PATH]
         other = context.new_page()
-        last = _hide(r, o, other, mark, first.at + IDLE_S - ASK_INTERVAL_S, SHORT_HIDE_S, "short hide")
+        last = _hide(r, o, other, mark, first.at + IDLE_S, SHORT_HIDE_S, "short hide")
         last = _hide(r, o, other, mark, last - TIMESTAMP_TOLERANCE_S, LONG_HIDE_S, "long hide")
         other.close()
         # a refresh press: one read at once, and the next ask stays where it was due
