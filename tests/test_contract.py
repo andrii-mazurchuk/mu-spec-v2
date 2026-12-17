@@ -32,6 +32,9 @@ def test_bodies_and_time():
         p_calls.clear()
         c_calls.clear()
 
+    def env(now, metrics):
+        return json.dumps({"unit": "mu-spec", "computed_at": now, "metrics": metrics}).encode("utf-8")
+
     clear()
     r = A("GET", "/health")
     assert r.status == 200
@@ -43,20 +46,38 @@ def test_bodies_and_time():
         clear()
         r = A("GET", path)
         assert r.status == 200
-        assert r.body == b'{"unit": "mu-spec", "computed_at": 123.5, "metrics": {"b": [2], "a": 1}}'
+        assert r.content_type == "application/json"
+        assert r.body == env(123.5, {"b": [2], "a": 1})
+        assert r.body.startswith(b'{"unit": "mu-spec", "computed_at": 123.5, "metrics": {"b"')
         assert len(c_calls) == 1
+
+    seen = []
+
+    def stats_read():
+        seen.append("stats")
+        return {"s": 1}
+
+    def struct_read():
+        seen.append("struct")
+        return {"t": [2]}
+
+    assert answer(FakePrompts(), stats_read, "GET", "/stats", 7.25).body == env(7.25, {"s": 1})
+    assert answer(FakePrompts(), struct_read, "GET", "/stats/structure", 7.25).body == env(7.25, {"t": [2]})
+    assert answer(FakePrompts(), stats_read, "GET", "/stats", 7.25).body == env(7.25, {"s": 1})
+    assert seen == ["stats", "struct", "stats"]
 
     clear()
     r = A("GET", "/prompts/default")
     assert r.status == 200
     assert r.content_type == "text/plain; charset=utf-8"
+    assert r.body == "a\r\nbé".encode()
     assert r.body == b"a\r\nb\xc3\xa9"
     assert p_calls == ["default.md"]
 
     clear()
     r = A("GET", "/prompts/reference")
     assert r.status == 404
-    assert r.body == b'{"error": "no prompt for tier \'reference\'"}'
+    assert r.body == json.dumps({"error": "no prompt for tier 'reference'"}).encode("utf-8")
 
     clear()
     r = A("GET", "/prompts/nope")
@@ -67,7 +88,8 @@ def test_bodies_and_time():
     clear()
     r = A("GET", "/prompts/it's")
     assert r.status == 404
-    assert r.body == b'{"error": "no prompt for tier \\"it\'s\\""}'
+    assert json.loads(r.body) == {"error": 'no prompt for tier "it\'s"'}
+    assert r.body == json.dumps(json.loads(r.body)).encode("utf-8")
     assert p_calls == []
 
     clear()
@@ -112,12 +134,28 @@ def test_bodies_and_time():
 
     assert A("GET", "/healthz", 0) is None
 
+    from mu_spec.contract import COUNT_PATHS, ROUTES, TIME_FIELDS
+
+    assert set(COUNT_PATHS) <= {p for _, p in ROUTES}
+    assert TIME_FIELDS == ("computed_at",)
+
 
 def test_method_and_closed_answers():
     from mu_spec.contract import CountsUnavailable, answer
 
     def unavailable():
         raise CountsUnavailable()
+
+    def refused(status, obj):
+        from mu_spec.contract import CountsRefused
+
+        def read():
+            raise CountsRefused(status, obj)
+
+        return read
+
+    def broken_counts():
+        raise ValueError("x")
 
     try:
         b"\xff".decode("utf-8")
@@ -147,17 +185,37 @@ def test_method_and_closed_answers():
     for path in ("/stats", "/stats/structure"):
         assert answer(Missing(), unavailable, "GET", path, 0).status is None
 
-    r = answer(Missing(), unavailable, "GET", "/health", 0)
-    assert r.status == 200
-    assert r.body == b'{"status": "ok"}'
-    assert answer(Missing(), unavailable, "GET", "/config", 0).status == 200
-    assert answer(Missing(), unavailable, "GET", "/tools", 0).status == 200
+    for path in ("/stats", "/stats/structure"):
+        r = answer(Missing(), refused(400, {"error": "x"}), "GET", path, 5.0)
+        assert r.status == 400
+        assert r.content_type == "application/json"
+        assert r.body == json.dumps({"error": "x"}).encode("utf-8")
+        assert b"computed_at" not in r.body
+
+    for path in ("/stats", "/stats/structure"):
+        r = answer(Missing(), refused(404, {"error": "unknown project ''"}), "GET", path, 5.0)
+        assert r.status == 404
+        assert r.content_type == "application/json"
+        assert r.body == json.dumps({"error": "unknown project ''"}).encode("utf-8")
+        assert b"computed_at" not in r.body
+        assert b"metrics" not in r.body
+
+    with pytest.raises(ValueError) as info:
+        answer(Missing(), broken_counts, "GET", "/stats", 0)
+    assert str(info.value) == "x"
+
+    for read in (unavailable, refused(400, {"error": "x"})):
+        r = answer(Missing(), read, "GET", "/health", 0)
+        assert r.status == 200
+        assert r.body == b'{"status": "ok"}'
+        assert answer(Missing(), read, "GET", "/config", 0).status == 200
+        assert answer(Missing(), read, "GET", "/tools", 0).status == 200
 
     assert answer(BadBytes(), ok_counts, "GET", "/prompts/default", 0).status is None
 
     r = answer(Missing(), ok_counts, "GET", "/prompts/default", 0)
     assert r.status == 404
-    assert r.body == b'{"error": "no prompt for tier \'default\'"}'
+    assert r.body == json.dumps({"error": "no prompt for tier 'default'"}).encode("utf-8")
 
     with pytest.raises(ValueError) as info:
         answer(Broken(), ok_counts, "GET", "/prompts/default", 0)
