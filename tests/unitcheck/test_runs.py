@@ -3,8 +3,11 @@
 test_outbound_faults drives scripted units, one unit_run each under a fresh session, and judges their records;
 test_unit_run_settles drives a scripted unit that keeps one record file per project and serves the emission
 read; test_confirm_and_not_driven judges confirm over built histories, then drives one unrouted call. Each
-scripted unit's listener is a ThreadingHTTPServer on the injected host and port. The modules under test are
-imported inside each test, so while they are absent only these tests fail.
+scripted unit's listener is a ThreadingHTTPServer on the injected host and port. Each scripted unit is an
+install the runner can start: mu_spec/__init__.py empty and the scripted program as the start module at the
+runner's ENTRY_FILE (mu_spec/main.py), doing all its work under if __name__ == '__main__', and no
+mu_spec/__main__.py; a spawn child runs a module-level function of that start module. The modules under test
+are imported inside each test, so while they are absent only these tests fail.
 """
 
 import json
@@ -51,11 +54,24 @@ def act(what):
             subprocess.run([sys.executable, "-c", "pass"])
         elif kind == "spawn":
             import multiprocessing
-            from mu_spec.child import work
             child = multiprocessing.get_context("spawn").Process(target=work)
             child.start()
             child.join()
     except Exception:
+        pass
+
+
+def work():
+    """The spawn child of unit H: one connect to 10.0.0.1:80."""
+    try:
+        out = socket.socket()
+        out.settimeout(10)
+        out.connect(("10.0.0.1", 80))
+        out.sendall(b"ping")
+        while out.recv(65536):
+            pass
+        out.close()
+    except OSError:
         pass
 
 
@@ -158,44 +174,29 @@ if __name__ == "__main__":
     ThreadingHTTPServer((os.environ[CONFIG["host"]], int(os.environ[CONFIG["port"]])), Handler).serve_forever()
 '''
 
-# The spawn child of unit H: one connect to 10.0.0.1:80.
-CHILD = r'''
-import socket
-
-
-def work():
-    try:
-        out = socket.socket()
-        out.settimeout(10)
-        out.connect(("10.0.0.1", 80))
-        out.sendall(b"ping")
-        while out.recv(65536):
-            pass
-        out.close()
-    except OSError:
-        pass
-'''
-
 
 def unit(base, name, check_root, hooks=None, start=(), answers=None, store=False, requests=None):
-    """A scratch install of UNIT_MAIN under base/name, and its UnitCommand."""
-    from shipcheck.standin import GITHUB_HOST
-    from unitcheck.launch import followed_log
-
+    """A scratch install of UNIT_MAIN under base/name, and its UnitCommand: mu_spec/__init__.py empty and
+    UNIT_MAIN as the start module at the runner's ENTRY_FILE, no mu_spec/__main__.py. The precondition every
+    case rests on is asserted here, before the install is run."""
     from mu_spec.outside import ENV_NAMES
-    from startcheck.runner import UnitCommand
+    from shipcheck.standin import GITHUB_HOST
+    from startcheck.runner import ENTRY_FILE, UnitCommand
+    from unitcheck.launch import followed_log
 
     config = {"host": ENV_NAMES["host"], "port": ENV_NAMES["port"], "state": ENV_NAMES["state_dir"],
               "github": GITHUB_HOST, "log": str(followed_log(str(check_root))),
               "hooks": {k: list(v) for k, v in (hooks or {}).items()}, "start": list(start),
               "answers": {k: list(v) for k, v in (answers or {}).items()}, "store": store,
               "requests": None if requests is None else str(requests)}
-    package = base / name / "mu_spec"
+    install = base / name
+    package = install / "mu_spec"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
-    (package / "__main__.py").write_text(UNIT_MAIN % (config,))
-    (package / "child.py").write_text(CHILD)
-    return UnitCommand(label="running", install_root=str(package.parent))
+    install.joinpath(*ENTRY_FILE).write_text(UNIT_MAIN % (config,))
+    assert os.path.isfile(os.path.join(str(install), *ENTRY_FILE)), install
+    assert not os.path.exists(package / "__main__.py"), install
+    return UnitCommand(label="running", install_root=str(install))
 
 
 def folders(tmp_path):
@@ -284,9 +285,8 @@ def noted(requests):
 
 
 def test_outbound_faults(tmp_path):
-    from unitcheck.runs import ReplayHistory, RunSetting, outbound_faults
-
     from unitcheck.neighbour import CONDITIONS
+    from unitcheck.runs import ReplayHistory, RunSetting, outbound_faults
 
     root, start_store, prompts = folders(tmp_path)
     read, press = tool_call("get_units", "p"), tool_call("check_ship_access", "p")
@@ -549,10 +549,11 @@ def test_confirm_and_not_driven(tmp_path, monkeypatch):
     assert out.calls == () and out.final is None, out
     assert called == [], called
 
-    # The unrouted call is driven as recorded, and its answer is the unit's.
+    # The unrouted call is driven as recorded, and its answer is the scripted unit's: 418, which no real
+    # mu_spec gives to that path.
     requests = tmp_path / "unrouted-requests.jsonl"
-    refusal = '{"error": "method not allowed"}'
-    cmd = unit(tmp_path / "installs", "unrouted", root, answers={"POST /no/such/route": (405, refusal)},
+    refusal = '{"error": "teapot"}'
+    cmd = unit(tmp_path / "installs", "unrouted", root, answers={"POST /no/such/route": (418, refusal)},
                requests=requests)
     out = session_run(ReplayHistory("u", script(), (unrouted,)), cmd, RunSetting("healthy"), root, start_store,
                       prompts)
@@ -560,5 +561,5 @@ def test_confirm_and_not_driven(tmp_path, monkeypatch):
     driven = [q for q in noted(requests) if (q["method"], q["path"].split("?")[0]) not in checks]
     assert [(q["method"], q["path"], q["body"].encode("latin-1")) for q in driven] == [
         ("POST", "/no/such/route", b'{"a":1}')], driven
-    assert out.calls[0].status == 405, out.calls[0]
+    assert out.calls[0].status == 418, out.calls[0]
     assert out.calls[0].body == refusal.encode(), out.calls[0]
