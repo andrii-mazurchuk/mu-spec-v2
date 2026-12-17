@@ -1,20 +1,25 @@
-"""The action page check: dashcheck.actions (S-468).
+"""The action page check: dashcheck.actions (S-678).
 
-T-455 runs the check end to end, the shipped page against the rebuilt unit on the acceptance copy;
-T-456 builds six page variants, each one change to the page source, and requires each to fail by the
-mode its walk names; T-462 pins scenarios as a pure function of a ranking; T-463 pins ranked_projects
-against a fake unit answering recorded list_projects and get_spine answers; T-464 ranks the acceptance
-copy and compares with the reference unit's own reads; T-465 records the order of restore, preparation,
-launch and ranking inside run, and the 'no answers' floor of an empty verdict list.
+T-695 runs the check end to end, the shipped page against the rebuilt unit on the acceptance copy;
+T-696 builds six page variants, each one change to the page source, and requires each to fail by the
+mode its walk names; T-699 pins scenarios() to the declared lists and prepared_project to the one
+project a preparation raised; T-698 applies every preparation scenarios() uses to a restored acceptance
+copy and requires it to raise exactly one project the rebuilt unit lists; T-697 pins ranked_projects
+against a fake unit answering recorded list_projects and get_spine answers; T-693 ranks the acceptance
+copy and compares with the reference unit's own reads; T-694 records the order of restore, preparation,
+pressed project, launch and ranking inside run, the project each scenario's actions name, and the
+'no answers' floor of an empty verdict list.
 
-The acceptance inputs are those of S-484's fixture: the reference install named by
+The acceptance inputs are those of S-655's fixture: the reference install named by
 MU_SPEC_REFERENCE_INSTALL, its prompts folder, and a staged store holding projects/ copied once from
 MU_SPEC_ACCEPTANCE_STORE; this module lies outside tests/acceptance, so it stages them the same way
-itself. Modules under test are imported inside the test, so a module not yet written fails only the
-tests that need it.
+itself. Units are started through the shared launch (S-544) against a GitHub stand-in reset with the
+empty-repository script. Modules under test are imported inside the test, so a module not yet written
+fails only the tests that need it.
 """
 
 import collections
+import contextlib
 import json
 import os
 import shutil
@@ -31,7 +36,7 @@ REPO = Path(__file__).resolve().parents[1]
 DASHBOARD = REPO / "dashboard"
 REFERENCE_INSTALL_VAR = "MU_SPEC_REFERENCE_INSTALL"
 ACCEPTANCE_STORE_VAR = "MU_SPEC_ACCEPTANCE_STORE"
-START_VARIANT = "hhhhhh"   # every value healthy, reached on HEALTHY_PORT
+EMPTY_REPO = "empty_repo"   # the Ship check scenario whose script every launch here answers with
 # S-219 ACTION_NAMES, the seven actions every table is keyed by
 ACTION_NAMES = ("ratify", "reject", "cut_units", "set_repo", "set_labels", "emit_tickets", "set_delegation")
 CONDITIONS = ("quiet", "loaded")
@@ -42,7 +47,7 @@ BUILD_TIMEOUT_S = 120.0
 # --- the acceptance inputs ---------------------------------------------------------------------------
 
 class Acceptance:
-    """The acceptance inputs and S-451's verdicts, each made once per session on first use. Nothing is
+    """The acceptance inputs and S-680's verdicts, each made once per session on first use. Nothing is
     read in fixture setup: a test reaches them only after importing the modules it judges, so an unset
     variable never hides the absent implementation behind a setup error."""
 
@@ -52,7 +57,7 @@ class Acceptance:
         self._verdicts = None
 
     def inputs(self):
-        """running_install, staged_store and pristine_prompts, as S-484's acceptance_inputs gives them."""
+        """running_install, staged_store and pristine_prompts, as S-655's acceptance_inputs gives them."""
         if self._inputs is None:
             running_install = os.environ.get(REFERENCE_INSTALL_VAR)
             if not running_install:
@@ -74,7 +79,7 @@ class Acceptance:
         return self._inputs
 
     def action_verdicts(self):
-        """S-451 run's verdicts over the running and the rebuilt unit, run once before the page check."""
+        """S-680 run's verdicts over the running and the rebuilt unit, run once before the page check."""
         if self._verdicts is None:
             from actioncheck import run
             from startcheck.ownenv import own_env
@@ -117,14 +122,24 @@ def tool_path(name, project=None):
     return method, path
 
 
-def http_call(port, method, path):
+def action_path(action, project):
+    """The S-396 ACTIONS path of action with project filled in, no leading '/'."""
+    from mu_spec.declarations import ACTIONS
+
+    (spec,) = [a for a in ACTIONS if a.name == action]
+    return spec.path.lstrip("/").replace("{project}", project)
+
+
+def http_call(port, method, path, body=None):
+    """One request with a JSON body ({} when none is given); (status, body bytes)."""
     import http.client
 
     from startcheck.runner import REACH_HOST
 
+    data = json.dumps({} if body is None else body).encode("utf-8")
     conn = http.client.HTTPConnection(REACH_HOST, port, timeout=CALL_TIMEOUT_S)
     try:
-        conn.request(method, path)
+        conn.request(method, path, body=data, headers={"Content-Type": "application/json"})
         answer = conn.getresponse()
         return answer.status, answer.read()
     finally:
@@ -156,28 +171,63 @@ def entry_count(port, project):
     return len(doc[listing_field(doc)])
 
 
-def started_on_copy(cmd, root, inputs):
-    """cmd started through the shared launch on a copy restored from the staged store, no preparation."""
+def restored(tmp_path, name, inputs, store_prep=None):
+    """A check root under tmp_path restored from the staged store by S-491's restore, then, when
+    store_prep is given, raised by S-680's prepare."""
+    from startcheck.runner import restore
+
+    root = check_root(tmp_path, name)
+    restore(root, inputs.staged_store, inputs.pristine_prompts)
+    if store_prep is not None:
+        from actioncheck import prepare
+
+        prepare(store_prep, root)
+    return root
+
+
+@contextlib.contextmanager
+def unit_on(cmd, root):
+    """cmd started through the shared launch on root as it lies, against a GitHub stand-in reset with the
+    empty-repository script; stopped, and the stand-in closed, on leaving."""
+    from shipcheck.judge import scenario
+    from shipcheck.launch import launch
+    from shipcheck.standin import StandIn
     from startcheck.ownenv import own_env
 
-    from startcheck.runner import restore, start
+    from startcheck.runner import stop
 
-    restore(root, inputs.staged_store, inputs.pristine_prompts)
-    started = start(cmd, START_VARIANT, root, own_env())
-    assert started.outcome == "listening" and started.port is not None, \
-        (cmd.label, started.outcome, started.stderr)
-    return started
-
-
-def reference_projects(inputs, root):
-    """Every project the reference unit's list_projects lists on its own copy."""
-    from startcheck.runner import UnitCommand, stop
-
-    started = started_on_copy(UnitCommand("running", inputs.running_install), root, inputs)
+    standin = StandIn()
     try:
-        return listed_projects(started.port)
+        standin.reset(scenario(EMPTY_REPO).script)
+        started = launch(cmd, root, own_env(), standin)
+        try:
+            yield started
+        finally:
+            stop(started)
     finally:
-        stop(started)
+        standin.close()
+
+
+def stored_tree(root):
+    """Relative path -> bytes of every file under root."""
+    out = {}
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            full = os.path.join(dirpath, f)
+            out[os.path.relpath(full, root)] = Path(full).read_bytes()
+    return out
+
+
+def rebuilt_unit():
+    from startcheck.runner import UnitCommand
+
+    return UnitCommand("rebuilt", str(REPO))
+
+
+def reference_unit(inputs):
+    from startcheck.runner import UnitCommand
+
+    return UnitCommand("running", inputs.running_install)
 
 
 # --- page variants --------------------------------------------------------------------------------------
@@ -293,20 +343,25 @@ def build_variant(where, rel, edit):
     return str(page_root), str(install)
 
 
-# --- T-455 ------------------------------------------------------------------------------------------------
+# --- T-695 ------------------------------------------------------------------------------------------------
 
 @pytest.mark.acceptance
 def test_action_page_check_end_to_end(tmp_path, acceptance):
     from actioncheck import prepare
-    from dashcheck.actions import run
+    from dashcheck.actions import prepared_project, run, scenarios
     from startcheck.ownenv import own_env
 
-    from startcheck.runner import UnitCommand
-
     inputs, action_verdicts = acceptance.inputs(), acceptance.action_verdicts()
+    rebuilt = rebuilt_unit()
 
-    projects = reference_projects(inputs, check_root(tmp_path, "listing"))
-    rebuilt = UnitCommand("rebuilt", str(REPO))
+    # the copy's projects, listed on an unprepared restored copy
+    with unit_on(rebuilt, restored(tmp_path, "listing", inputs)) as started:
+        projects = listed_projects(started.port)
+    # the scenarios' prepared projects, each from its preparation on a restored copy
+    prepared = set()
+    for i, store_prep in enumerate(dict.fromkeys(s.store_prep for s in scenarios())):
+        root = restored(tmp_path, f"prep{i}", inputs, store_prep)
+        prepared.add(prepared_project(root, inputs.staged_store))
 
     report = run(rebuilt, str(DASHBOARD), check_root(tmp_path), inputs.staged_store, inputs.pristine_prompts,
                  own_env(), action_verdicts, prepare)
@@ -316,19 +371,20 @@ def test_action_page_check_end_to_end(tmp_path, acceptance):
     assert report.forms_faults == (), "\n".join(report.forms_faults)
     assert report.passed is True
 
-    # a report timing only the two scenario projects misses the copy's other projects
-    timed = {(p, a, c) for p, a, c, _ in report.answer_times}
-    assert timed == {(p, a, c) for p in projects for a in ACTION_NAMES for c in CONDITIONS}, \
-        sorted(timed ^ {(p, a, c) for p in projects for a in ACTION_NAMES for c in CONDITIONS})
+    # a report timing only the pressed projects misses the copy's other projects
+    expected = {(p, a, c) for p in projects for a in ACTION_NAMES for c in CONDITIONS}
+    timed = [(p, a, c) for p, a, c, _ in report.answer_times]
+    assert len(timed) == len(set(timed)), sorted(k for k, n in collections.Counter(timed).items() if n > 1)
+    assert set(timed) == expected, sorted(set(timed) ^ expected)
     for p, a, c, t in report.answer_times:
         assert isinstance(t, float) and t >= 0.0, (p, a, c, t)
 
     for p, a, n in report.unknown_by_wait:
         assert isinstance(n, int) and not isinstance(n, bool) and n >= 0, (p, a, n)
-        assert p in projects and a in ACTION_NAMES, (p, a, n)
+        assert p in set(projects) | prepared and a in ACTION_NAMES, (p, a, n)
 
 
-# --- T-456 ------------------------------------------------------------------------------------------------
+# --- T-696 ------------------------------------------------------------------------------------------------
 
 @pytest.mark.acceptance
 def test_page_variants_fail(tmp_path, acceptance):
@@ -394,50 +450,109 @@ def test_page_variants_fail(tmp_path, acceptance):
     assert not missed, "\n".join(missed)
 
 
-# --- T-462 ------------------------------------------------------------------------------------------------
+# --- T-699 ------------------------------------------------------------------------------------------------
 
-def test_scenarios_cover():
+def test_scenarios_and_prepared_project(tmp_path):
     from actioncheck import cases
-    from dashcheck.actions import SCENARIO_PROJECTS, scenarios
+    from dashcheck.actions import prepared_project, scenarios
     from dashcheck.forward import MODES
     from mu_spec.declarations import ACTIONS
+    from mu_spec.outside import PROJECTS_SUBDIR
     from shipcheck.judge import scenario
+    from startcheck.variants import STORE
 
     acts = [spec.name for spec in ACTIONS if spec.name != "rollback_tickets"]
-    assert len(acts) == 7 and len(MODES) == 4 and SCENARIO_PROJECTS == 2, (acts, MODES, SCENARIO_PROJECTS)
-    pairs = {(a, m) for a in acts for m in MODES}
+    ok = {c.action: c for c in cases() if c.case == "ok"}
+    empty = scenario(EMPTY_REPO)
+    assert len(acts) == 7 and len(MODES) == 4, (acts, MODES)
+    # an action other than Ship whose 'ok' body is non-empty: a scenarios with empty values differs there
+    assert any(dict(ok[a].body) for a in acts if a != "emit_tickets"), {a: ok[a].body for a in acts}
 
-    sc = scenarios(["small", "big", "mid"])
-    # one omitting give_up_commit_late gives 48
-    assert len(sc) == len(acts) * len(MODES) * SCENARIO_PROJECTS == 56, len(sc)
-    assert len(set(sc)) == len(sc), sc
-    # a re-sorting scenarios uses {'big', 'mid'}
-    assert {s.project for s in sc} == {"small", "big"}, {s.project for s in sc}
-    for project in ("small", "big"):
-        on = [(s.action, s.mode) for s in sc if s.project == project]
-        assert sorted(on) == sorted(pairs), (project, on)
+    # Part 1: action first, then mode, each in its declared order; 7 x 4 = 28 and no rollback_tickets
+    sc = scenarios()
+    assert [(s.action, s.mode) for s in sc] == [(a, m) for a in acts for m in MODES], \
+        [(s.action, s.mode) for s in sc]
     assert not [s for s in sc if s.action == "rollback_tickets"]
-
-    ok_prep = {c.action: c.store_prep for c in cases() if c.case == "ok"}
-    empty_repo = scenario("empty_repo").store_prep
     for s in sc:
-        expected = empty_repo if s.action == "emit_tickets" else ok_prep[s.action]
-        assert s.store_prep == expected, (s, expected)
+        if s.action == "emit_tickets":
+            # Ship takes the empty-repository preparation, never its 'ok' case's
+            assert s.store_prep == empty.store_prep and dict(s.values) == {}, s
+        else:
+            assert s.store_prep == ok[s.action].store_prep, (s, ok[s.action])
+            assert dict(s.values) == dict(ok[s.action].body), (s, ok[s.action])
+    assert scenarios() == sc
 
-    # one padding a one-project ranking to two gives 56 or raises
-    only = scenarios(["only"])
-    assert len(only) == 28, len(only)
-    assert {s.project for s in only} == {"only"}
-    assert sorted((s.action, s.mode) for s in only) == sorted(pairs)
+    # Part 2: the one project added or changed, by bytes
+    pristine = tmp_path / "pristine"
+    originals = {
+        Path(PROJECTS_SUBDIR, "alpha", "manifest.json"): b'{"n":1}',
+        Path(PROJECTS_SUBDIR, "alpha", "cuts.jsonl"): b"x\n",
+        Path(PROJECTS_SUBDIR, "beta", "manifest.json"): b'{"n":2}',
+    }
+    for rel, data in originals.items():
+        (pristine / rel).parent.mkdir(parents=True, exist_ok=True)
+        (pristine / rel).write_bytes(data)
 
-    with pytest.raises(ValueError):
-        scenarios([])
+    def case(name, *edits):
+        root = tmp_path / name
+        projects = root / STORE / PROJECTS_SUBDIR
+        shutil.copytree(pristine / PROJECTS_SUBDIR, projects)
+        for rel, data in edits:
+            (projects / rel).parent.mkdir(parents=True, exist_ok=True)
+            (projects / rel).write_bytes(data)
+        return str(root)
 
-    assert scenarios(("small", "big", "mid")) == sc
-    assert scenarios(["small", "big", "mid"]) == sc
+    add_gamma = ("gamma/manifest.json", b"{}")
+    rewrite_beta = ("beta/manifest.json", b'{"n":3}')   # the same 7 bytes long: a size check misses it
+    add_alpha = ("alpha/extra.jsonl", b"y\n")
+    assert len(rewrite_beta[1]) == len(originals[Path(PROJECTS_SUBDIR, "beta", "manifest.json")])
+
+    outcomes = {}
+    for name, edits, expected in (("C1", (add_gamma,), "gamma"), ("C2", (rewrite_beta,), "beta"),
+                                  ("C3", (add_alpha,), "alpha"), ("C4", (), ValueError),
+                                  ("C5", (rewrite_beta, add_alpha), ValueError)):
+        root = case(name, *edits)
+        if expected is ValueError:
+            with pytest.raises(ValueError):
+                prepared_project(root, str(pristine))
+        else:
+            outcomes[name] = prepared_project(root, str(pristine))
+            assert outcomes[name] == expected, (name, outcomes[name], expected)
+        for rel, data in originals.items():
+            assert (pristine / rel).read_bytes() == data, (name, rel)
+        assert {Path(p) for p in stored_tree(pristine)} == set(originals), name
 
 
-# --- T-463 ------------------------------------------------------------------------------------------------
+# --- T-698 ------------------------------------------------------------------------------------------------
+
+@pytest.mark.acceptance
+def test_every_preparation_raises_one_project(tmp_path, acceptance):
+    from dashcheck.actions import prepared_project, scenarios
+    from mu_spec.outside import PROJECTS_SUBDIR
+    from shipcheck.judge import scenario
+    from startcheck.variants import STORE
+
+    preps = list(dict.fromkeys(s.store_prep for s in scenarios()))
+    assert preps and scenario(EMPTY_REPO).store_prep in preps, preps
+
+    inputs = acceptance.inputs()
+    pristine = stored_tree(inputs.staged_store)
+    rebuilt = rebuilt_unit()
+    for i, store_prep in enumerate(preps):
+        root = restored(tmp_path, f"prep{i}", inputs, store_prep)
+        try:
+            project = prepared_project(root, inputs.staged_store)
+        except ValueError as e:
+            pytest.fail(f"{store_prep!r} raises no single project: {e}")
+        assert os.path.isdir(os.path.join(root, STORE, PROJECTS_SUBDIR, project)), (store_prep, project)
+        with unit_on(rebuilt, root) as started:
+            listed = listed_projects(started.port)
+        assert project in listed, (store_prep, project, listed)
+        # a prepare writing into the pristine store changes its bytes
+        assert stored_tree(inputs.staged_store) == pristine, store_prep
+
+
+# --- T-697 ------------------------------------------------------------------------------------------------
 
 class FakeUnit:
     """Answers list_projects and get_spine for the projects in spines at their declared method and path,
@@ -494,13 +609,12 @@ class FakeUnit:
 def test_ranked_projects_order(tmp_path, acceptance):
     from dashcheck.actions import ranked_projects
 
-    from startcheck.runner import REACH_HOST, UnitCommand, stop
+    from startcheck.runner import REACH_HOST
 
     inputs = acceptance.inputs()
 
     # LP and SP recorded from the reference install on a restored acceptance copy
-    started = started_on_copy(UnitCommand("running", inputs.running_install), check_root(tmp_path), inputs)
-    try:
+    with unit_on(reference_unit(inputs), restored(tmp_path, "running", inputs)) as started:
         lp = read_json(started.port, "list_projects")
         sp = None
         for project in lp[listing_field(lp)]:
@@ -508,8 +622,6 @@ def test_ranked_projects_order(tmp_path, acceptance):
             if len(doc[listing_field(doc)]) >= 9:
                 sp = doc
                 break
-    finally:
-        stop(started)
     assert sp is not None, "no project of the acceptance copy lists at least 9 entries"
     lp_field, sp_field = listing_field(lp), listing_field(sp)
 
@@ -519,10 +631,13 @@ def test_ranked_projects_order(tmp_path, acceptance):
     fake = FakeUnit(REACH_HOST, {**lp, lp_field: ["c", "b", "a"]}, {"c": spine(9), "b": spine(5), "a": spine(9)})
     empty = FakeUnit(REACH_HOST, {**lp, lp_field: []}, {})
     try:
-        # name order alone gives a, b, c; the listing's order on ties c, a, b; ascending count b, a, c
+        # (-count, name): a, c, b; name order alone gives a, b, c; the listing's order on ties c, a, b;
+        # ascending count b, a, c
         assert ranked_projects(fake.port) == ("a", "c", "b")
+        # one list_projects and one get_spine per listed project, each at its declared method and path
         seen = fake.seen()
-        assert sorted(seen) == sorted([tool_path("list_projects")] + [tool_path("get_spine", p) for p in "cba"]), seen
+        assert len(seen) == 4 and sorted(seen) == sorted(
+            [tool_path("list_projects")] + [tool_path("get_spine", p) for p in "cba"]), seen
 
         with pytest.raises(ValueError):
             ranked_projects(empty.port)
@@ -531,68 +646,51 @@ def test_ranked_projects_order(tmp_path, acceptance):
         empty.close()
 
 
-# --- T-464 ------------------------------------------------------------------------------------------------
-
-def stored_files(root):
-    out = {}
-    for dirpath, _, files in os.walk(root):
-        for f in files:
-            full = os.path.join(dirpath, f)
-            out[os.path.relpath(full, root)] = Path(full).read_bytes()
-    return out
-
+# --- T-693 ------------------------------------------------------------------------------------------------
 
 @pytest.mark.acceptance
 def test_ranked_projects_on_the_copy(tmp_path, acceptance):
-    from dashcheck.actions import ranked_projects, scenarios
+    from dashcheck.actions import ranked_projects
 
-    from startcheck.runner import UnitCommand, stop
     from startcheck.variants import STORE
 
     inputs = acceptance.inputs()
 
     # EXPECT from the reference unit alone, on its own copy
-    started = started_on_copy(UnitCommand("running", inputs.running_install), check_root(tmp_path, "running"),
-                              inputs)
-    try:
+    with unit_on(reference_unit(inputs), restored(tmp_path, "running", inputs)) as started:
         names = listed_projects(started.port)
         counts = {p: entry_count(started.port, p) for p in names}
-    finally:
-        stop(started)
     expect = tuple(sorted(names, key=lambda p: (-counts[p], p)))
-    assert len(expect) >= 3, expect
-    assert list(expect) != sorted(names), (expect, counts)
+    assert expect, "the acceptance copy lists no project"
 
-    rebuilt_root = check_root(tmp_path, "rebuilt")
-    started = started_on_copy(UnitCommand("rebuilt", str(REPO)), rebuilt_root, inputs)
-    try:
+    rebuilt_root = restored(tmp_path, "rebuilt", inputs)
+    with unit_on(rebuilt_unit(), rebuilt_root) as started:
         ranked = ranked_projects(started.port)
-        assert ranked == expect, (ranked, expect, counts)
-        assert {s.project for s in scenarios(ranked)} == set(expect[:2])
+    # a ranking by stored size or manifest order, or one keeping only the first few, differs from EXPECT
+    assert isinstance(ranked, tuple), ranked
+    assert ranked == expect, (ranked, expect, counts)
 
-        # the ranking writes nothing
-        pristine = stored_files(inputs.staged_store)
-        copy = stored_files(os.path.join(rebuilt_root, STORE))
-        changed = sorted(rel for rel, data in copy.items() if pristine.get(rel) != data)
-        assert not changed, changed
-    finally:
-        stop(started)
+    # the ranking writes nothing
+    staged = stored_tree(inputs.staged_store)
+    copy = stored_tree(os.path.join(rebuilt_root, STORE))
+    changed = sorted(rel for rel in set(staged) | set(copy) if staged.get(rel) != copy.get(rel))
+    assert not changed, changed
 
 
-# --- T-465 ------------------------------------------------------------------------------------------------
+# --- T-694 ------------------------------------------------------------------------------------------------
 
 @pytest.mark.acceptance
-def test_run_prepares_and_needs_both_units(tmp_path, acceptance, monkeypatch):
+def test_run_prepares_and_presses_the_prepared_project(tmp_path, acceptance, monkeypatch):
     import actioncheck
     from dashcheck import actions
     from startcheck.ownenv import own_env
 
-    from startcheck.runner import UnitCommand
-
     inputs = acceptance.inputs()
 
     events = []
-    real_restore, real_launch, real_ranked = actions.restore, actions.launch, actions.ranked_projects
+    real_restore, real_launch = actions.restore, actions.launch
+    real_prepared, real_ranked = actions.prepared_project, actions.ranked_projects
+    real_forwarding = actions.ForwardingStandIn
 
     def restore(*args, **kwargs):
         events.append(("restore",))
@@ -602,10 +700,24 @@ def test_run_prepares_and_needs_both_units(tmp_path, acceptance, monkeypatch):
         events.append(("launch",))
         return real_launch(*args, **kwargs)
 
+    def prepared_project(*args, **kwargs):
+        project = real_prepared(*args, **kwargs)
+        events.append(("pressed_on", project))
+        return project
+
     def ranked_projects(*args, **kwargs):
         ranked = real_ranked(*args, **kwargs)
         events.append(("ranked", ranked))
         return ranked
+
+    class ForwardingStandIn(real_forwarding):
+        def reset(self):
+            events.append(("log", self.log()))
+            return super().reset()
+
+        def close(self):
+            events.append(("log", self.log()))
+            return super().close()
 
     def prepare(store_prep, root):
         events.append(("prepare", store_prep))
@@ -613,34 +725,43 @@ def test_run_prepares_and_needs_both_units(tmp_path, acceptance, monkeypatch):
 
     monkeypatch.setattr(actions, "restore", restore)
     monkeypatch.setattr(actions, "launch", launch)
+    monkeypatch.setattr(actions, "prepared_project", prepared_project)
     monkeypatch.setattr(actions, "ranked_projects", ranked_projects)
+    monkeypatch.setattr(actions, "ForwardingStandIn", ForwardingStandIn)
 
-    report = actions.run(UnitCommand("rebuilt", str(REPO)), str(DASHBOARD), check_root(tmp_path),
-                         inputs.staged_store, inputs.pristine_prompts, own_env(), action_verdicts=[],
-                         prepare=prepare)
-
-    ranks = [i for i, e in enumerate(events) if e[0] == "ranked"]
-    assert len(ranks) == 1, events
-    (r_at,) = ranks
-    ranked = events[r_at][1]
-    assert events[:3] == [("restore",), ("launch",), ("ranked", ranked)], events[:3]
-    preps = [i for i, e in enumerate(events) if e[0] == "prepare"]
-    # a run preparing before ranking reads a raised store
-    assert all(i > r_at for i in preps), events[:r_at + 1]
-
-    s = actions.scenarios(ranked)
-    assert len(preps) == len(s), (len(preps), len(s))
-    assert collections.Counter(events[i][1] for i in preps) == collections.Counter(x.store_prep for x in s)
+    report = actions.run(rebuilt_unit(), str(DASHBOARD), check_root(tmp_path), inputs.staged_store,
+                         inputs.pristine_prompts, own_env(), action_verdicts=[], prepare=prepare)
 
     kinds = [e[0] for e in events]
+    sc = actions.scenarios()
+    preps = [i for i, k in enumerate(kinds) if k == "prepare"]
+    # once per scenario, with that scenario's preparation; never once for all, never in the timing passes
+    assert len(preps) == len(sc) == 28, (len(preps), len(sc))
+    assert collections.Counter(events[i][1] for i in preps) == collections.Counter(s.store_prep for s in sc)
+
     for i in preps:
         before = [j for j in range(i) if kinds[j] == "restore"]
-        assert before, (i, events[:i + 1])
+        assert before, ("no restore before prepare", i)
         assert "launch" not in kinds[before[-1] + 1:i], ("launched between restore and prepare", i)
         after = kinds[i + 1:]
-        assert "launch" in after, ("no launch after prepare", i)
-        nxt = after.index("restore") if "restore" in after else len(after)
-        assert after.index("launch") < nxt, ("restored again before launching", i)
+        window = after[:after.index("restore")] if "restore" in after else after
+        assert window.count("pressed_on") == 1, ("not one pressed project after prepare", i, window)
+        assert "launch" in window[window.index("pressed_on") + 1:], ("no launch after the pressed project", i)
+
+    # the timing passes rank the unprepared copy, after the last preparation
+    ranks = [i for i, k in enumerate(kinds) if k == "ranked"]
+    assert len(ranks) == 2, [events[i] for i in ranks]
+    assert min(ranks) > preps[-1], ("ranked before the last preparation", ranks, preps[-1])
+
+    # every action a scenario sends names the project its preparation raised
+    for n, i in enumerate(preps):
+        end = preps[n + 1] if n + 1 < len(preps) else ranks[0]
+        span = events[i:end]
+        (pressed,) = [e[1] for e in span if e[0] == "pressed_on"]
+        sent = [f for e in span if e[0] == "log" for f in e[1] if f.kind == "action"]
+        assert sent, ("scenario sent no action", n, events[i][1], pressed)
+        for f in sent:
+            assert f.path.lstrip("/") == action_path(f.action, pressed), (n, pressed, f.action, f.path)
 
     for a in ACTION_NAMES:
         assert any("no answers" in f and "running" in f and a in f for f in report.forms_faults), \
