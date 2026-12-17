@@ -1,7 +1,7 @@
 """The unit-contract endpoints: health, counts, tool discovery, declared actions, skills, configuration
 and prompt tiers.
 
-Each answer is a function of the runtime's Prompts, the measurement part's counts read, the method,
+Each answer is a function of the runtime's Prompts, the count read handed in for the route, the method,
 the normalised path and the time of the call, read once per request by the request server and passed
 in. This module reads no environment, no file, no clock and no path attribute; the request framing
 (query string, trailing slash, request bodies, the 404 fall-through) is the request server's.
@@ -17,8 +17,9 @@ from mu_spec.outside import Prompts
 
 ROUTES = (("GET", "/health"), ("GET", "/stats"), ("GET", "/stats/structure"), ("GET", "/tools"),
           ("GET", "/actions"), ("GET", "/skills"), ("GET", "/config"), ("GET", "/prompts/{tier}"))
+COUNT_PATHS = ("/stats", "/stats/structure")   # the two ROUTES answered from a count read; 2
 TIERS = ("default", "reference", "wayfinding", "insights")
-TIME_FIELDS = ("computed_at",)            # top-level, on /stats and /stats/structure only
+TIME_FIELDS = ("computed_at",)            # top-level, on the COUNT_PATHS answers only
 NOT_FOUND = {"error": "not found"}                   # 404
 METHOD_NOT_ALLOWED = {"error": "method not allowed"} # 405
 INVALID_JSON = {"error": "invalid JSON"}             # 400
@@ -69,10 +70,22 @@ _CONFIG_DECL = (
 
 
 class CountsUnavailable(Exception):
-    """Raised by the counts read when the stored state holds the projects location as unreadable."""
+    """Raised by a count read when what it needs cannot be read: the request is closed without an answer."""
 
 
-CountsRead = Callable[[], Mapping[str, object]]   # the metrics of the counts answers; raises CountsUnavailable
+class CountsRefused(Exception):
+    """Raised by a count read for a refusal the running unit answers on a count route."""
+
+    status: int                    # the running unit's status for it (400 for a malformed stored file, 404 for a project listed but gone)
+    body: Mapping[str, object]     # the running unit's answer object, {"error": text}
+
+    def __init__(self, status: int, body: Mapping[str, object]) -> None:
+        super().__init__(status, body)
+        self.status = status
+        self.body = body
+
+
+CountsRead = Callable[[], Mapping[str, object]]   # the metrics of one count route's answer; may raise CountsUnavailable or CountsRefused
 
 
 class ContractAnswer:
@@ -143,9 +156,11 @@ def answer(prompts: Prompts, counts: CountsRead, method: str, path: str, now: fl
         return _json(405, METHOD_NOT_ALLOWED)
     if pattern == "/health":
         return _json(200, {"status": "ok"})
-    if pattern in ("/stats", "/stats/structure"):
+    if pattern in COUNT_PATHS:
         try:
             metrics = counts()
+        except CountsRefused as e:
+            return _json(e.status, e.body)
         except CountsUnavailable:
             return _CLOSED
         return _json(200, {"unit": UNIT_NAME, "computed_at": now, "metrics": metrics})
@@ -162,7 +177,7 @@ def answer(prompts: Prompts, counts: CountsRead, method: str, path: str, now: fl
 
 
 __all__ = [
-    "CONFIG_ITEMS", "INVALID_JSON", "METHOD_NOT_ALLOWED", "NOT_AN_OBJECT", "NOT_FOUND", "NO_PROMPT",
-    "ROUTES", "SKILL_NAMES", "TIERS", "TIME_FIELDS", "ContractAnswer", "CountsRead", "CountsUnavailable",
-    "answer",
+    "CONFIG_ITEMS", "COUNT_PATHS", "INVALID_JSON", "METHOD_NOT_ALLOWED", "NOT_AN_OBJECT", "NOT_FOUND",
+    "NO_PROMPT", "ROUTES", "SKILL_NAMES", "TIERS", "TIME_FIELDS", "ContractAnswer", "CountsRead",
+    "CountsRefused", "CountsUnavailable", "answer",
 ]
