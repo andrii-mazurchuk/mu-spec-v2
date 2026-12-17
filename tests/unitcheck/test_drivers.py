@@ -1,10 +1,10 @@
 """unitcheck.drivers: the start, cost and browser checks driven through one check session's shared launch.
 
-test_drivers_compose runs the real session and the real start check over two scratch installs whose listener
-is a ThreadingHTTPServer, and replaces the cost and browser runs with recorders; test_start_driver_end_to_end
-runs the start driver over the running unit, the install at MU_SPEC_REFERENCE_INSTALL, and the rebuilt unit,
-this repository. The modules under test are imported inside each test, so while they are absent only these
-tests fail.
+test_drivers_compose runs the real session and the real start check over two scratch installs whose start
+module, at the runner's ENTRY_FILE, serves from a ThreadingHTTPServer, and replaces the cost and browser runs
+with recorders; test_start_driver_end_to_end runs the start driver over the running unit, the install at
+MU_SPEC_REFERENCE_INSTALL, and the rebuilt unit, this repository. The modules under test are imported inside
+each test, so while they are absent only these tests fail.
 """
 
 import json
@@ -17,88 +17,98 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REFERENCE_VAR = "MU_SPEC_REFERENCE_INSTALL"
 
-# A scratch install's unit, the same on every install but for REACH: exits 1 on an empty or non-integer port;
-# on a host that is not a numeric address writes one bind line and exits 1, never looking the name up; else,
-# when REACH is true, first connects once to 10.0.0.1:80, then serves every path from a ThreadingHTTPServer
-# on the host (127.0.0.1 when missing or empty) and the port (9006 when missing). /stats and /stats/structure
-# carry git_sha: HOLONIC_GIT_SHA when given, else the install's commit from its .git/HEAD.
+# A scratch install's start module, the same on every install but for CONNECTING, doing all its work under
+# __main__ (the runner and the interposed bootstrap run ENTRY_MODULE as __main__): exits 1 on an empty or
+# non-integer port; on a host that is not a numeric address writes one bind line and exits 1, never looking
+# the name up; else, when CONNECTING is true, first opens one connection to 10.0.0.1:80, then serves every
+# path from a ThreadingHTTPServer on the host (127.0.0.1 when missing or empty) and the port (9006 when
+# missing). /stats and /stats/structure carry git_sha: HOLONIC_GIT_SHA when given, else the install's commit
+# from its .git/HEAD, the same on every install.
 SCRATCH_MAIN = r'''
 import ipaddress, json, os, socket, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOST, PORT, SHA, REACH = %r, %r, %r, %r
-
-port_text = os.environ.get(PORT)
-port = 9006
-if port_text is not None:
-    try:
-        port = int(port_text)
-    except ValueError:
-        sys.stderr.write("mu-spec cannot start: %%s=%%r\n" %% (PORT, port_text))
-        sys.exit(1)
-host = os.environ.get(HOST) or "127.0.0.1"
-try:
-    ipaddress.ip_address(host)
-except ValueError:
-    sys.stderr.write("mu-spec cannot bind %%s:%%d: not an address\n" %% (host, port))
-    sys.exit(1)
+HOST, PORT, SHA, CONNECTING = %r, %r, %r, %r
 
 
-def git_sha():
-    given = os.environ.get(SHA, "").strip()
-    if given:
-        return given
-    with open(os.path.join(ROOT, ".git", "HEAD")) as f:
-        return f.read().strip()
-
-
-class Handler(BaseHTTPRequestHandler):
-    def _answer(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        doc = {"path": self.path}
-        if self.path in ("/stats", "/stats/structure"):
-            doc = {"unit": "mu-spec", "metrics": {"git_sha": git_sha()}}
-        body = json.dumps(doc).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    do_GET = do_POST = _answer
-
-    def log_message(self, *args):
-        pass
-
-
-if __name__ == "__main__":
-    if REACH:
+def main():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    port_text = os.environ.get(PORT)
+    port = 9006
+    if port_text is not None:
         try:
-            out = socket.socket()
-            out.settimeout(10)
-            out.connect(("10.0.0.1", 80))
-            out.sendall(b"ping")
-            while out.recv(65536):
-                pass
-            out.close()
+            port = int(port_text)
+        except ValueError:
+            sys.stderr.write("mu-spec cannot start: %%s=%%r\n" %% (PORT, port_text))
+            sys.exit(1)
+    host = os.environ.get(HOST) or "127.0.0.1"
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        sys.stderr.write("mu-spec cannot bind %%s:%%d: not an address\n" %% (host, port))
+        sys.exit(1)
+
+    def git_sha():
+        given = os.environ.get(SHA, "").strip()
+        if given:
+            return given
+        with open(os.path.join(root, ".git", "HEAD")) as f:
+            return f.read().strip()
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            doc = {"path": self.path}
+            if self.path in ("/stats", "/stats/structure"):
+                doc = {"unit": "mu-spec", "metrics": {"git_sha": git_sha()}}
+            body = json.dumps(doc).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *args):
+            pass
+
+    if CONNECTING:
+        try:
+            socket.create_connection(("10.0.0.1", 80), 1).close()
         except OSError:
             pass
     ThreadingHTTPServer((host, port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
 '''
 
+SCRATCH_HEAD = "a" * 40  # every scratch install's commit, so both answer the same bytes
 
-def scratch_install(base, name, head, reach=False):
+
+def scratch_install(base, name, connecting=False):
+    """An install S-491 starts through mu_spec.main: an empty package __init__, the start module at
+    ENTRY_FILE, and no package __main__ module."""
     from mu_spec.outside import ENV_NAMES
+    from startcheck.runner import ENTRY_FILE
 
     root = base / "installs" / name
     (root / "mu_spec").mkdir(parents=True)
     (root / ".git").mkdir()
-    (root / ".git" / "HEAD").write_bytes(head.encode() + b"\n")
+    (root / ".git" / "HEAD").write_bytes(SCRATCH_HEAD.encode() + b"\n")
     (root / "mu_spec" / "__init__.py").write_text("")
-    main = SCRATCH_MAIN % (ENV_NAMES["host"], ENV_NAMES["port"], ENV_NAMES["git_sha"], reach)
-    (root / "mu_spec" / "__main__.py").write_text(main)
+    main = SCRATCH_MAIN % (ENV_NAMES["host"], ENV_NAMES["port"], ENV_NAMES["git_sha"], connecting)
+    Path(root, *ENTRY_FILE).write_text(main)
     return root
+
+
+def assert_startable(root):
+    from startcheck.runner import ENTRY_FILE
+
+    assert os.path.isfile(os.path.join(root, *ENTRY_FILE)), root
+    assert not os.path.lexists(os.path.join(root, "mu_spec", "__main__.py")), root
 
 
 def check_root(tmp_path, name="check"):
@@ -158,7 +168,6 @@ def opened_sessions(monkeypatch):
 
 def test_drivers_compose(tmp_path, monkeypatch):
     import unitcheck.drivers
-    from shipcheck.standin import GITHUB_HOST
     from unitcheck.drivers import (
         DRIVEN_CHECKS,
         DriverVerdict,
@@ -166,21 +175,25 @@ def test_drivers_compose(tmp_path, monkeypatch):
         run_cost_check,
         run_start_check,
     )
+
+    from shipcheck.standin import GITHUB_HOST
+    from startcheck.runner import REACH_HOST, UnitCommand
+    from startcheck.variants import QUICK
     from unitcheck.launch import INTERPOSED_BOOTSTRAP
     from unitcheck.preflight import PreflightError
-
-    from startcheck.runner import UnitCommand
-    from startcheck.variants import QUICK
 
     assert DRIVEN_CHECKS == ("start", "cost", "browser")
 
     own_env = dict(os.environ)
-    running = UnitCommand("running", str(scratch_install(tmp_path, "running", "a" * 40)))
-    rebuilt = UnitCommand("rebuilt", str(scratch_install(tmp_path, "rebuilt", "b" * 40)))
-    reaching = UnitCommand("rebuilt", str(scratch_install(tmp_path, "reaching", "b" * 40, reach=True)))
+    installs = [scratch_install(tmp_path, name, connecting=name == "connecting")
+                for name in ("running", "rebuilt", "connecting")]
+    for root in installs:
+        assert_startable(root)
+    running, rebuilt, connecting = (UnitCommand(label, str(root))
+                                    for label, root in zip(("running", "rebuilt", "rebuilt"), installs))
     opened = opened_sessions(monkeypatch)
 
-    # The start driver hands S-323's run the session's launcher, by keyword, and keeps its report unchanged.
+    # The start driver hands S-671's run the session's launcher, by keyword, and keeps its report unchanged.
     real_start = unitcheck.drivers.start_run
     starts = []
 
@@ -203,26 +216,30 @@ def test_drivers_compose(tmp_path, monkeypatch):
     assert report.missing == (), report
     assert seen.argvs, "the start run prepared no start through the driver's launcher"
     for argv in seen.argvs:
+        assert argv[1:3] == ("-s", "-c"), argv
         assert argv[3] == INTERPOSED_BOOTSTRAP, argv
     assert report.passed is True, report
     assert v.outbound == (), v.outbound
     assert v.passed == report.passed
     assert refused(opened[-1].standin.port)
 
-    # The rebuilt unit reaches 10.0.0.1:80 at start: its report still passes, its verdict fails on outbound.
-    v = run_start_check(QUICK, running, reaching, *check_root(tmp_path, "reaching"), own_env)
+    # The rebuilt unit connects to 10.0.0.1:80 at start: its report still passes, its verdict fails on outbound.
+    v = run_start_check(QUICK, running, connecting, *check_root(tmp_path, "connecting"), own_env)
     assert len(opened) == 2 and len(starts) == 2, (opened, starts)
     seen, report = starts[1]
     assert v.check == "start"
     assert v.report is report
     assert tuple(r.variant for r in report.verdicts) == QUICK, report
+    for argv in seen.argvs:
+        assert argv[1:3] == ("-s", "-c"), argv
+        assert argv[3] == INTERPOSED_BOOTSTRAP, argv
     assert report.passed is True, report
     assert v.outbound != (), v
     assert all(isinstance(text, str) for text in v.outbound), v.outbound
     assert v.passed is False, v
     assert refused(opened[-1].standin.port)
 
-    # The cost driver hands S-336's run the session's own stand-in, and a launcher that routes GitHub to it.
+    # The cost driver hands S-675's run the session's own stand-in, and a launcher that routes GitHub to it.
     costs = []
     cost_report = type("FakeCostReport", (), {"passed": True})()
     cost_root = check_root(tmp_path, "cost")
@@ -245,12 +262,12 @@ def test_drivers_compose(tmp_path, monkeypatch):
     standin, routed = costs[0]
     assert standin is session.standin
     assert routed["github_host"] == GITHUB_HOST, routed
-    assert routed["standin"][1] == session.standin.port, routed
+    assert routed["standin"] == [REACH_HOST, session.standin.port], routed
     assert v.check == "cost"
     assert v.report is cost_report
     assert refused(session.standin.port)
 
-    # The browser driver hands S-284's run the session's launcher.
+    # The browser driver hands S-669's run the session's launcher.
     browsers = []
     browser_report = type("FakeBrowserReport", (), {"passed": True})()
 
