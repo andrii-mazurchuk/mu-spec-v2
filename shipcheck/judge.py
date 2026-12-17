@@ -59,6 +59,7 @@ RUN_ID_MARK = "<run>"          # every run id, in answers, the busy message, vie
 TIME_MARK = "<time>"
 TIME_FIELDS = ("started_at", "finished_at", "at")   # wherever they occur in a run view, an emissions line, a record or an event
 END_ALLOWANCE_S = 300.0        # longest wait for a run's end; past it the scenario fails, never passes
+SCENARIO_PROJECT = "ship-check"   # the one project every scenario's store_prep writes and every scenario but rollback_unknown_project presses
 SHIP_VARIANT = "hhhhhh"        # every S-311 value healthy, reached on HEALTHY_PORT
 TOKENLESS_VARIANT = "hhhhhm"   # as SHIP_VARIANT with MU_SPEC_GITHUB_TOKEN (VALUE_NAMES index 5) missing
 DELEGATED_CONDITIONS = ("delegation", "ready", "gates", "st_only", "shipped", "tests_assigned")   # reported order; 6
@@ -122,16 +123,17 @@ ForeignJudge = Callable[[Started], tuple[str, ...]]   # names other than GitHub'
 
 # -- the store preparations ------------------------------------------------------------------------
 #
-# One project, PROJECT, on REPO: one slice holding I-01 <- B-01 <- A-01 <- S-01, S-02, S-03, ids spelled
+# One project, SCENARIO_PROJECT, on REPO: one slice holding I-01 <- B-01 <- A-01 <- S-01, S-02, S-03, ids spelled
 # as the running unit stores them, the spec entries chained S-01 <- S-02 <- S-03 by depends_on, each
 # declared by one module. Its cut, when taken, is seq 1 with the three units in that order and waves,
 # S-02 waiting on S-01 and S-03 on S-02. Every cut line is
 # the live projection of its members as a cut stores it (bodies, body bytes, edges, per-layer marks),
 # so a press drifts only where a preparation means it to. A preparation is a function of nothing: the
-# same files on both units, written in the stored layout the Ship part reads.
+# same files on both units, written in the stored layout the Ship part reads, all of them inside the
+# project's own directory.
 
-PROJECT = "p"
-UNKNOWN_PROJECT = "ghost"
+PROJECT = SCENARIO_PROJECT   # the name the action check reads; not a second declaration
+UNKNOWN_PROJECT = "ship-check-unknown"   # rollback_unknown_project's press: a name no store holds
 REPO = "o/r"
 OWNER, NAME = REPO.split("/")
 SLICE = "core"
@@ -295,10 +297,14 @@ def _prepared(prep: _Prep) -> tuple[dict[str, list[dict]], dict[str, Any]]:
 
 
 def _prepare(store_prep: str, check_root: str) -> None:
-    """Write the named preparation's project into the restored store copy under check_root."""
+    """Write the named preparation's project, SCENARIO_PROJECT's directory and nothing else, into the
+    restored store copy under check_root; ValueError, before anything is written, when the copy
+    already holds a project of that name."""
     prep = _PREPS[store_prep]
     projects = os.path.join(check_root, STORE, PROJECTS_SUBDIR)
     folder = os.path.join(projects, PROJECT)
+    if os.path.lexists(folder):
+        raise ValueError(f"the restored copy already holds a project named {PROJECT!r}: {folder}")
     entries, doc = _prepared(prep)
     for rel, docs in entries.items():
         path = os.path.join(folder, *rel.split("/"))
@@ -365,8 +371,14 @@ AUTO = Step("auto_ship", {})
 END = Step("await_end", {})
 
 
+_PROJECT_STEPS = ("press_ship", "press_rollback", "auto_ship", "check_access", "await_end")
+
+
 def _sc(name: str, prep: str, script: Script, steps: Sequence[Step]) -> Scenario:
-    return Scenario(name, prep, script, tuple(steps), name not in TOKENLESS)
+    """A scenario whose every press, read and await names SCENARIO_PROJECT unless the step names its own."""
+    named = tuple(Step(s.kind, {"project": SCENARIO_PROJECT, **s.args}) if s.kind in _PROJECT_STEPS else s
+                  for s in steps)
+    return Scenario(name, prep, script, named, name not in TOKENLESS)
 
 
 def _press(**args: object) -> Step:
@@ -670,7 +682,7 @@ def _run_unit(cmd: UnitCommand, sc: Scenario, check_root, pristine_store, pristi
     started = start_unit(cmd, sc, check_root, own_env, standin, launcher)
     try:
         for step in sc.steps:
-            project = str(step.args.get("project", PROJECT))
+            project = str(step.args.get("project", SCENARIO_PROJECT))
             answer: tuple[int, bytes] | None = None
             press = False
             if step.kind == "press_ship":
@@ -706,8 +718,8 @@ def _run_unit(cmd: UnitCommand, sc: Scenario, check_root, pristine_store, pristi
                 else:
                     out.current(ids)   # await_end, a read, a busy refusal: the run in flight or just ended
                 out.answers.append((step.kind, status, mask(body)))
-        events = f"/projects/{PROJECT}/events"
-        for path in (f"/projects/{PROJECT}/emit", f"/projects/{PROJECT}", events):
+        events = f"/projects/{SCENARIO_PROJECT}/events"
+        for path in (f"/projects/{SCENARIO_PROJECT}/emit", f"/projects/{SCENARIO_PROJECT}", events):
             status, body = _call("GET", path)
             if path == events:
                 out.in_order(_run_ids(body))
