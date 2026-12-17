@@ -1,14 +1,15 @@
-"""mu_spec.main: the unit's start module, holding UnitComposition (S-582).
+"""mu_spec.main: the unit's start module, holding UnitComposition (S-674).
 
-T-593 pins, with build_runtime, the bindings, bind_slicing, build_dash_parts and the request server's
-serve patched in mu_spec.main to recorders, that start_main(UnitComposition()) builds the one Stamps
-and runtime, checks the tools, takes the one SlicingFacts, binds the actions with it, binds the counts
-and builds the dashboard parts once each in that order before the listener listens, then serves one
-Served of them; that main() takes nothing and runs the
-start sequence once over one UnitComposition; that a refused start stops after build_runtime; and,
-as processes on an empty store, that `python -s -m mu_spec.main` and the acceptance launch's runpy
-start listen and answer GET /health and a whole screen read, that no mu_spec.__main__ exists, and
-that importing mu_spec.main starts nothing.
+T-689 pins, with build_runtime, the bindings, bind_slicing, bind_counts, bind_structure,
+build_dash_parts and the request server's serve patched in mu_spec.main to recorders, that
+start_main(UnitComposition()) builds the one Stamps and runtime, checks the tools, takes the one
+SlicingFacts, binds the actions with it, binds the /stats read then the /stats/structure read and
+builds the dashboard parts once each in that order before the listener listens, then serves one
+Served holding both count reads; that main() takes nothing and runs the start sequence once over one
+UnitComposition; that a refused start stops after build_runtime; and, as processes on an empty
+store, that `python -s -m mu_spec.main` and the acceptance launch's runpy start listen and answer
+GET /health, /stats with STATS_KEYS, /stats/structure with STRUCTURE_KEYS and a whole screen read,
+that no mu_spec.__main__ exists, and that importing mu_spec.main starts nothing.
 A plain unit test: it reads no acceptance variable and launches no reference install.
 Modules under test are imported inside the test, so a module not yet written fails only the tests
 that need it.
@@ -59,7 +60,7 @@ def patch_parts(monkeypatch, m, log, runtime_or_raise):
 
     sentinels = {name: object() for name in
                  ("bind_handlers", "bind_slicing", "action_handlers", "bind_actions", "bind_counts",
-                  "build_dash_parts")}
+                  "bind_structure", "build_dash_parts")}
     monkeypatch.setattr(m, "build_runtime", build_runtime)
     for name, answer in sentinels.items():
         monkeypatch.setattr(m, name, recorder(log, name, answer))
@@ -106,6 +107,11 @@ def call(port, method, path, body=None):
         return response.status, response.read()
     finally:
         conn.close()
+
+
+def metrics_of(answer):
+    """M(body): the metrics object, where S-670's count answer places it."""
+    return answer["metrics"]
 
 
 def unit_env(tmp_path, port):
@@ -189,7 +195,8 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
     # 1. a healthy start; each part once, in order, the dashboard parts built before the listener listens
     assert rc != 1
     assert names_in(log) == ["build_runtime", "bind_handlers", "bind_slicing", "action_handlers",
-                             "bind_actions", "bind_counts", "build_dash_parts", "listen", "serve"], names_in(log)
+                             "bind_actions", "bind_counts", "bind_structure", "build_dash_parts", "listen",
+                             "serve"], names_in(log)
 
     # 2. build_runtime given m.build_ship and the one Stamps; build_dash_parts given that runtime and Stamps
     _, args, kwargs = only(log, "build_runtime")
@@ -214,8 +221,14 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
     _, args, kwargs = only(log, "bind_actions")
     (actions,) = list(args) + list(kwargs.values())
     assert actions is sentinels["action_handlers"]
+    # each count route's read bound from that same runtime alone
+    for name in ("bind_counts", "bind_structure"):
+        _, args, kwargs = only(log, name)
+        assert len(args) == 1 and kwargs == {}, name
+        assert args[0] is runtime, name
 
-    # 4. the 41 tool handlers checked; one Served of the parts handed to serve with the listener
+    # 4. the 41 tool handlers checked; one Served of the parts, each count route its own read, handed
+    # to serve with the listener
     _, args, kwargs = only(log, "bind_handlers")
     (handlers,) = list(args) + list(kwargs.values())
     assert len(TOOLS) == 41
@@ -227,6 +240,8 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
     assert served.bound is sentinels["bind_actions"]
     assert served.counts is sentinels["bind_counts"]
     assert served.dash is sentinels["build_dash_parts"]
+    assert served.structure is sentinels["bind_structure"]
+    assert served.counts is not served.structure
 
     # 5. main() takes nothing and answers the one start_main's status over one UnitComposition
     given_to_start: list = []
@@ -254,6 +269,8 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
     monkeypatch.undo()
 
     # Arrange C: an empty store and a free port, the two ways the unit is started, one after the other
+    from mu_spec.counts import STATS_KEYS, STRUCTURE_KEYS
+
     port = free_port()
     env = unit_env(tmp_path, port)
     root = str(REPO_ROOT)
@@ -261,13 +278,18 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
                 "runpy.run_module('mu_spec.main', run_name='__main__', alter_sys=True)")
     starts = [[sys.executable, "-s", "-m", "mu_spec.main"], [sys.executable, "-s", "-c", run_code]]
 
-    # 7. each start listens, answers health and the whole list of the empty store, and keeps running
+    # 7. each start listens, answers health, each count route with its own metrics and the whole list
+    # of the empty store, and keeps running
     for n, argv in enumerate(starts):
         err_path = tmp_path / f"start{n}.err"
         proc = launch(argv, env, err_path)
         try:
             status = wait_health(proc, port)
             assert status == 200, (argv, status, proc.poll(), err_path.read_bytes()[-2000:])
+            for path, keys in (("/stats", STATS_KEYS), ("/stats/structure", STRUCTURE_KEYS)):
+                status, body = call(port, "GET", path)
+                assert status == 200, (argv, path, body)
+                assert list(metrics_of(json.loads(body))) == list(keys), (argv, path, body)
             status, body = call(port, "POST", "/dash/screen", json.dumps(OPEN_INPUT).encode())
             assert status == 200, (argv, body)
             answer = json.loads(body)
