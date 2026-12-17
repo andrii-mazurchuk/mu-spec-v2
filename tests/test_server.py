@@ -1,12 +1,15 @@
-"""mu_spec.server: the request server and its one fixed route order (S-334).
+"""mu_spec.server: the request server and its one fixed route order (S-673).
 
-T-295 pins route's order: both dashboard reads take the raw bytes before today's body parse, the
-contract sees the stripped path, actions are tried before tools, a close is a Reply of nothing, and
-an unrouted POST is logged even when the log cannot be written. T-296 pins serve: two requests on one
-kept-alive connection, a screen read answered while an action on another connection still waits, and
-a close that reaches the client with no status line.
+T-686 pins route's order: both dashboard reads take the raw bytes before today's body parse, the
+contract sees the stripped path, actions are tried before tools, a close is the Reply of nothing, an
+unrouted POST is logged even when the log cannot be written, and counts_for hands the contract the read
+for the route asked. T-687 pins serve: two requests on one kept-alive connection, a screen read answered
+while an action on another connection still waits, and a close that reaches the client with no status
+line. T-688 pins, over a real listener, the split of the two count routes, a raw Outcome sent as its own
+bytes and content type, and an exception escaping an action or a tool sent as a closed connection.
 Modules under test are imported inside the test, so a module not yet written fails only the tests that
-need it.
+need it. Nothing is imported from mu_spec.main, mu_spec.counts or mu_spec.slicing: the two count reads
+and the slicing facts are this file's own fakes.
 """
 
 import http.client
@@ -20,6 +23,9 @@ import time
 import pytest
 
 DOC = {"entries": {}, "slices": {}, "cuts": []}
+
+# the exceptions with which http.client reports a connection that ended before any status line
+NO_STATUS = (http.client.RemoteDisconnected, ConnectionResetError, ConnectionAbortedError)
 
 
 class FakeGitHub:
@@ -38,6 +44,48 @@ class FakeGitHub:
         return request
 
 
+class CountsRecorder:
+    """A fake counts read: answers its metrics and counts its calls; raises error when one is set."""
+
+    def __init__(self, metrics) -> None:
+        self.metrics = metrics
+        self.calls = 0
+        self.error = None
+
+    def __call__(self):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return dict(self.metrics)
+
+
+class Slicing:
+    """The five SlicingFacts methods, none of which a test here may reach."""
+
+    def proposal_state(self, state):
+        raise AssertionError("proposal_state")
+
+    def entry_ids(self, state):
+        raise AssertionError("entry_ids")
+
+    def slice_findings(self, state, slices):
+        raise AssertionError("slice_findings")
+
+    def held_behaviour(self, state):
+        raise AssertionError("held_behaviour")
+
+    def slice_behaviour(self, state, name):
+        raise AssertionError("slice_behaviour")
+
+
+class Fixture:
+    def __init__(self, served, counts, structure, root) -> None:
+        self.served = served
+        self.counts = counts
+        self.structure = structure
+        self.root = root
+
+
 def set_environment(monkeypatch, **texts: str) -> None:
     """Every configuration variable absent but those given, by field name."""
     from mu_spec.outside import ENV_NAMES
@@ -48,19 +96,17 @@ def set_environment(monkeypatch, **texts: str) -> None:
         monkeypatch.setenv(ENV_NAMES[field], text)
 
 
-def make_served(tmp_path, monkeypatch):
+def make_served(tmp_path, monkeypatch) -> Fixture:
     """A temporary state directory holding project "p", the runtime built over it, and its Served."""
-    from mu_spec.__main__ import bind_counts
     from mu_spec.actions import action_handlers, bind_actions
     from mu_spec.codec import ProjectRecord
     from mu_spec.dash.assemble import build_dash_parts
     from mu_spec.dash.stamps import Stamps
+    from mu_spec.outside import ENV_NAMES, load_config
     from mu_spec.registry import build_runtime
     from mu_spec.server import Served
     from mu_spec.ship.part import build_ship
     from mu_spec.store import Store
-
-    from mu_spec.outside import ENV_NAMES, load_config
 
     D = tmp_path / "state"
     cwd = tmp_path / "cwd"
@@ -71,12 +117,16 @@ def make_served(tmp_path, monkeypatch):
     set_environment(monkeypatch, port="9100", state_dir=str(D))
     stamps = Stamps()
     runtime = build_runtime(ship_builder=build_ship, observer=stamps, github=FakeGitHub())
-    return Served(
+    counts = CountsRecorder({"a": 1})
+    structure = CountsRecorder({"b": 2})
+    served = Served(
         runtime,
-        bind_actions(action_handlers(runtime)),
-        bind_counts(runtime),
+        bind_actions(action_handlers(runtime, Slicing())),
+        counts,
         build_dash_parts(runtime, stamps),
+        structure,
     )
+    return Fixture(served, counts, structure, config.root)
 
 
 def argument(fn, name, args, kwargs):
@@ -84,36 +134,51 @@ def argument(fn, name, args, kwargs):
     return inspect.signature(fn).bind(*args, **kwargs).arguments[name]
 
 
-def tool_path():
-    """The S-319 path of list_projects, with its one leading '/'."""
+def discovery_path(name, **params):
+    """The discovery path (S-396 TOOLS) of the named tool, each given path parameter set."""
     from mu_spec.declarations import TOOLS
 
-    (spec,) = [t for t in TOOLS if t.name == "list_projects"]
-    return "/" + spec.path.lstrip("/")
+    (spec,) = [t for t in TOOLS if t.name == name]
+    path = "/" + spec.path.lstrip("/")
+    for key, value in params.items():
+        path = path.replace("{" + key + "}", value)
+    return path
 
 
 def J(r):
     return json.loads(r.body)
 
 
+def last_log_line(root) -> dict:
+    """The last change-log line as it is stored, parsed as JSON."""
+    from mu_spec.codec import log_path
+
+    lines = [line for line in log_path(root).read_bytes().split(b"\n") if line.strip()]
+    return json.loads(lines[-1].decode("utf-8"))
+
+
 def test_route_order(tmp_path, monkeypatch):
+    from mu_spec import server
     from mu_spec.codec import MUTATION_KIND
     from mu_spec.contract import INVALID_JSON, METHOD_NOT_ALLOWED, NOT_AN_OBJECT
     from mu_spec.dash.actionroute import CLOSE
     from mu_spec.dash.progress import PROGRESS_BAD_INPUT
     from mu_spec.dash.read import REASONS
     from mu_spec.server import (
+        CLOSED,
+        JSON_TYPE,
         PAGE_ASSET,
         PAGE_METHOD,
         PAGE_ROUTE,
         PAGE_TYPE,
+        STRUCTURE_PATH,
         Reply,
+        counts_for,
         route,
     )
 
-    from mu_spec import server
-
-    served = make_served(tmp_path, monkeypatch)
+    fx = make_served(tmp_path, monkeypatch)
+    served = fx.served
     runtime = served.runtime
     calls: list[str] = []
     answered_paths: list[str] = []
@@ -137,7 +202,7 @@ def test_route_order(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "answer", answer)
     monkeypatch.setattr(server, "route_action", route_action)
     monkeypatch.setattr(server, "find_tool", find_tool)
-    tool = tool_path()
+    tool = discovery_path("list_projects")
 
     def clear():
         calls.clear()
@@ -168,7 +233,8 @@ def test_route_order(tmp_path, monkeypatch):
     route(served, "GET", "/", b"", 0.0)
     assert answered_paths == ["/"]
 
-    # 4. an unrouted POST is logged once as a mutation, and still answered when the log fails
+    # 4. an unrouted POST is logged once as a mutation, its 'at' a JSON number, and still answered
+    #    when the log fails
     clear()
     n = len(list(runtime.store.read_log()))
     r = route(served, "POST", "/health", b"{}", 0.0)
@@ -177,15 +243,18 @@ def test_route_order(tmp_path, monkeypatch):
     log = list(runtime.store.read_log())
     assert len(log) == n + 1
     assert log[-1].kind == MUTATION_KIND
+    at = last_log_line(fx.root)["at"]
+    assert isinstance(at, (int, float)) and not isinstance(at, bool)
 
     def unwritable(*args, **kwargs):
         raise OSError("log cannot be written")
 
-    monkeypatch.setattr(runtime.store, "append_log", unwritable)
-    clear()
-    r = route(served, "POST", "/health", b"{}", 0.0)
-    assert r.status == 405
-    assert J(r) == METHOD_NOT_ALLOWED
+    with monkeypatch.context() as m:
+        m.setattr(runtime.store, "append_log", unwritable)
+        clear()
+        r = route(served, "POST", "/health", b"{}", 0.0)
+        assert r.status == 405
+        assert J(r) == METHOD_NOT_ALLOWED
 
     # 5. actions are tried before tools
     clear()
@@ -193,14 +262,13 @@ def test_route_order(tmp_path, monkeypatch):
     assert r.status == 200
     assert calls == ["answer", "route_action", "find_tool"]
 
-    # 6. a CLOSE from the action route is a Reply of nothing
-    monkeypatch.setattr(server, "route_action", lambda *args, **kwargs: CLOSE)
-    clear()
-    r = route(served, "POST", "/project/p/anything", b"{}", 0.0)
-    assert isinstance(r, Reply)
-    assert r.status is None
-    assert r.body == b""
-    monkeypatch.setattr(server, "route_action", route_action)
+    # 6. a CLOSE from the action route is CLOSED, the one Reply of nothing
+    with monkeypatch.context() as m:
+        m.setattr(server, "route_action", lambda *args, **kwargs: CLOSE)
+        clear()
+        r = route(served, "POST", "/project/p/anything", b"{}", 0.0)
+        assert r == CLOSED
+        assert CLOSED == Reply(None, JSON_TYPE, b"")
 
     # 7. today's body parse for every other request
     clear()
@@ -219,6 +287,11 @@ def test_route_order(tmp_path, monkeypatch):
     assert r.content_type == PAGE_TYPE
     assert r.body == runtime.assets.read(PAGE_ASSET)
 
+    # 9. the contract is handed the structure read for /stats/structure and the counts read otherwise
+    assert counts_for(served, STRUCTURE_PATH) is fx.structure
+    assert counts_for(served, "/stats") is fx.counts
+    assert counts_for(served, "/health") is fx.counts
+
 
 def readable(sock) -> bool:
     """Whether anything, data or a close, has arrived on sock."""
@@ -226,15 +299,24 @@ def readable(sock) -> bool:
     return bool(ready)
 
 
+def start_serving(served):
+    """A listener on 127.0.0.1 port 0, served on a daemon thread; its port."""
+    from mu_spec.server import serve
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    threading.Thread(target=serve, args=(listener, served), daemon=True).start()
+    return listener.getsockname()[1]
+
+
 def test_serve_threads_and_close(tmp_path, monkeypatch):
+    from mu_spec import server
     from mu_spec.dash.actionroute import CLOSE, NO_MATCH
     from mu_spec.dash.stamps import canonical
-    from mu_spec.server import serve
     from mu_spec.writer import Outcome
 
-    from mu_spec import server
-
-    served = make_served(tmp_path, monkeypatch)
+    served = make_served(tmp_path, monkeypatch).served
     release = threading.Event()
     real_route_action = server.route_action
 
@@ -248,11 +330,7 @@ def test_serve_threads_and_close(tmp_path, monkeypatch):
         return NO_MATCH
 
     monkeypatch.setattr(server, "route_action", route_action)
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.bind(("127.0.0.1", 0))
-    listener.listen()
-    port = listener.getsockname()[1]
-    threading.Thread(target=serve, args=(listener, served), daemon=True).start()
+    port = start_serving(served)
     open_input = canonical(
         {
             "project": None,
@@ -307,9 +385,114 @@ def test_serve_threads_and_close(tmp_path, monkeypatch):
         # 3. a CLOSE reaches the client as a closed connection with no status line
         d = connect()
         d.request("POST", "/project/p/close", body=b"{}")
-        with pytest.raises(http.client.RemoteDisconnected):
+        with pytest.raises(NO_STATUS):
             d.getresponse()
     finally:
         release.set()
         for conn in connections:
             conn.close()
+
+
+def test_count_routes_raw_answers_and_escapes(tmp_path, monkeypatch):
+    from mu_spec import server
+    from mu_spec.contract import CountsUnavailable
+    from mu_spec.server import JSON_TYPE, STRUCTURE_PATH, Reply, outcome_reply
+    from mu_spec.writer import Outcome
+
+    fx = make_served(tmp_path, monkeypatch)
+    served = fx.served
+    runtime = served.runtime
+    port = start_serving(served)
+    auto_path = discovery_path("auto_ship", project="p")
+    docs_path = discovery_path("list_projects")
+
+    def send(method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        try:
+            conn.request(method, path, body=body)
+            try:
+                r = conn.getresponse()
+            except Exception as exc:  # noqa: BLE001 -- the exception getresponse raised is the answer
+                return exc
+            return r.status, r, r.read()
+        finally:
+            conn.close()
+
+    def top(b):
+        return list(json.loads(b).values())
+
+    def reset():
+        fx.counts.calls = 0
+        fx.structure.calls = 0
+        fx.counts.error = None
+        fx.structure.error = None
+
+    # 1. /stats answers from the counts read alone
+    reset()
+    status, _, body = send("GET", "/stats")
+    assert status == 200
+    assert {"a": 1} in top(body)
+    assert {"b": 2} not in top(body)
+    assert fx.counts.calls == 1
+    assert fx.structure.calls == 0
+
+    # 2. /stats/structure, with or without a trailing '/', answers from the structure read alone
+    for path in (STRUCTURE_PATH, STRUCTURE_PATH + "/"):
+        reset()
+        status, _, body = send("GET", path)
+        assert status == 200
+        assert {"b": 2} in top(body)
+        assert {"a": 1} not in top(body)
+        assert fx.structure.calls == 1
+        assert fx.counts.calls == 0
+
+    # 3. a structure read that cannot answer closes only its own request
+    reset()
+    fx.structure.error = CountsUnavailable()
+    assert isinstance(send("GET", STRUCTURE_PATH), NO_STATUS)
+    status, _, body = send("GET", "/stats")
+    assert status == 200
+    assert {"a": 1} in top(body)
+
+    # 4. a raw Outcome goes out as its own bytes and content type
+    reset()
+    raw = Outcome(200, {}, b"# T\n", "text/markdown; charset=utf-8")
+    assert outcome_reply(raw) == Reply(200, "text/markdown; charset=utf-8", b"# T\n")
+    with monkeypatch.context() as m:
+        m.setattr(server, "dispatch", lambda *args, **kwargs: raw)
+        status, r, body = send("GET", docs_path)
+        assert status == 200
+        assert r.getheader("Content-Type") == "text/markdown; charset=utf-8"
+        assert r.getheader("Content-Length") == str(len(b"# T\n"))
+        assert body == b"# T\n"
+
+    # 5. a JSON Outcome goes out as JSON
+    reset()
+    with monkeypatch.context() as m:
+        m.setattr(server, "dispatch", lambda *args, **kwargs: Outcome(200, {"x": 1}))
+        status, r, body = send("GET", docs_path)
+        assert r.getheader("Content-Type") == JSON_TYPE
+        assert json.loads(body) == {"x": 1}
+
+    def disk(*args, **kwargs):
+        raise OSError("disk")
+
+    # 6. an exception escaping an action closes the connection and records nothing
+    reset()
+    n = len(list(runtime.store.read_log()))
+    with monkeypatch.context() as m:
+        m.setattr(server, "route_action", disk)
+        assert isinstance(send("POST", "/project/p/set-labels", b"{}"), NO_STATUS)
+    assert len(list(runtime.store.read_log())) == n
+
+    # 7. an exception escaping a tool's dispatch closes the connection and records nothing
+    reset()
+    with monkeypatch.context() as m:
+        m.setattr(server, "dispatch", disk)
+        assert isinstance(send("POST", auto_path, b"{}"), NO_STATUS)
+    assert len(list(runtime.store.read_log())) == n
+
+    # 8. the server goes on serving
+    reset()
+    status, _, _ = send("GET", "/health")
+    assert status == 200
