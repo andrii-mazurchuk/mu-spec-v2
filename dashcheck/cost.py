@@ -1,4 +1,4 @@
-"""The cost check, dashcheck.cost (S-433): every dashboard read timed from outside the rebuilt unit.
+"""The cost check, dashcheck.cost (S-675): every dashboard read timed from outside the rebuilt unit.
 
 Acceptance and test only; never imported by mu_spec. run starts the rebuilt unit only through the
 Launcher its caller supplies, on the acceptance copy, and sends every kind of screen read for every
@@ -59,7 +59,7 @@ REPEATS = 3                     # each read is sent this many times; the largest
 VIEW_NAMES = ("spine", "order", "read", "waves", "modules", "queues", "ship")   # S-419 VIEWS
 READ_KINDS = ("open", "head", "rest_on_head", "whole", "whole_on_head", "ask_on_whole",
               "progress_named", "progress_none", "progress_earlier", "end_refresh")
-COUNTS_ROUTE = ("GET", "/stats")   # the counts endpoint, an S-322 ROUTES member
+COUNTS_ROUTE = ("GET", "/stats")   # the counts endpoint, an S-670 ROUTES member
 EARLIER_RUN_ID = "0000000000000000:1"   # a run id of no start: its nonce is never a drawn one (16 hex zeros, drawn with chance 2**-64)
 WRITE_TOOLS = ("post_request", "raise_issue")   # the tool writes the loaded pass sends, as an authoring pipeline does
 WRITE_PERIOD_S = 1.0            # one write every this long during the loaded pass, alternating projects
