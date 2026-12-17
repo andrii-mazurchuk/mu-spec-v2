@@ -424,9 +424,11 @@ def _held_control(page: _Page, action: str) -> Any:
         has=doc.locator("label", has_text=_matching(f"^{label}$"))).locator("button").first
 
 
-def _press(page: _Page, sc: Scenario, faults: list[str], where: str) -> float | None:
+def _press(page: _Page, sc: Scenario, faults: list[str], where: str,
+           rebase: Callable[[], None]) -> float | None:
     """The scenario's judged press at today's press point; the monotonic time just before it, or None
-    when the press could not be made (a fault names why)."""
+    when the press could not be made (a fault names why). rebase is called once an unjudged press made
+    first has settled, so the count baseline is taken just before the judged press."""
     values = sc.values
     if sc.action == "ratify":
         at = time.monotonic()
@@ -466,6 +468,7 @@ def _press(page: _Page, sc: Scenario, faults: list[str], where: str) -> float | 
                     faults.append(f"{where}: the first toggle's record never left 'waiting'")
                     return None
                 time.sleep(POLL_S)
+            rebase()
             box = _held_control(page, "set_delegation")
         at = time.monotonic()
         box.click(timeout=WAIT_S * 1000)
@@ -738,10 +741,11 @@ def _scenario(browser: Any, sc: Scenario, project: str, fwd: ForwardingStandIn, 
             return
         if releaser is not None:
             releaser.start()
-        before = fwd.received(sc.action)
-        pressed_at = _press(page, sc, faults, where)
+        base = [fwd.received(sc.action)]
+        pressed_at = _press(page, sc, faults, where, lambda: base.__setitem__(0, fwd.received(sc.action)))
         if pressed_at is None:
             return
+        before = base[0]
         deadline = time.monotonic() + COUNT_WAIT_S
         while fwd.received(sc.action) == before and time.monotonic() < deadline:
             time.sleep(POLL_S / 2)
