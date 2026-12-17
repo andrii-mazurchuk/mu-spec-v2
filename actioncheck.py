@@ -1,10 +1,11 @@
-"""The differential action check, actioncheck: every person-only action on both units (S-574).
+"""The differential action check, actioncheck: every person-only action on both units (S-680).
 
-Acceptance and test only; never imported by mu_spec. Each case runs on each unit in turn, the running
-unit first: restore the pristine copies, prepare the case's named store preparation, reset the Ship
-check's stand-in to an empty repository, launch the unit through the Ship check's launch, POST the
-action route with the case's body, read the stand-in's log, stop, then read back every stored file of
-the case's project. The running unit's answer and record are the truth; the rebuilt unit is judged
+Acceptance and test only; never imported by mu_spec. Every case acts on one project, CASE_PROJECT, the
+Ship check's SCENARIO_PROJECT; the unknown_project cases press a name no prepared copy holds. Each case
+runs on each unit in turn, the running unit first: restore the pristine copies, prepare the case's named
+store preparation, reset the Ship check's stand-in to an empty repository, launch the unit through the
+Ship check's launch, POST the action route for case_project(case) with the case's body, read the
+stand-in's log, stop, then read back every stored file of that project. The running unit's answer and record are the truth; the rebuilt unit is judged
 against them with only the Ship check's masks applied. No case here may start a run, so the stand-in's
 log, IDENTITY_REQUEST removed, must be empty on both units. Successful Ship and every rollback press
 belong to the Ship check (SHIP_CHECK_CASES), which this check never runs.
@@ -32,12 +33,13 @@ from mu_spec.codec import (
 from mu_spec.declarations import ACTIONS
 from mu_spec.outside import PROJECTS_SUBDIR
 from shipcheck import judge
-from shipcheck.judge import SCENARIOS, mask, scenario
+from shipcheck.judge import SCENARIO_PROJECT, SCENARIOS, mask, scenario
 from shipcheck.launch import launch
 from shipcheck.standin import IDENTITY_REQUEST, Recorded, StandIn
 from startcheck.runner import REACH_HOST, UnitCommand, restore, stop
 from startcheck.variants import HEALTHY_PORT, STORE
 
+CASE_PROJECT = SCENARIO_PROJECT   # the project every case but unknown_project presses, every preparation writes
 PRE_RUN_REFUSALS = ("build_mismatch", "dead_end", "unit_cycle")   # the person's Ship refusals before any run
 PRE_RUN_PAIRS = (("build_mismatch", "dead_end"), ("build_mismatch", "unit_cycle"), ("dead_end", "unit_cycle"))
 CASES: Mapping[str, tuple[str, ...]] = {    # the cases this check runs, every one of them; 39 in all
@@ -61,7 +63,6 @@ EMPTY_LOG_ACTIONS = ("cut_units", "ratify", "reject", "set_repo", "set_labels", 
 SHIP_PREP_SCENARIOS = ("empty_repo",)   # SHIP_CHECK_CASES['emit_tickets']: their store_prep prepare also applies
 PROPOSAL_ACTIONS = ("ratify", "reject")   # cases, unknown_project apart, must find PROPOSAL_NAME among the files
 
-PROJECT = judge.PROJECT                  # every case's project but unknown_project's
 UNKNOWN_PROJECT = judge.UNKNOWN_PROJECT  # a project with no directory on either unit
 UNKNOWN_CASE = "unknown_project"
 
@@ -77,7 +78,7 @@ class ActionCase:
     action: str
     case: str
     store_prep: str                 # the named preparation that raises this case
-    body: Mapping[str, object]
+    body: Mapping[str, object]      # the action's inputs, the project aside (it is in the route)
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,7 @@ class ActionVerdict:
 
 # -- the store preparations ------------------------------------------------------------------------
 #
-# Every preparation is the Ship check's project (shipcheck.judge's PROJECT on REPO, one slice holding
+# Every preparation is the Ship check's project (CASE_PROJECT on shipcheck.judge's REPO, one slice holding
 # I-01 <- B-01 <- A-01 <- S-01, S-02, S-03, cut once), written in the same stored layout, with what one
 # case needs on top: a proposal state, behaviour held unassigned, an unsound graph, no modules, a cut
 # whose units loop, or a ticket citing a dead end. 'empty_repo' is the Ship check's own preparation.
@@ -123,7 +124,7 @@ def _pending(proposal: Mapping[str, object]) -> dict:
 def _write(check_root: str, prep: judge._Prep, proposal: Mapping | None = None, held: Sequence[dict] = ()) -> None:
     """prep's project as the Ship check writes it, plus a proposal state and behaviour held unassigned."""
     projects = os.path.join(check_root, STORE, PROJECTS_SUBDIR)
-    folder = os.path.join(projects, PROJECT)
+    folder = os.path.join(projects, CASE_PROJECT)
     entries, doc = judge._prepared(prep)
     if held:
         entries[_HELD_FILE] = list(held)
@@ -134,7 +135,8 @@ def _write(check_root: str, prep: judge._Prep, proposal: Mapping | None = None, 
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.writelines(json.dumps(entry) + "\n" for entry in docs)
-    record_path(pathlib.Path(projects), PROJECT).write_bytes(encode_record(ProjectRecord.from_doc(PROJECT, doc)))
+    record_path(pathlib.Path(projects), CASE_PROJECT).write_bytes(
+        encode_record(ProjectRecord.from_doc(CASE_PROJECT, doc)))
     if prep.cut:
         judge._write_lines(os.path.join(folder, judge.CUT_LOG_NAME), prep.cut)
     if prep.ship:
@@ -187,7 +189,7 @@ _CASE_TABLE: Mapping[tuple[str, str], tuple[str, Mapping[str, object]]] = {   # 
     ("set_repo", "ok"): (_SHIP_PREP, {"repo": "o/other"}),
     ("set_repo", "repo_required"): (_SHIP_PREP, {}),
     ("set_repo", "repo_not_string"): (_SHIP_PREP, {"repo": 5}),
-    ("set_repo", "unknown_project"): (_SHIP_PREP, {"repo": "o/other"}),
+    ("set_repo", "unknown_project"): (_SHIP_PREP, {"repo": "o/elsewhere"}),
     ("set_repo", "not_a_repository"): (_SHIP_PREP, {"repo": "not a repository"}),
     ("set_labels", "ok"): (_SHIP_PREP, {"labels": ["team-a"], "pickup": ["taken"]}),
     ("set_labels", "labels_required"): (_SHIP_PREP, {}),
@@ -224,10 +226,20 @@ PREP_NAMES: frozenset[str] = frozenset(
 assert PREP_NAMES == set(_PREPARERS)
 
 
+def case_project(case: ActionCase) -> str:
+    """CASE_PROJECT, except for an unknown_project case: a name the prepared copy holds no project of."""
+    return UNKNOWN_PROJECT if case.case == UNKNOWN_CASE else CASE_PROJECT
+
+
 def prepare(store_prep: str, check_root: str) -> None:
-    """Apply the named preparation (a PREP_NAMES member) to the restored store copy under check_root."""
+    """Apply the named preparation (a PREP_NAMES member) to the restored store copy under check_root,
+    writing CASE_PROJECT's directory and nothing else; KeyError for a name outside PREP_NAMES and
+    ValueError when the copy already holds CASE_PROJECT, each before anything is written."""
     if store_prep not in PREP_NAMES:
         raise KeyError(store_prep)
+    folder = project_dir(check_root, CASE_PROJECT)
+    if os.path.lexists(folder):
+        raise ValueError(f"the restored copy already holds a project named {CASE_PROJECT!r}: {folder}")
     _PREPARERS[store_prep](check_root)
 
 
@@ -286,10 +298,6 @@ class _UnitPress:
     files: dict[str, bytes] | None = field(default=None)
 
 
-def _project_of(case: ActionCase) -> str:
-    return UNKNOWN_PROJECT if case.case == UNKNOWN_CASE else PROJECT
-
-
 def _route(action: str, project: str) -> str:
     (spec,) = [s for s in ACTIONS if s.name == action]
     return "/" + spec.path.lstrip("/").replace("{project}", project)
@@ -312,7 +320,7 @@ def _post(path: str, body: Mapping[str, object]) -> tuple[int, bytes]:
 def _press(cmd: UnitCommand, case: ActionCase, check_root: str, pristine_store: str, pristine_prompts: str,
            own_env: Mapping[str, str], standin: StandIn) -> _UnitPress:
     out = _UnitPress()
-    project = _project_of(case)
+    project = case_project(case)
     restore(check_root, pristine_store, pristine_prompts)
     prepare(case.store_prep, check_root)
     standin.reset(scenario(_SHIP_PREP).script)
