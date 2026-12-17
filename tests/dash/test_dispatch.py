@@ -1,13 +1,15 @@
-"""mu_spec.dash.dispatch: Dispatcher, the one writer of Published (S-355).
+"""mu_spec.dash.dispatch: Dispatcher, the one writer of Published (S-613).
 
-T-299 pins that a project created empty is published, then listed, before its creation answers and
-is never marked, that an inbox write racing the creation leaves it marked, and that a fork is listed
-and marked. T-300 pins that the worker is started once with the given config and clock, the list is
+T-678 pins that a project created empty is published, then listed, before its creation answers and
+is never built, that an inbox append racing the creation leaves it marked, and that a fork is listed
+and marked, each judged on the appearing project's own entries, since the creation's own inbox line
+marks every held project and their rebuilds may publish in between. T-300 pins that the worker is started once with the given config and clock, the list is
 published before any build, marks build in first-marked order, coalesce, and survive their own
 build, the inbox and a None marker mark every project, a lost worker is restarted and the identity
-and progress view are handed on. T-301 pins that learn is called once per snapshot with no identity,
+and progress view are handed on. T-679 pins that learn is called once per snapshot with no identity,
 after it and outside the dispatcher's lock, never with a cached identity, that a raising learn is
-kept in failures, and that the learned login rebuilds every project. Modules under test are imported
+kept in failures, and that the learned login rebuilds every project; the creation's calls are judged
+on its own thread, apart from the build thread's rebuilds. Modules under test are imported
 inside the test, so a module not yet written fails only the tests that need it.
 """
 
@@ -36,7 +38,8 @@ POLL_S = 0.02
 
 class FakeWorker:
     """A Worker stand-in: build records the snapshot, optionally waits on a per-call gate, then
-    raises the error set for its project or answers a Projection at snap.record.generation."""
+    raises the error set for its project or answers a Projection at snap.record.generation. With a
+    log, each build appends ("build " + project, the building thread's id) to it."""
 
     def __init__(self, gated: bool = False, log: list | None = None) -> None:
         self.gated = gated
@@ -54,7 +57,7 @@ class FakeWorker:
         self.busy = True
         try:
             if self.log is not None:
-                self.log.append("build " + snap.project)
+                self.log.append(("build " + snap.project, threading.get_ident()))
             self.built.append(snap.project)
             self.snaps.append(snap)
             if self.gated:
@@ -106,7 +109,8 @@ def projection_of(snap):
 
 
 def spy_published(monkeypatch, spy: list, log: list | None = None) -> None:
-    """mu_spec.dash.dispatch.Published replaced by a subclass listing each publish before making it."""
+    """mu_spec.dash.dispatch.Published replaced by a subclass listing each publish before making it;
+    with a log, each publish also appends ("publish " + project, the publishing thread's id)."""
     from mu_spec.dash import dispatch
     from mu_spec.dash.projection import Published
 
@@ -114,7 +118,7 @@ def spy_published(monkeypatch, spy: list, log: list | None = None) -> None:
         def publish(self, p):
             spy.append(("publish", p.project))
             if log is not None:
-                log.append("publish " + p.project)
+                log.append(("publish " + p.project, threading.get_ident()))
             return super().publish(p)
 
         def publish_list(self, listed):
@@ -249,49 +253,73 @@ class ReadInbox:
         return self.store.read_inbox()
 
 
-def request_id(body: object) -> object:
-    if isinstance(body, dict):
-        for field in ("request_id", "id"):
-            if field in body:
-                return body[field]
-        created = body.get("created")
-        if isinstance(created, list) and len(created) == 1:
-            return created[0]
-    pytest.fail(f"post_request answer names no request id: {body!r}")
-
-
 def dispatched(rt, tool: str, args: dict):
+    """The tool's answer body as plain values; anything but 2xx fails naming the tool and its answer."""
     from mu_spec.tools.catalogue import dispatch
 
     outcome = dispatch(rt, tool, args)
-    assert 200 <= outcome.status < 300, f"{tool} refused: {outcome!r}"
+    if not 200 <= outcome.status < 300:
+        pytest.fail(f"{tool} answered {outcome!r}")
     return plain(outcome.body)
 
 
-def posted(rt, project: str) -> object:
-    return request_id(dispatched(rt, "post_request", {
-        "type": "initiate", "title": f"project {project}", "project": project, "actor": ACTOR}))
+def request_id(rt) -> object:
+    """A new initiate request's id: post_request answers it under 'message_id' and no other key."""
+    body = dispatched(rt, "post_request", {"type": "initiate", "title": "a new project", "body": "for the test"})
+    if not isinstance(body, dict) or "message_id" not in body:
+        pytest.fail(f"post_request answer names no 'message_id': {body!r}")
+    return body["message_id"]
 
 
-def create(rt, project: str, rid: object) -> None:
-    dispatched(rt, "create_project", {"project": project, "in_response_to": rid, "actor": ACTOR})
-
-
-def fork(rt, source: str, target: str, rid: object) -> None:
-    """fork_project, its inputs named as its input shape names them."""
+def with_call_inputs(tool: str, args: dict, rid: object) -> dict:
+    """args with the request cited and the actor sent, under the names the tool's declared shape gives."""
     from mu_spec.tools.schemas import BY_NAME
-    from unitcheck.replay import FORK_SOURCE_INPUT
 
-    shape = BY_NAME["fork_project"].input_schema
-    properties = shape.get("properties", {})
-    named = [k for k in shape.get("required", ()) if k != FORK_SOURCE_INPUT and k not in CALL_INPUTS]
-    assert len(named) == 1, f"fork_project's input shape names no single new-project input: {shape!r}"
-    args = {FORK_SOURCE_INPUT: source, named[0]: target}
+    properties = BY_NAME[tool].input_schema.get("properties", {})
+    out = dict(args)
     if "in_response_to" in properties:
-        args["in_response_to"] = rid
+        out["in_response_to"] = rid
     if "actor" in properties:
-        args["actor"] = ACTOR
-    dispatched(rt, "fork_project", args)
+        out["actor"] = ACTOR
+    return out
+
+
+def create(rt, name: str) -> None:
+    """create_project of name, citing a new initiate request, in its declared shape."""
+    from mu_spec.tools.schemas import BY_NAME
+
+    shape = BY_NAME["create_project"].input_schema
+    named = [k for k in shape.get("required", ()) if k not in CALL_INPUTS]
+    assert len(named) == 1, f"create_project's input shape names no single new-project input: {shape!r}"
+    dispatched(rt, "create_project", with_call_inputs("create_project", {named[0]: name}, request_id(rt)))
+
+
+def fork(rt, source: str, name: str) -> None:
+    """fork_project of source as name, citing a new initiate request: the source under the route's
+    one parameter, the new name under the one other required input of its declared shape."""
+    import re
+
+    from mu_spec.tools.schemas import BY_NAME
+
+    decl = BY_NAME["fork_project"]
+    params = re.findall(r"\{(\w+)\}", decl.path)
+    assert len(params) == 1, f"fork_project's route names no single source: {decl.path!r}"
+    shape = decl.input_schema
+    named = [k for k in shape.get("required", ()) if k != params[0] and k not in CALL_INPUTS]
+    assert len(named) == 1, f"fork_project's input shape names no single new-project input: {shape!r}"
+    dispatched(rt, "fork_project", with_call_inputs("fork_project", {params[0]: source, named[0]: name},
+                                                    request_id(rt)))
+
+
+def concerning(spy: list, name: str) -> list:
+    """The spy's entries about name: its publishes, and every publish_list naming it, in spy order."""
+    return [e for e in spy if e == ("publish", name) or (e[0] == "publish_list" and name in e[1])]
+
+
+def request_line(mid: str) -> dict:
+    """One pending request line, as post_request forms it."""
+    return {"id": mid, "type": "comment", "title": "racing", "body": "", "project": "p", "targets": [],
+            "origin": "test", "status": "pending", "at": START.timestamp(), "resolution": None}
 
 
 def dispatcher_over_runtime(runtime, stamps, worker, **kwargs):
@@ -316,44 +344,46 @@ def test_appearances(tmp_path, monkeypatch):
     worker = FakeWorker()
     _, read_inbox = dispatcher_over_runtime(runtime, stamps, worker)
     assert within(lambda: ("publish", "p") in spy), "p's start-up build was never published"
-    rids = {name: posted(runtime, name) for name in ("n", "m", "f")}
     settle(worker)
 
-    # 1. created empty: published, then listed, before the creation returns; never marked
+    # 1. created empty: published, then listed, before the creation returns; never built.
+    # p's rebuilds, marked by the creation's own inbox lines, may interleave and are not judged.
     def refuse(*args, **kwargs):
         raise AssertionError("a creation decoded through the read source")
 
+    k = len(spy)
     with monkeypatch.context() as patched:
         for name in ("decode_record", "decode_inbox", "decode_log_line"):
             patched.setattr(readsource, name, refuse)
-        create(runtime, "n", rids["n"])
-    assert len(spy) >= 2
-    assert spy[-2] == ("publish", "n"), spy
-    assert spy[-1][0] == "publish_list" and "n" in spy[-1][1], spy
+        create(runtime, "n")
+    c = concerning(spy[k:], "n")
+    assert len(c) >= 2, spy[k:]
+    assert c[0] == ("publish", "n"), c
+    assert c[1][0] == "publish_list" and "n" in c[1][1], c
     assert "n" not in worker.built
     time.sleep(1.0)
     assert "n" not in worker.built
 
-    # 2. an inbox write racing the creation of "m" leaves "m" marked: the worker builds it once
-    read_inbox.armed = lambda: runtime.store.write_inbox(plain(runtime.store.read_inbox()))
-    create(runtime, "m", rids["m"])
+    # 2. an inbox append racing the creation of "m" leaves "m" marked: the worker builds it once
+    read_inbox.armed = lambda: runtime.store.append_inbox([request_line("msg-9001")])
+    create(runtime, "m")
     assert read_inbox.armed is None, "the creation of m never read the inbox"
-    assert within(lambda: "m" in worker.built), "m was never built after the racing inbox write"
+    assert within(lambda: "m" in worker.built), "m was never built after the racing inbox append"
     settle(worker)
     assert worker.built.count("m") == 1
 
     # 3. a fork is listed, not published, before its answer; then built and published
     worker.holds["f"] = threading.Event()
+    k = len(spy)
     try:
-        fork(runtime, "p", "f", rids["f"])
-        at_answer = list(spy)
+        fork(runtime, "p", "f")
+        at_answer = concerning(spy[k:], "f")
     finally:
         worker.holds["f"].set()
-    lists = [i for i, call in enumerate(at_answer) if call[0] == "publish_list" and "f" in call[1]]
-    assert lists, at_answer
+    assert any(e[0] == "publish_list" for e in at_answer), spy[k:]
     assert ("publish", "f") not in at_answer
-    assert within(lambda: "f" in worker.built and ("publish", "f") in spy), "f was never built and published"
-    assert spy.index(("publish", "f")) > lists[0]
+    assert within(lambda: "f" in worker.built and ("publish", "f") in spy[k:]), "f was never built and published"
+    assert concerning(spy[k:], "f")[len(at_answer):].count(("publish", "f")) >= 1
 
     # 4. the published list only moves forward
     names = [set(call[1]) for call in spy if call[0] == "publish_list"]
@@ -483,13 +513,19 @@ def test_learn_identity(tmp_path, monkeypatch):
 
     clock = FixedClock(START)
     octo = Identity("octo", "User")
-    log: list[str] = []
+    log: list[tuple[str, int]] = []  # (text, the id of the thread appending it)
     holder = [None]
     spy: list = []
     spy_published(monkeypatch, spy, log)
 
+    def note(text: str) -> None:
+        log.append((text, threading.get_ident()))
+
+    def texts(entries) -> list[str]:
+        return [text for text, _ in entries]
+
     def identity():
-        log.append("identity")
+        note("identity")
         return holder[0]
 
     def dispatcher(learn):
@@ -504,7 +540,7 @@ def test_learn_identity(tmp_path, monkeypatch):
     held = {}
 
     def learn():
-        log.append("learn")
+        note("learn")
         helper = threading.Thread(target=held["d"].appended, args=(ship_failed("p"),))
         helper.start()
         helper.join(timeout=2.0)
@@ -514,30 +550,36 @@ def test_learn_identity(tmp_path, monkeypatch):
     held["d"] = d
     d.start([])
     settle(worker)
-    assert [e for e in log if e.startswith(("identity", "learn", "build"))] == [
+    assert [t for t in texts(log) if t.startswith(("identity", "learn", "build"))] == [
         "identity", "learn", "build p", "identity", "learn", "build q"]
     assert alive and not any(alive)
 
-    # 2. created empty: one learn after the creation's snapshot, before its in-process publish
-    calls = []
+    # 2. created empty: one learn on the creation's own thread, after its snapshot, before its
+    # in-process publish; the build thread's rebuilds of p (B's entries) are left out
+    calls: list[int] = []  # the id of the thread of each learn call
 
     def recording_learn():
-        calls.append(1)
-        log.append("learn")
+        calls.append(threading.get_ident())
+        note("learn")
 
     runtime, stamps = runtime_over_p(tmp_path, monkeypatch)
     w2 = FakeWorker(log=log)
     dispatcher_over_runtime(runtime, stamps, w2, identity=identity, learn=recording_learn)
     assert within(lambda: "p" in w2.built)
-    rid = posted(runtime, "n")
     settle(w2)
-    mark = len(log)
+    builds = {tid for text, tid in log if text.startswith("build ")}
+    assert builds, "start-up built nothing"
+    k = len(log)
     before = len(calls)
-    create(runtime, "n", rid)
-    tail = log[mark:]
-    assert [e for e in tail if e in ("identity", "learn", "publish n", "build n")] == [
-        "identity", "learn", "publish n"], tail
-    assert len(calls) - before == 1
+    create(runtime, "n")
+    returned = len(log)
+    returned_calls = calls[before:]
+    own = [e for e in log[k:returned]
+           if e[1] not in builds and e[0] in ("identity", "learn", "publish n", "build n")]
+    assert texts(own) == ["identity", "learn", "publish n"], log[k:returned]
+    assert len([t for t in returned_calls if t not in builds]) == 1, returned_calls
+    settle(w2)
+    assert "build n" not in texts(log)
 
     # 3. a cached identity: learn never called, every snapshot holds it
     holder[0] = octo
