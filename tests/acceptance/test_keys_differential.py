@@ -1,6 +1,6 @@
 """Idempotency keys answer as on the running unit: body variants call for call, a replayed raise_issue,
 a key reused across the two keyed tools, a replay after a restart, a torn final key line, and the key
-log written (T-569).
+log written (T-715).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by the start check's runner through the shared launch, on
@@ -119,7 +119,9 @@ class Tools:
         except http.client.RemoteDisconnected:
             return NO_ANSWER
 
-    def ok(self, name: str, **args: object) -> bytes:
+    def ok(self, name: str, /, **args: object) -> bytes:
+        """The answer's body bytes, asserted 2xx. The tool name is positional-only, so inputs named
+        'name' or 'project' pass through to the call."""
         if "actor" in self.tools[name].get("input_schema", {}).get("properties", {}):
             args.setdefault("actor", ACTOR)
         answer = self(name, args)
@@ -182,8 +184,9 @@ def test_keys_after_restart_and_body_variants(request, tmp_path, record_property
                     assert names, "the running unit lists no project"
                     P = names[0]
                 raw = tool.ok("post_request", type="initiate", title="keys diff", project=F)
-                mid = next((s for s in strings(decode(raw)) if MESSAGE.match(s)), None)
-                assert mid is not None, f"post_request names no request: {raw!r}"
+                posted = decode(raw)
+                mid = posted.get("message_id") if isinstance(posted, dict) else None
+                assert isinstance(mid, str) and MESSAGE.match(mid), f"post_request names no message_id: {raw!r}"
                 tool.ok("fork_project", project=P, name=F, in_response_to=mid)
                 I0 = next((s for s in strings(decode(tool.ok("get_spine", project=F))) if INTENT_ID.match(s)), None)
                 assert I0 is not None, f"{F}'s spine names no intent entry"
