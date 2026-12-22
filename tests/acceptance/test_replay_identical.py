@@ -1,4 +1,4 @@
-"""A scripted write history leaves both units' stores and answers identical, call for call (T-422).
+"""A scripted write history leaves both units' stores and answers identical, call for call (T-714).
 
 A differential test: neither unit is imported by this process. The inputs come from S-508's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch,
@@ -24,19 +24,6 @@ def decode(raw: bytes) -> object:
         return json.loads(raw)
     except ValueError:
         return None
-
-
-def strings(doc: object):
-    """Every string in a decoded answer, keys included, in document order."""
-    if isinstance(doc, str):
-        yield doc
-    elif isinstance(doc, dict):
-        for k, v in doc.items():
-            yield from strings(k)
-            yield from strings(v)
-    elif isinstance(doc, list):
-        for v in doc:
-            yield from strings(v)
 
 
 def admitted(status: int, raw: bytes) -> bool:
@@ -148,8 +135,16 @@ class Script:
         self.discovery = decode(raw)
         self.tools = {t["name"]: t for t in self.discovery["tools"]}
         self.answers: list[tuple[str, int, bytes]] = []
+        self.label = ""
 
-    def tool(self, step: str, name: str, **args: object) -> tuple[int, bytes]:
+    def step(self, label: str) -> "Script":
+        """This script, its next call's answer kept under label."""
+        self.label = label
+        return self
+
+    def tool(self, name, /, **inputs: object) -> tuple[int, bytes]:
+        # the tool name is positional-only, so inputs named 'name' or 'project' pass through
+        args = dict(inputs)
         spec = self.tools[name]
         if "actor" in spec.get("input_schema", {}).get("properties", {}):
             args["actor"] = ACTOR
@@ -158,42 +153,46 @@ class Script:
         rest = {k: v for k, v in args.items() if k not in params}
         method = spec["method"].upper()
         status, raw = self.call(self.port, method, path, rest if rest or method != "GET" else None)
-        self.answers.append((step, status, raw))
+        self.answers.append((self.label, status, raw))
         return status, raw
+
+    def message_id(self, raw: bytes) -> str:
+        body = decode(raw)
+        mid = body.get("message_id") if isinstance(body, dict) else None
+        assert isinstance(mid, str), f"{self.label} answers no 'message_id': {raw!r}"
+        return mid
 
     def created(self, raw: bytes) -> list:
         body = decode(raw)
         return list(body["created"]) if isinstance(body, dict) and isinstance(body.get("created"), list) else []
 
     def history(self) -> None:
-        _, raw = self.tool("H1", "post_request", type="initiate", title="replay", project="rp")
-        mid = next((s for s in strings(decode(raw)) if s.startswith("msg-")), None)
-        assert mid is not None, f"H1 answers no 'msg-' id: {raw!r}"
-        self.tool("H2", "create_project", project="rp", in_response_to=mid)
+        _, raw = self.step("H1").tool("post_request", type="initiate", title="replay", project="rp")
+        mid = self.message_id(raw)
+        self.step("H2").tool("create_project", project="rp", in_response_to=mid)
         h3 = {"project": "rp", "in_response_to": mid, "idempotency_key": "r1",
               "entries": [{"layer": "I", "title": "one"}, {"layer": "I", "title": "two"}]}
-        _, raw = self.tool("H3", "submit_amendment", **h3)
+        _, raw = self.step("H3").tool("submit_amendment", **h3)
         made = self.created(raw)
         self.i1 = made[0] if made else "I-missing"
-        self.tool("H4", "submit_amendment", **h3)
+        self.step("H4").tool("submit_amendment", **h3)
         h5 = {"project": "rp", "in_response_to": mid, "dry_run": True,
               "entries": [{"layer": "B", "title": "a", "derives_from": [self.i1]}]}
-        self.tool("H5", "submit_amendment", **h5)
+        self.step("H5").tool("submit_amendment", **h5)
         h6 = {k: v for k, v in h5.items() if k != "dry_run"} | {"idempotency_key": "r2"}
-        _, raw = self.tool("H6", "submit_amendment", **h6)
+        _, raw = self.step("H6").tool("submit_amendment", **h6)
         made = self.created(raw)
         self.ba = made[0] if made else "B-missing"
-        self.tool("H7", "submit_amendment",
-                  **(h6 | {"entries": [{"layer": "B", "title": "a-other", "derives_from": [self.i1]}]}))
-        self.tool("H8", "submit_amendment", project="rp", in_response_to=mid, idempotency_key="r3",
-                  entries=[{"layer": "B", "title": "bad", "derives_from": ["I-999999"]}])
-        self.tool("H9", "raise_issue", project="rp", target=self.ba, kind="additive", claim="replay",
-                  idempotency_key="r4")
-        self.tool("H10", "declare_module", project="rp", path="m/x.py", implements=[])
-        _, raw = self.tool("H11", "post_request", type="initiate", title="replay fork", project="rp2")
-        fork_mid = next((s for s in strings(decode(raw)) if s.startswith("msg-")), None)
-        assert fork_mid is not None, f"H11 answers no 'msg-' id: {raw!r}"
-        self.tool("H11 fork", "fork_project", project="rp", name="rp2", in_response_to=fork_mid)
+        self.step("H7").tool("submit_amendment",
+                             **(h6 | {"entries": [{"layer": "B", "title": "a-other", "derives_from": [self.i1]}]}))
+        self.step("H8").tool("submit_amendment", project="rp", in_response_to=mid, idempotency_key="r3",
+                             entries=[{"layer": "B", "title": "bad", "derives_from": ["I-999999"]}])
+        self.step("H9").tool("raise_issue", project="rp", target=self.ba, kind="additive", claim="replay",
+                             idempotency_key="r4")
+        self.step("H10").tool("declare_module", project="rp", path="m/x.py", implements=[])
+        _, raw = self.step("H11").tool("post_request", type="initiate", title="replay fork", project="rp2")
+        fork_mid = self.message_id(raw)
+        self.step("H11 fork").tool("fork_project", project="rp", name="rp2", in_response_to=fork_mid)
 
     def reads(self, read_tools, read_calls) -> None:
         status, raw = self.call(self.port, "GET", "/tools", None)
@@ -220,9 +219,8 @@ def test_replayed_store_equals_running_unit(request, tmp_path):
     inputs = request.getfixturevalue("acceptance_inputs")
 
     from startcheck.ownenv import own_env
+    from startcheck.runner import STORE, UnitCommand, restore, start, stop
     from unitcheck.session import open_session
-
-    from startcheck.runner import UnitCommand, restore, start, stop
 
     empty = tmp_path / "empty"
     (empty / "projects").mkdir(parents=True)
@@ -245,7 +243,7 @@ def test_replayed_store_equals_running_unit(request, tmp_path):
             finally:
                 stop(unit)
             w1 = time.time()
-            runs[label] = (script, (w0, w1), store_files(root / "store" / "projects"))
+            runs[label] = (script, (w0, w1), store_files(root / STORE / "projects"))
     finally:
         session.close()
 
