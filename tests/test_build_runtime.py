@@ -3,7 +3,8 @@
 A port that start_refusal refuses stops the start before the Store is built, so the state directory,
 a pending manifest the running unit left in it included, is untouched; otherwise the Ship builder is
 called once, after the Store, with the one GitHub client, and no Runtime field holds that client
-(T-123). The running unit is the install at MU_SPEC_REFERENCE_INSTALL; it makes the mid-save tree.
+(T-734). The running unit is the install at MU_SPEC_REFERENCE_INSTALL; it makes the mid-save tree,
+started once through the shared launch and stopped before build_runtime, which binds no port.
 Modules under test are imported inside the test, so a module not yet written fails only the tests
 that need it.
 """
@@ -16,7 +17,6 @@ import pathlib
 import re
 import shutil
 import socket
-import subprocess
 import sys
 import time
 import urllib.parse
@@ -25,16 +25,15 @@ import pytest
 
 REFERENCE_VAR = "MU_SPEC_REFERENCE_INSTALL"
 HOST = "127.0.0.1"
-DEFAULT_PORT = 9006
-START_WINDOW_S = 20.0
-STOP_WINDOW_S = 15.0
+CONNECT_TIMEOUT_S = 5.0
+FREE_WINDOW_S = 10.0
 CALL_TIMEOUT_S = 30.0
 POLL_S = 0.1
-# what the interpreter itself needs to run on the host
-PASS_THROUGH = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
 ROUTE_FIELDS = ("route", "path", "url", "endpoint")
 ACTOR = "a"
 KILLED_STATUS = 75  # the exit status of a running unit stopped mid-save by the prelude below
+# state directory, host and port healthy; prompts, commit and token missing, as the unit runs bare
+VARIANT = "hhhmmm"
 
 
 def reference_install() -> str:
@@ -45,7 +44,18 @@ def reference_install() -> str:
 
 
 def port_is_free(port: int) -> bool:
+    """A connect is refused and a bind succeeds, SO_REUSEADDR set on POSIX as http.server sets it."""
+    try:
+        socket.create_connection((HOST, port), timeout=CONNECT_TIMEOUT_S).close()
+    except ConnectionRefusedError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if sys.platform != "win32":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((HOST, port))
         except OSError:
@@ -53,21 +63,12 @@ def port_is_free(port: int) -> bool:
     return True
 
 
-def free_high_port() -> int:
-    while True:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind((HOST, 0))
-            port = s.getsockname()[1]
-        if 1024 < port < 65536 and port != DEFAULT_PORT:
-            return port
-
-
-def listens(port: int) -> bool:
-    try:
-        with socket.create_connection((HOST, port), timeout=POLL_S * 5):
-            return True
-    except OSError:
-        return False
+def wait_port_free(port: int, when: str) -> None:
+    deadline = time.monotonic() + FREE_WINDOW_S
+    while not port_is_free(port):
+        if time.monotonic() > deadline:
+            pytest.fail(f"port {port} is not free {when}")
+        time.sleep(POLL_S)
 
 
 def mid_save_prelude(pending_name: str) -> str:
@@ -87,51 +88,17 @@ def mid_save_prelude(pending_name: str) -> str:
     )
 
 
-class Unit:
-    """One unit process serving one state directory on one port."""
+class PreludeLauncher:
+    """The shared launch's Launcher for one start: the runner's own argument list, prelude run first."""
 
-    def __init__(self, install_root: str, state_dir: pathlib.Path, cwd: pathlib.Path, prelude: str = "") -> None:
-        from startcheck.runner import BOOTSTRAP
+    def __init__(self, prelude: str) -> None:
+        self.prelude = prelude
 
-        from mu_spec.outside import ENV_NAMES
+    def prepare(self, cmd, check_root: str):
+        from startcheck.runner import BOOTSTRAP, Prepared, interpreter_flags
 
-        self.port = free_high_port()
-        self.base = f"{HOST}:{self.port}"
-        env = {name: os.environ[name] for name in PASS_THROUGH if name in os.environ}
-        env.update({ENV_NAMES["state_dir"]: str(state_dir), ENV_NAMES["host"]: HOST,
-                    ENV_NAMES["port"]: str(self.port)})
-        self.err_path = cwd / f"unit-{self.port}.err"
-        with open(self.err_path, "wb") as err:
-            self.proc = subprocess.Popen(
-                (sys.executable, "-I", "-c", prelude + BOOTSTRAP, install_root),
-                cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-            )
-        deadline = time.monotonic() + START_WINDOW_S
-        while not listens(self.port):
-            if self.proc.poll() is not None or time.monotonic() > deadline:
-                self.stop()
-                pytest.fail(f"unit at {install_root} did not listen on {self.port}: {self.stderr()!r}")
-            time.sleep(POLL_S)
-
-    def stderr(self) -> str:
-        try:
-            return self.err_path.read_text("utf-8", "replace")
-        except OSError:
-            return ""
-
-    def stop(self) -> None:
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=STOP_WINDOW_S)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-        deadline = time.monotonic() + STOP_WINDOW_S
-        while not port_is_free(self.port):
-            if time.monotonic() > deadline:
-                pytest.fail(f"port {self.port} is still taken after the unit stopped")
-            time.sleep(POLL_S)
+        argv = (sys.executable, *interpreter_flags(cmd), "-c", self.prelude + BOOTSTRAP, cmd.install_root)
+        return Prepared(argv=argv, extra_env={}, ready=lambda left: True, done=lambda: None)
 
 
 def http_request(base: str, method: str, path: str, body: bytes | None = None) -> tuple[int, bytes]:
@@ -194,28 +161,50 @@ def mid_save_tree(work: pathlib.Path) -> pathlib.Path:
     """A state directory holding project 'p' whose directory holds a pending manifest the running unit
     wrote and was stopped before rolling forward."""
     from mu_spec.store import PENDING_NAME
+    from startcheck.ownenv import own_env
+    from startcheck.runner import (
+        STOP_ALLOWANCE_S,
+        UnitCommand,
+        reach_port,
+        restore,
+        start,
+        stop,
+    )
+    from startcheck.variants import STORE
 
-    state = work / "state"
-    (state / "projects").mkdir(parents=True)
-    unit = Unit(reference_install(), state, work, mid_save_prelude(PENDING_NAME))
+    pristine_store = work / "pristine-store"
+    (pristine_store / "projects").mkdir(parents=True)
+    pristine_prompts = work / "pristine-prompts"
+    pristine_prompts.mkdir()
+    check_root = work / "check"
+    check_root.mkdir()
+    restore(str(check_root), str(pristine_store), str(pristine_prompts))
+    state = check_root / STORE
+    port = reach_port(VARIANT)
+    wait_port_free(port, "before the running unit's start")
+    started = start(UnitCommand("running", reference_install()), VARIANT, str(check_root), own_env(),
+                    PreludeLauncher(mid_save_prelude(PENDING_NAME)))
     try:
-        status, raw, body = call(unit.base, "post_request",
+        assert started.outcome == "listening", f"the running unit did not listen: {started!r}"
+        base = f"{HOST}:{port}"
+        status, raw, body = call(base, "post_request",
                                  {"type": "initiate", "title": "runtime project", "project": "p", "actor": ACTOR})
         assert 200 <= status < 300, f"post_request refused: {status} {raw!r}"
         rid = request_id(body)
-        status, raw, _ = call(unit.base, "create_project", {"project": "p", "in_response_to": rid, "actor": ACTOR})
+        status, raw, _ = call(base, "create_project", {"project": "p", "in_response_to": rid, "actor": ACTOR})
         assert 200 <= status < 300, f"create_project refused: {status} {raw!r}"
         try:
-            call(unit.base, "submit_amendment", {
+            call(base, "submit_amendment", {
                 "project": "p", "in_response_to": rid, "actor": ACTOR,
                 "entries": [{"layer": "I", "title": "runtime intent", "body": "an intent saved mid-way"}],
             })
         except (OSError, http.client.HTTPException):
             pass
-        unit.proc.wait(timeout=STOP_WINDOW_S)
+        started._proc.wait(timeout=STOP_ALLOWANCE_S)
     finally:
-        unit.stop()
-    assert unit.proc.returncode == KILLED_STATUS, f"the running unit was not stopped mid-save: {unit.stderr()!r}"
+        stop(started)
+        wait_port_free(port, "after the running unit stopped")
+    assert started._proc.returncode == KILLED_STATUS, f"the running unit was not stopped mid-save: {started.stderr!r}"
     assert list(state.rglob(PENDING_NAME)), "the running unit left no pending manifest"
     return state
 
@@ -285,11 +274,10 @@ def attributes(value: object) -> list:
 
 
 def test_build_runtime_order_and_handover(tmp_path, monkeypatch):
-    from mu_spec.github import GitHubClient
-    from mu_spec.registry import StartRefused, build_runtime
-
     from mu_spec import store as store_module
+    from mu_spec.github import GitHubClient
     from mu_spec.outside import load_config, read_environment, start_refusal
+    from mu_spec.registry import StartRefused, build_runtime
 
     work = tmp_path / "work"
     work.mkdir()
