@@ -1,8 +1,8 @@
 """A cut on a fork appends one line to one file and leaves the rest untouched, as on the running unit (T-525).
 
-A differential test: neither unit is imported by this process. The inputs come from S-519's
-acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
-a copy restored from the staged store, and reached only through S-519's call: tools at the routes
+A differential test: neither unit is imported by this process. The inputs come from S-655's
+acceptance_inputs fixture; each unit is started alone by S-692's start through the shared launch, on
+a copy restored from the staged store, and reached only through S-655's call: tools at the routes
 GET /tools lists, the cut at the route the dashboard's route table (ACTION_ROUTES in
 dashboard/src/actions.ts, read by running bun) declares for cut_units. Values that are times of call
 agree when each lies in its own run's clock window. Modules under test are imported inside the test,
@@ -12,6 +12,7 @@ so a module not yet written fails only the tests that need it.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -24,6 +25,7 @@ PROBE = "cut-probe"
 EMPTY = "cut-empty"
 T0 = 10**18
 ROUTE_TABLE = Path("dashboard") / "src" / "actions.ts"
+BUN = shutil.which("bun") or "bun"  # the full path, so a .cmd shim on Windows is found too
 PLACEHOLDER = "zz9cutzz9"  # a project name the route table's path function is given, then put back as {project}
 CUT_BODY = {"note": ""}  # what the running unit's page sends for its cut action
 
@@ -63,7 +65,7 @@ def cut_route(rebuilt_install: str) -> tuple[str, str]:
         f"const r = ACTION_ROUTES.cut_units;"
         f"console.log(JSON.stringify({{ method: r.method, path: r.path({json.dumps(PLACEHOLDER)}) }}));"
     )
-    done = subprocess.run(["bun", "-e", script], check=False, cwd=table.parent.parent, capture_output=True,
+    done = subprocess.run([BUN, "-e", script], check=False, cwd=table.parent.parent, capture_output=True,
                           text=True, encoding="utf-8", timeout=120)
     assert done.returncode == 0, done.stderr
     route = json.loads(done.stdout.strip().splitlines()[-1])
@@ -127,8 +129,9 @@ class Tools:
         assert status == 200, f"GET /tools answered {status}: {raw!r}"
         self.tools = {t["name"]: t for t in decode(raw)["tools"]}
 
-    def __call__(self, name: str, **args: object) -> tuple[int, bytes]:
-        spec = self.tools[name]
+    def __call__(self, tool: str, /, **args: object) -> tuple[int, bytes]:
+        # tool is positional-only: fork_project takes an input called 'name'
+        spec = self.tools[tool]
         if "actor" in spec.get("input_schema", {}).get("properties", {}):
             args.setdefault("actor", ACTOR)
         params = re.findall(r"\{(\w+)\}", spec["path"])
@@ -137,9 +140,9 @@ class Tools:
         method = spec["method"].upper()
         return self.call(self.port, method, path, rest if rest or method != "GET" else None)
 
-    def ok(self, name: str, **args: object) -> bytes:
-        status, raw = self(name, **args)
-        assert 200 <= status < 300, f"{name} {args!r} answered {status}: {raw!r}"
+    def ok(self, tool: str, /, **args: object) -> bytes:
+        status, raw = self(tool, **args)
+        assert 200 <= status < 300, f"{tool} {args!r} answered {status}: {raw!r}"
         return raw
 
     def request_id(self, title: str, project: str) -> str:
@@ -162,16 +165,15 @@ def files_of(d: Path) -> list[Path]:
 
 
 def test_cut_appends_only_and_fork_starts_empty(request, tmp_path, record_property):
-    # S-519's session fixture, looked up in the test; its helpers are taken from the conftest module
+    # S-655's session fixture, looked up in the test; its helpers are taken from the conftest module
     # that defined it, whatever name pytest imported that module under
     inputs = request.getfixturevalue("acceptance_inputs")
     conftest = sys.modules[type(inputs).__module__]
     call, fill = conftest.call, conftest.fill
 
     from startcheck.ownenv import own_env
-    from unitcheck.session import open_session
-
     from startcheck.runner import STORE, UnitCommand, restore, start, stop
+    from unitcheck.session import open_session
 
     route = cut_route(inputs.rebuilt_install)
     root = tmp_path / "check"
