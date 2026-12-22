@@ -1,4 +1,4 @@
-"""The counts reads: stats_metrics for /stats and structure_metrics for /stats/structure (S-672).
+"""The counts reads: stats_metrics for /stats and structure_metrics for /stats/structure (S-683).
 
 Store-wide totals over what the store holds, computed as the running unit's unit_metrics and
 unit_structure compute them. Nothing here reads the disk, a clock or the environment: whether a file
@@ -28,6 +28,7 @@ STATS_KEYS = ("projects", "entries", "entries_by_layer", "slices", "modules", "u
 STRUCTURE_KEYS = ("projects", "projects_sound", "projects_complete", "max_wave_depth", "chain_projects")
 VANISHED = {"error": "unknown project ''"}   # 404, the running unit's text, its empty quotes included
 MEAN_PLACES = 2
+PATH_HOLDERS_UNREAD = ("root", "state_dir", "prompts_dir", "directory")   # attribute names this module never accesses
 
 _SPEC = "S"
 _CORRECTION = "correction"
@@ -185,7 +186,7 @@ def _stats(store: Store, config: Config) -> dict:
         "semantic_issues": sum(1 for s in states if s.get("kind") == _SEMANTIC),
         "change_locality_mean": round(sum(locality) / len(locality), MEAN_PLACES) if locality else None,
         "corrections_by_layer": {k: corrections[k] for k in sorted(corrections)},
-        "store_root": str(config.root),
+        "store_root": config.root_text,
         "git_sha": config.git_sha,
     }
 
@@ -240,7 +241,7 @@ def bind_structure(runtime: Runtime) -> CountsRead:
 
 
 __all__ = [
-    "LAYER_NAMES", "LAYER_ORDER", "MEAN_PLACES", "STATS_KEYS", "STRUCTURE_KEYS", "VANISHED",
+    "LAYER_NAMES", "LAYER_ORDER", "MEAN_PLACES", "PATH_HOLDERS_UNREAD", "STATS_KEYS", "STRUCTURE_KEYS", "VANISHED",
     "CountsRead", "CountsRefused", "CountsUnavailable",
     "bind_counts", "bind_structure", "stats_metrics", "structure_metrics",
 ]
