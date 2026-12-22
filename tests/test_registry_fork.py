@@ -2,8 +2,9 @@
 
 A write to the source is held inside its build when the fork arrives; it is released only once the
 fork has reached the source's writer or returned, and the forked record holds that write; a fork of
-a missing source gets the running unit's refusal (T-126). The running unit is the install at
-MU_SPEC_REFERENCE_INSTALL; the fork's inputs come from the tool declarations copied from it, and its
+a missing source gets the running unit's refusal (T-733). The running unit is the install at
+MU_SPEC_REFERENCE_INSTALL, started once through the shared launch and stopped before build_runtime,
+which binds no port; the fork's inputs come from the tool declarations copied from it, and its
 refusal is captured from it. Modules under test are imported inside the test, so a module not yet
 written fails only the tests that need it.
 """
@@ -14,7 +15,6 @@ import os
 import pathlib
 import re
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -24,19 +24,17 @@ import pytest
 
 REFERENCE_VAR = "MU_SPEC_REFERENCE_INSTALL"
 HOST = "127.0.0.1"
-DEFAULT_PORT = 9006
-START_WINDOW_S = 20.0
-STOP_WINDOW_S = 15.0
+CONNECT_TIMEOUT_S = 5.0
+FREE_WINDOW_S = 10.0
 CALL_TIMEOUT_S = 30.0
 POLL_S = 0.1
 HOLD_S = 10.0
 REACH_S = 5.0
 REACH_POLL_S = 0.01
-# what the interpreter itself needs to run on the host
-PASS_THROUGH = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
-ROUTE_FIELDS = ("route", "path", "url", "endpoint")
-# inputs every write call carries besides the ones naming projects
-CALL_INPUTS = ("actor", "in_response_to")
+# state directory, host and port healthy; prompts, commit and token missing, as the unit runs bare
+VARIANT = "hhhmmm"
+# inputs of fork_project other than its source
+NOT_SOURCE = ("name", "in_response_to", "actor", "idempotency_key")
 ACTOR = "a"
 
 
@@ -48,7 +46,18 @@ def reference_install() -> str:
 
 
 def port_is_free(port: int) -> bool:
+    """A connect is refused and a bind succeeds, SO_REUSEADDR set on POSIX as http.server sets it."""
+    try:
+        socket.create_connection((HOST, port), timeout=CONNECT_TIMEOUT_S).close()
+    except ConnectionRefusedError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if sys.platform != "win32":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((HOST, port))
         except OSError:
@@ -56,68 +65,12 @@ def port_is_free(port: int) -> bool:
     return True
 
 
-def free_high_port() -> int:
-    while True:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind((HOST, 0))
-            port = s.getsockname()[1]
-        if 1024 < port < 65536 and port != DEFAULT_PORT:
-            return port
-
-
-def listens(port: int) -> bool:
-    try:
-        with socket.create_connection((HOST, port), timeout=POLL_S * 5):
-            return True
-    except OSError:
-        return False
-
-
-class Unit:
-    """One unit process serving one state directory on one port."""
-
-    def __init__(self, install_root: str, state_dir: pathlib.Path, cwd: pathlib.Path) -> None:
-        from startcheck.runner import BOOTSTRAP
-
-        from mu_spec.outside import ENV_NAMES
-
-        self.port = free_high_port()
-        self.base = f"{HOST}:{self.port}"
-        env = {name: os.environ[name] for name in PASS_THROUGH if name in os.environ}
-        env.update({ENV_NAMES["state_dir"]: str(state_dir), ENV_NAMES["host"]: HOST,
-                    ENV_NAMES["port"]: str(self.port)})
-        self.err_path = cwd / f"unit-{self.port}.err"
-        with open(self.err_path, "wb") as err:
-            self.proc = subprocess.Popen(
-                (sys.executable, "-I", "-c", BOOTSTRAP, install_root),
-                cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-            )
-        deadline = time.monotonic() + START_WINDOW_S
-        while not listens(self.port):
-            if self.proc.poll() is not None or time.monotonic() > deadline:
-                self.stop()
-                pytest.fail(f"unit at {install_root} did not listen on {self.port}: {self.stderr()!r}")
-            time.sleep(POLL_S)
-
-    def stderr(self) -> str:
-        try:
-            return self.err_path.read_text("utf-8", "replace")
-        except OSError:
-            return ""
-
-    def stop(self) -> None:
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=STOP_WINDOW_S)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-        deadline = time.monotonic() + STOP_WINDOW_S
-        while not port_is_free(self.port):
-            if time.monotonic() > deadline:
-                pytest.fail(f"port {self.port} is still taken after the unit stopped")
-            time.sleep(POLL_S)
+def wait_port_free(port: int, when: str) -> None:
+    deadline = time.monotonic() + FREE_WINDOW_S
+    while not port_is_free(port):
+        if time.monotonic() > deadline:
+            pytest.fail(f"port {port} is not free {when}")
+        time.sleep(POLL_S)
 
 
 def http_request(base: str, method: str, path: str, body: bytes | None = None) -> tuple[int, bytes]:
@@ -139,63 +92,39 @@ def decode(raw: bytes) -> object:
         return None
 
 
-def tool_route(base: str, tool: str) -> tuple[str, str]:
-    """(method, path pattern) for one tool, as the unit's tool discovery names it."""
-    status, raw = http_request(base, "GET", "/tools")
-    listing = decode(raw)
-    assert status == 200, f"GET /tools answered {status}: {raw!r}"
-    if isinstance(listing, dict) and isinstance(listing.get("tools"), (list, dict)):
-        listing = listing["tools"]
-    if isinstance(listing, dict):
-        spec = listing.get(tool)
-    else:
-        spec = next((t for t in listing or () if isinstance(t, dict) and t.get("name") == tool), None)
-    assert spec is not None, f"GET /tools names no tool {tool!r}: {raw!r}"
-    method = str(spec.get("method", "POST")).upper() if isinstance(spec, dict) else "POST"
-    route = next((spec[f] for f in ROUTE_FIELDS if isinstance(spec, dict) and isinstance(spec.get(f), str)),
-                 f"/tools/{tool}")
-    return method, route
-
-
 def call(base: str, tool: str, args: dict) -> tuple[int, bytes, object]:
-    """Call one tool with args sent as a JSON object, path parameters filled from args."""
-    method, route = tool_route(base, tool)
-    path = re.sub(r"\{(\w+)\}", lambda m: urllib.parse.quote(str(args[m.group(1)]), safe=""), route)
-    status, raw = http_request(base, method, path, json.dumps(args).encode("utf-8"))
+    """Call one tool on a unit at its declared method and path, path parameters filled from args."""
+    from mu_spec.tools.schemas import BY_NAME
+
+    shape = BY_NAME[tool]
+    path = re.sub(r"\{(\w+)\}", lambda m: urllib.parse.quote(str(args[m.group(1)]), safe=""), shape.path)
+    status, raw = http_request(base, shape.method, path, json.dumps(args).encode("utf-8"))
     return status, raw, decode(raw)
 
 
-def request_id(body: object) -> object:
-    if isinstance(body, dict):
-        for field in ("message_id", "request_id", "id"):
-            if field in body:
-                return body[field]
-        created = body.get("created")
-        if isinstance(created, list) and len(created) == 1:
-            return created[0]
-    pytest.fail(f"post_request answer names no request id: {body!r}")
+def source_input() -> str:
+    """SRC: fork_project's one path parameter, or else its one input property, other than NOT_SOURCE."""
+    from mu_spec.tools.schemas import BY_NAME
+
+    shape = BY_NAME["fork_project"]
+    named = [p for p in re.findall(r"\{(\w+)\}", shape.path or "") if p not in NOT_SOURCE]
+    if not named:
+        named = [p for p in shape.input_schema.get("properties", {}) if p not in NOT_SOURCE]
+    assert len(named) == 1, f"fork_project names no single source input: {shape!r}"
+    return named[0]
 
 
 def request_args(project: str) -> dict:
-    return {"type": "initiate", "title": f"project {project}", "project": project, "actor": ACTOR}
+    return {"type": "initiate", "title": "fork", "project": project, "actor": ACTOR}
 
 
-def fork_args(source: str, target: str, rid: object) -> dict:
-    """The fork_project inputs forking source to target, named as the running unit's input shape names them:
-    the source under FORK_SOURCE_INPUT, the new name under the one other required input."""
-    from mu_spec.tools.schemas import BY_NAME
-    from unitcheck.replay import FORK_SOURCE_INPUT
+def fork_args(source: str, target: str, mid: object) -> dict:
+    return {"name": target, "in_response_to": mid, "actor": ACTOR, source_input(): source}
 
-    shape = BY_NAME["fork_project"].input_schema
-    properties = shape.get("properties", {})
-    named = [k for k in shape.get("required", ()) if k != FORK_SOURCE_INPUT and k not in CALL_INPUTS]
-    assert len(named) == 1, f"fork_project's input shape names no single new-project input: {shape!r}"
-    args = {FORK_SOURCE_INPUT: source, named[0]: target}
-    if "in_response_to" in properties:
-        args["in_response_to"] = rid
-    if "actor" in properties:
-        args["actor"] = ACTOR
-    return args
+
+def message_id(body: object) -> object:
+    assert isinstance(body, dict) and "message_id" in body, f"post_request answer names no message_id: {body!r}"
+    return body["message_id"]
 
 
 def admitted(status: int) -> bool:
@@ -236,18 +165,31 @@ def message_bytes(body: object, where: list) -> bytes:
 
 
 def running_missing_source(work: pathlib.Path, where: list) -> tuple[int, bytes]:
-    """The running unit's status and message bytes for a fork of 'missing' to 'x'."""
-    state = work / "state"
-    (state / "projects").mkdir(parents=True)
-    unit = Unit(reference_install(), state, work)
+    """The running unit's status and message bytes for fork('missing', 'x'), through the shared launch."""
+    from startcheck.ownenv import own_env
+    from startcheck.runner import UnitCommand, reach_port, restore, start, stop
+
+    pristine_store = work / "pristine-store"
+    (pristine_store / "projects").mkdir(parents=True)
+    pristine_prompts = work / "pristine-prompts"
+    pristine_prompts.mkdir()
+    check_root = work / "check"
+    check_root.mkdir()
+    restore(str(check_root), str(pristine_store), str(pristine_prompts))
+    port = reach_port(VARIANT)
+    wait_port_free(port, "before the running unit's start")
+    started = start(UnitCommand("running", reference_install()), VARIANT, str(check_root), own_env())
     try:
-        status, raw, body = call(unit.base, "post_request", request_args("x"))
+        assert started.outcome == "listening", f"the running unit did not listen: {started!r}"
+        base = f"{HOST}:{port}"
+        status, raw, body = call(base, "post_request", request_args("x"))
         assert admitted(status), f"post_request refused by the running unit: {status} {raw!r}"
-        status, raw, body = call(unit.base, "fork_project", fork_args("missing", "x", request_id(body)))
+        status, raw, body = call(base, "fork_project", fork_args("missing", "x", message_id(body)))
         assert not admitted(status), f"the running unit admitted a fork of a missing source: {raw!r}"
         return status, message_bytes(body, where)
     finally:
-        unit.stop()
+        stop(started)
+        wait_port_free(port, "after the running unit stopped")
 
 
 def set_environment(monkeypatch, **texts: str) -> None:
@@ -288,16 +230,30 @@ def dispatched(rt, tool: str, args: dict):
     return plain(outcome.body)
 
 
-def entry_of(doc: dict, eid: str) -> object:
-    """The entry with id eid in doc's entries, keyed by id or listed with its id; None when absent."""
-    entries = doc["entries"]
-    if isinstance(entries, dict):
-        return entries.get(eid)
-    return next((e for e in entries if isinstance(e, dict) and e.get("id") == eid), None)
+def fork(rt, src: str, dst: str):
+    """post_request citing dst, then fork_project of src to dst citing that message, both through dispatch."""
+    from mu_spec.tools.catalogue import dispatch
+
+    mid = message_id(dispatched(rt, "post_request", request_args(dst)))
+    return dispatch(rt, "fork_project", fork_args(src, dst, mid))
+
+
+def entry_of(record, eid: str) -> object:
+    """The stored entry line with id eid in any of the record's entry files; None when absent."""
+    from mu_spec.codec import thaw_value
+
+    for stored in record.files.values():
+        for line in stored.lines:
+            entry = plain(thaw_value(line.doc))
+            if isinstance(entry, dict) and entry.get("id") == eid:
+                return entry
+    return None
 
 
 class HeldBehaviour:
-    """A WriteHandler adding one behaviour entry, then held until release is set."""
+    """A WriteHandler adding one behaviour entry to its entry file, then held until release is set."""
+
+    relpath = "behaviour/_unassigned.jsonl"  # the entry file of a behaviour in no slice
 
     check_order = ()
 
@@ -308,18 +264,17 @@ class HeldBehaviour:
         self.eid = None
 
     def build(self, state, call, doc, ids, at):
-        from mu_spec.writer import Built
+        from mu_spec.codec import thaw_value
+        from mu_spec.writer import Built, Rewrite
 
         self.eid = ids.next("B")
-        entry = {"layer": "B", "title": "fork behaviour", "body": "a behaviour the fork must hold",
-                 "derives_from": [self.intent]}
-        if isinstance(doc["entries"], dict):
-            doc["entries"][self.eid] = entry
-        else:
-            doc["entries"].append({"id": self.eid, **entry})
+        held = state.files.get(self.relpath)
+        entries = [plain(thaw_value(line.doc)) for line in held.lines] if held is not None else []
+        entries.append({"id": self.eid, "derives_from": [self.intent], "title": "fork behaviour",
+                        "body": "a behaviour the fork must hold"})
         self.started.set()
         self.release.wait(timeout=HOLD_S)
-        return Built({"created": [self.eid]}, 200)
+        return Built({"created": [self.eid]}, 200, rewrites=(Rewrite(self.relpath, entries),), manifest_at=1)
 
     def log_records(self, call, built, at):
         return ()
@@ -335,7 +290,6 @@ class HeldBehaviour:
 
 def test_fork_sees_queued_write(tmp_path, monkeypatch):
     from mu_spec.registry import build_runtime
-    from mu_spec.tools.catalogue import dispatch
     from mu_spec.writer import ProjectWriter, WriteCall
 
     where = message_location()
@@ -348,14 +302,13 @@ def test_fork_sees_queued_write(tmp_path, monkeypatch):
     monkeypatch.chdir(cwd)
     set_environment(monkeypatch, port="9100", state_dir=str(tmp_path / "state"))
     rt = build_runtime(ship_builder=lambda client: object(), github=FakeGitHub())
-    rid = request_id(dispatched(rt, "post_request", request_args("src")))
-    dispatched(rt, "create_project", {"project": "src", "in_response_to": rid, "actor": ACTOR})
+    mid = message_id(dispatched(rt, "post_request", request_args("src")))
+    dispatched(rt, "create_project", {"project": "src", "in_response_to": mid, "actor": ACTOR})
     seeded = dispatched(rt, "submit_amendment", {
-        "project": "src", "in_response_to": rid, "actor": ACTOR,
+        "project": "src", "in_response_to": mid, "actor": ACTOR,
         "entries": [{"layer": "I", "title": "fork intent", "body": "the intent the behaviour serves"}],
     })
     intent = seeded["created"][0]
-    dst_rid = request_id(dispatched(rt, "post_request", request_args("dst")))
 
     snap_called = threading.Event()
     original_snapshot = ProjectWriter.snapshot
@@ -371,13 +324,13 @@ def test_fork_sees_queued_write(tmp_path, monkeypatch):
     def write():
         answers["write"] = rt.registry.writer("src").submit(WriteCall("fx", {}, ACTOR, None, False), W)
 
-    def fork():
-        answers["fork"] = dispatch(rt, "fork_project", fork_args("src", "dst", dst_rid))
+    def forking():
+        answers["fork"] = fork(rt, "src", "dst")
 
     # 1. W is held inside its build; 2. the fork arrives; 3. W is released once the fork reached
     # the source's writer or returned
     thread_1 = threading.Thread(target=write)
-    thread_2 = threading.Thread(target=fork)
+    thread_2 = threading.Thread(target=forking)
     thread_1.start()
     try:
         assert W.started.wait(timeout=HOLD_S), "W never reached its build"
@@ -394,8 +347,8 @@ def test_fork_sees_queued_write(tmp_path, monkeypatch):
     # 1. the fork is admitted and holds W's entry, under the same id as in 'src'
     assert admitted(answers["write"].status), answers["write"]
     assert admitted(answers["fork"].status), answers["fork"]
-    src_entry = entry_of(plain(rt.store.read("src").thaw()), W.eid)
-    dst_entry = entry_of(plain(rt.store.read("dst").thaw()), W.eid)
+    src_entry = entry_of(rt.store.read("src"), W.eid)
+    dst_entry = entry_of(rt.store.read("dst"), W.eid)
     assert src_entry is not None
     assert dst_entry == src_entry
 
@@ -403,7 +356,6 @@ def test_fork_sees_queued_write(tmp_path, monkeypatch):
     assert snap_called.is_set()
 
     # 3. a fork of a missing source answers the running unit's refusal and creates nothing
-    x_rid = request_id(dispatched(rt, "post_request", request_args("x")))
-    outcome = dispatch(rt, "fork_project", fork_args("missing", "x", x_rid))
+    outcome = fork(rt, "missing", "x")
     assert (outcome.status, message_bytes(plain(outcome.body), where)) == missing_answer
     assert "x" not in rt.registry.names()
