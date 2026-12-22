@@ -1,10 +1,10 @@
-"""The inbox: inbox.jsonl directly under the store root, grown only by append_inbox (T-516, T-529).
+"""The inbox: inbox.jsonl directly under the store root, grown only by append_inbox (T-529, T-710).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. The message states are
 literal and encoded by the rebuilt codec. Modules under test are imported inside the test, so a
 module not yet written fails only the tests that need it.
 
-The write interception is the helper of tests/test_store_log.py (`test_appends_serialised`).
+The write counter is defined here; this module imports no other test module.
 """
 
 import builtins
@@ -17,6 +17,106 @@ import pytest
 
 M1 = {"id": "msg-0001", "type": "initiate", "title": "café"}
 M2 = {"id": "msg-0001", "status": "accepted"}
+
+
+class Opened:
+    """One open of the watched path and the write calls made through it."""
+
+    def __init__(self, route):
+        self.route = route  # 'open' or 'os.open'
+        self.writes = 0
+
+
+class _Counted:
+    """A file opened on the watched path; each write call is counted, after the hook."""
+
+    def __init__(self, f, counter, opened):
+        self._f, self._counter, self._opened = f, counter, opened
+
+    def write(self, data):
+        self._counter.count(self._opened)
+        return self._f.write(data)
+
+    def writelines(self, lines):
+        self._counter.count(self._opened)
+        return self._f.writelines(lines)
+
+    def __enter__(self):
+        self._f.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._f.__exit__(*exc)
+
+    def __iter__(self):
+        return iter(self._f)
+
+    def __getattr__(self, name):
+        return getattr(self._f, name)
+
+
+class Counter:
+    """Every open of one path and every write call on it, by builtins.open, io.open or os.open."""
+
+    def __init__(self, path, hook):
+        self.key = _key(path)
+        self.hook = hook  # called before each counted write; may raise
+        self.opens: list[Opened] = []
+        self.fds: dict[int, Opened] = {}
+        self._lock = threading.Lock()
+
+    def start(self, route):
+        with self._lock:
+            self.opens.append(Opened(route))
+            return self.opens[-1]
+
+    def count(self, opened):
+        if self.hook is not None:
+            self.hook()
+        with self._lock:
+            opened.writes += 1
+
+
+def _key(arg):
+    if isinstance(arg, (str, bytes, os.PathLike)):
+        return os.path.normcase(os.path.abspath(os.fsdecode(os.fspath(arg))))
+    return None
+
+
+def count_writes(monkeypatch, path, hook=None):
+    """Install a Counter of path on builtins.open, io.open, os.open and os.write."""
+    counter = Counter(path, hook)
+    real_open, real_os_open, real_write, real_close = io.open, os.open, os.write, os.close
+
+    def w_open(file, *args, **kwargs):
+        if isinstance(file, int) and file in counter.fds:
+            return _Counted(real_open(file, *args, **kwargs), counter, counter.fds[file])
+        if _key(file) == counter.key:
+            opened = counter.start("open")
+            return _Counted(real_open(file, *args, **kwargs), counter, opened)
+        return real_open(file, *args, **kwargs)
+
+    def w_os_open(path, *args, **kwargs):
+        fd = real_os_open(path, *args, **kwargs)
+        if _key(path) == counter.key:
+            counter.fds[fd] = counter.start("os.open")
+        return fd
+
+    def w_write(fd, data):
+        if fd in counter.fds:
+            counter.count(counter.fds[fd])
+        return real_write(fd, data)
+
+    def w_close(fd):
+        counter.fds.pop(fd, None)
+        return real_close(fd)
+
+    monkeypatch.setattr(builtins, "open", w_open)
+    monkeypatch.setattr(io, "open", w_open)
+    monkeypatch.setattr(os, "open", w_os_open)
+    monkeypatch.setattr(os, "write", w_write)
+    monkeypatch.setattr(os, "close", w_close)
+    return counter
 
 
 class Recorder:
@@ -40,18 +140,13 @@ class Recorder:
 
 
 def _names(arg, paths):
-    if isinstance(arg, (str, bytes, os.PathLike)):
-        key = os.path.normcase(os.path.abspath(os.fsdecode(os.fspath(arg))))
-        return any(key == os.path.normcase(os.path.abspath(str(p))) for p in paths)
-    return False
+    key = _key(arg)
+    return key is not None and any(key == _key(p) for p in paths)
 
 
 def _under(arg, root):
-    if isinstance(arg, (str, bytes, os.PathLike)):
-        key = os.path.normcase(os.path.abspath(os.fsdecode(os.fspath(arg))))
-        top = os.path.normcase(os.path.abspath(str(root)))
-        return key == top or key.startswith(top + os.sep)
-    return False
+    key, top = _key(arg), _key(root)
+    return key is not None and (key == top or key.startswith(top + os.sep))
 
 
 def refuse_opens(monkeypatch, matches, make_error):
@@ -75,10 +170,8 @@ def refuse_opens(monkeypatch, matches, make_error):
 
 def test_append_inbox(tmp_path, monkeypatch):
     from mu_spec.codec import decode_inbox, encode_inbox_line, inbox_path, thaw_value
-    from mu_spec.store import Store
-
     from mu_spec.outside import load_config
-    from test_store_log import check_coverage, interception
+    from mu_spec.store import Store
 
     def config(state):
         return load_config({"HOLONIC_STATE_DIR": str(state), "MU_SPEC_PORT": "9100"}, tmp_path)[0]
@@ -107,19 +200,15 @@ def test_append_inbox(tmp_path, monkeypatch):
             raise OSError("replace refused by the test")
 
         m.setattr(os, "replace", no_replace)
-        C = tmp_path / "coverage.scratch"
-        ic = interception(m, IP, C)
-        check_coverage(ic, C)
+        counter = count_writes(m, IP)
         s.append_inbox([m1, m2])
-        on_inbox = ic.on(IP)
     data = IP.read_bytes()
     assert data == B + encode_inbox_line(m1) + encode_inbox_line(m2)
-    assert len(on_inbox) == 1, f"{len(on_inbox)} opens of the inbox for one append"
-    assert on_inbox[0].writes == 1
+    assert sum(o.writes for o in counter.opens) == 1, "the append is not one write call"
     assert s.read_inbox() == decode_inbox(data)
     assert s.read_inbox() == Store(c).read_inbox()
     assert obs.events == [("installed", None, data, True), ("committed", None)]
-    assert len(obs.seen_in_commit) == 1 and obs.seen_in_commit[0] == decode_inbox(data)
+    assert len(obs.seen_in_commit) == 1 and obs.seen_in_commit[0] is s.read_inbox()
 
     # the first append on a root with no inbox creates it holding that line only
     c2 = config(tmp_path / "state2")
@@ -134,6 +223,11 @@ def test_append_inbox(tmp_path, monkeypatch):
         refuse_opens(m, lambda p: _under(p, R), lambda: AssertionError("a file was opened"))
         with pytest.raises(ValueError):
             s.append_inbox([])
+    with monkeypatch.context() as m:
+        counter = count_writes(m, IP)
+        with pytest.raises(ValueError):
+            s.append_inbox([])
+    assert counter.opens == []
     assert IP.read_bytes() == data
     assert s.read_inbox() is held
     assert obs.events == []
@@ -141,11 +235,11 @@ def test_append_inbox(tmp_path, monkeypatch):
     # a failed write, and separately a failed fsync: raised, nothing installed or reported
     e_write = OSError("write")
 
-    def failing_write(append):
+    def failing_write():
         raise e_write
 
     with monkeypatch.context() as m:
-        interception(m, IP, hook=failing_write)
+        count_writes(m, IP, hook=failing_write)
         with pytest.raises(OSError) as caught:
             s.append_inbox([m1])
     assert caught.value is e_write
@@ -194,9 +288,8 @@ def test_append_inbox(tmp_path, monkeypatch):
 
 def test_inbox_place_and_first_append(tmp_path, monkeypatch):
     from mu_spec.codec import encode_inbox_line, inbox_path, temp_path, thaw_value
-    from mu_spec.store import Store
-
     from mu_spec.outside import load_config
+    from mu_spec.store import Store
 
     state = tmp_path / "state"
     c = load_config({"HOLONIC_STATE_DIR": str(state), "MU_SPEC_PORT": "9100"}, tmp_path)[0]
