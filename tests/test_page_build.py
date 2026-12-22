@@ -97,6 +97,37 @@ def test_line_endings_held():
     assert "bun-version" in entries
 
 
+def test_page_artefacts_committed():
+    from pagebuild.check import COMMITTED, PAGE_PATH, SOURCE_DIR, manifest_text
+    from pagebuild.manifest import read_manifest
+
+    root = REPO_ROOT
+    assert PAGE_PATH == "mu_spec/dashboard.html"
+    assert SOURCE_DIR == "dashboard"
+    assert len(COMMITTED) == 7
+    for p in COMMITTED:
+        assert (root / p).is_file(), p
+
+    lines = [line.removesuffix(b"\r") for line in (root / ".gitattributes").read_bytes().split(b"\n")]
+    assert b"dashboard/** -text" in lines
+    assert b"mu_spec/dashboard.html -text" in lines
+
+    entries = read_manifest(root / "dashboard")
+    for e in entries:
+        assert (root / "dashboard" / e).is_file(), e
+    assert manifest_text(entries) == (root / "dashboard" / "manifest.txt").read_bytes()
+
+    expected = b"build.ts\nbun-version\nmanifest.txt\nsrc/main.ts\n"
+    assert manifest_text(["src/main.ts", "build.ts"]) == expected
+    assert manifest_text(["build.ts", "src/main.ts", "manifest.txt"]) == expected
+    assert manifest_text(["build.ts", "build.ts", "src/main.ts"]) == expected
+    assert manifest_text(["src/a.ts", "src/B.ts"]) == b"bun-version\nmanifest.txt\nsrc/B.ts\nsrc/a.ts\n"
+
+    for entry in ("../x", "./x", "/x", "C:/x", "a\\b", "a//b", "a\nb", "a\rb"):
+        with pytest.raises(ValueError):
+            manifest_text([entry])
+
+
 def test_stage_copies_only_listed(tmp_path):
     from pagebuild.manifest import ManifestError, pinned_version, read_manifest, stage
 
