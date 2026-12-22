@@ -215,6 +215,7 @@ def test_port_texts_match_running_unit(tmp_path):
             else:
                 assert rebuilt.L == running.L, seen
         if running.L is None and rebuilt.L is None:
+            # E_running is never compared: its traceback is a defect not copied
             assert failed_start(running) and failed_start(rebuilt), seen
 
         # 3. the outcome agrees with the loader
@@ -223,7 +224,8 @@ def test_port_texts_match_running_unit(tmp_path):
             assert isinstance(problems[0], ConfigProblem), seen
             assert problems[0].field == "port", seen
             assert rebuilt.L is None, seen
-            assert rebuilt.E == [start_refusal(problems)] == running.E, seen
+            assert rebuilt.E == [start_refusal(problems)], seen
+            assert running.L is None and failed_start(running), seen
             assert failed_start(rebuilt), seen
         else:
             assert problems == (), seen
