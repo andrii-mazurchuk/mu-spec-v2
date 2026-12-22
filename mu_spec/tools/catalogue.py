@@ -4,8 +4,10 @@ TOOLS is built at import from DECLS and four handler tables, each owned by its h
 READ_HANDLERS (25 read functions under mu_spec.reads), WRITE_TOOLS (11 write handlers under
 mu_spec.writes, bound through the one adapter in mu_spec.writes.bind), DOC_TOOLS (2 functions of
 mu_spec.docs) and SHIP_TOOLS (3 tools from mu_spec.ship.part's TOOL_HANDLERS). The four key sets are
-disjoint and their union is exactly the DECLS names, checked at import. Handler modules are imported by
-the dotted names the tables give; no package is scanned.
+disjoint and their union is exactly the DECLS names, checked at import. The 16 handler modules the
+tables name are bound by static import statements below and mapped by dotted name in HANDLER_MODULES
+(S-681); a table's (module, symbol) resolves as getattr(HANDLER_MODULES[module], symbol). Nothing is
+imported by a computed name and no package is scanned.
 
 dispatch runs no check of its own, never reads a tool's input_schema and passes the Runtime on unread.
 The person-only actions and the dashboard-only reads are routes of the four DASH_ROUTE_MODULES, which
@@ -14,19 +16,35 @@ this module never imports, so none of them is ever a tool, listed or found here.
 
 from __future__ import annotations
 
-import importlib
 import re
+import types
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from mu_spec import docs as docs_module
 from mu_spec.docs import DOC_TOOLS
 from mu_spec.reads import READ_HANDLERS
+from mu_spec.reads import audit as reads_audit
+from mu_spec.reads import graph as reads_graph
+from mu_spec.reads import issues as reads_issues
+from mu_spec.reads import requests as reads_requests
+from mu_spec.reads import settings as reads_settings
+from mu_spec.reads import slicing as reads_slicing
+from mu_spec.reads import units as reads_units
 from mu_spec.refusals import Refused, refusal_body, refuse
 from mu_spec.registry import Runtime
+from mu_spec.ship import part as ship_part
 from mu_spec.tools.schemas import DECLS, ToolSchema
 from mu_spec.writer import Outcome
 from mu_spec.writes import WRITE_TOOLS
+from mu_spec.writes import amendments as writes_amendments
+from mu_spec.writes import audit as writes_audit
+from mu_spec.writes import issues as writes_issues
+from mu_spec.writes import modules as writes_modules
+from mu_spec.writes import projects as writes_projects
+from mu_spec.writes import requests as writes_requests
+from mu_spec.writes import slices as writes_slices
 from mu_spec.writes.bind import ToolFn, create_tool, fork_tool, inbox_tool, project_tool
 
 
@@ -61,6 +79,37 @@ DASH_ROUTE_MODULES: tuple[str, ...] = (
     "mu_spec.dash.progress",     # PROGRESS_METHOD, PROGRESS_PATH ('/dash/progress'), answer_progress
 )  # the dashboard route modules: every route that is not a tool; this module imports none of them
 
+HANDLER_MODULES: Mapping[str, types.ModuleType] = MappingProxyType({
+    "mu_spec.reads.requests": reads_requests,
+    "mu_spec.reads.graph": reads_graph,
+    "mu_spec.reads.issues": reads_issues,
+    "mu_spec.reads.slicing": reads_slicing,
+    "mu_spec.reads.units": reads_units,
+    "mu_spec.reads.audit": reads_audit,
+    "mu_spec.reads.settings": reads_settings,
+    "mu_spec.writes.requests": writes_requests,
+    "mu_spec.writes.projects": writes_projects,
+    "mu_spec.writes.amendments": writes_amendments,
+    "mu_spec.writes.slices": writes_slices,
+    "mu_spec.writes.issues": writes_issues,
+    "mu_spec.writes.modules": writes_modules,
+    "mu_spec.writes.audit": writes_audit,
+    DOCS_MODULE: docs_module,
+    SHIP_MODULE: ship_part,
+})  # dotted module name -> the module object its static import above binds; exactly the tables' modules; 16
+
+
+def _check_modules(modules: Mapping[str, types.ModuleType]) -> None:
+    """HANDLER_MODULES holds exactly the modules the four tables name, each under its own __name__."""
+    named = list(dict.fromkeys(
+        [m for m, _ in READ_HANDLERS.values()] + [v[0] for v in WRITE_TOOLS.values()] + [DOCS_MODULE, SHIP_MODULE]
+    ))
+    for name in named:
+        assert name in modules, f"module {name!r} is named by a handler table but not in HANDLER_MODULES"
+    for name, module in modules.items():
+        assert name in named, f"module {name!r} is in HANDLER_MODULES but named by no handler table"
+        assert module.__name__ == name, f"HANDLER_MODULES[{name!r}] is module {module.__name__!r}"
+
 
 def _check_tables(names: Iterable[str], tables: Iterable[Iterable[str]]) -> None:
     """The four key sets are disjoint and their union is names; AssertionError naming the first breach."""
@@ -76,11 +125,11 @@ def _check_tables(names: Iterable[str], tables: Iterable[Iterable[str]]) -> None
 
 
 def _function(module: str, symbol: str) -> Callable:
-    return getattr(importlib.import_module(module), symbol)
+    return getattr(HANDLER_MODULES[module], symbol)
 
 
 def _ship_handlers() -> Mapping[str, Callable[[Runtime, Mapping[str, object]], Outcome]]:
-    handlers = importlib.import_module(SHIP_MODULE).TOOL_HANDLERS
+    handlers = HANDLER_MODULES[SHIP_MODULE].TOOL_HANDLERS
     assert set(handlers) == set(SHIP_TOOLS), f"{SHIP_MODULE}.TOOL_HANDLERS keys {sorted(handlers)} are not SHIP_TOOLS"
     return handlers
 
@@ -97,6 +146,7 @@ def _write_handler(tool: str) -> ToolFn:
 
 def _handlers() -> dict[str, Callable[[Runtime, Mapping[str, object]], Outcome]]:
     _check_tables((s.name for s in DECLS), (READ_HANDLERS, WRITE_TOOLS, DOC_TOOLS, SHIP_TOOLS))
+    _check_modules(HANDLER_MODULES)
     out: dict[str, Callable[[Runtime, Mapping[str, object]], Outcome]] = {}
     for tool, (module, symbol) in READ_HANDLERS.items():
         out[tool] = _function(module, symbol)
