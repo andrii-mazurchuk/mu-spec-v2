@@ -41,11 +41,11 @@ jobs:
           python3 .github/guard/bun_ratchet.py --demo
 
       - name: no passing Python test breaks
-        # a test unit (S-…-T) may redefine tests in the test files it changed
+        # a test unit (S-…-T, or a split part S-…-T1) may redefine tests in the test files it changed
         run: |
           redefined=""
           case "${{ github.head_ref }}" in
-            S-*-T) redefined=$(git diff --name-only HEAD^1 HEAD -- '*.py') ;;
+            S-*-T|S-*-T[0-9]*) redefined=$(git diff --name-only HEAD^1 HEAD -- '*.py') ;;
           esac
           python3 .github/guard/pytest_ratchet.py ../base . $redefined
 
@@ -54,6 +54,6 @@ jobs:
         run: |
           redefined=""
           case "${{ github.head_ref }}" in
-            S-*-T) redefined=$(git diff --name-only HEAD^1 HEAD -- 'dashboard/*.test.ts' | sed 's|^dashboard/||') ;;
+            S-*-T|S-*-T[0-9]*) redefined=$(git diff --name-only HEAD^1 HEAD -- 'dashboard/*.test.ts' | sed 's|^dashboard/||') ;;
           esac
           python3 .github/guard/bun_ratchet.py ../base/dashboard dashboard $redefined

@@ -20,6 +20,7 @@ is not evidence about what it was allowed to write.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -48,8 +49,9 @@ def unit_issue(repo, key, token):
     among several emissions of one unit, the highest cut_seq wins -- a lower cut
     still open is stale, not work.
     """
-    anchor = key[:-2] if key.endswith("-T") else key
-    kind = "test" if key.endswith("-T") else "implementation"
+    test = re.search(r"-T\d*$", key)       # S-n-T, or a split part S-n-T1, S-n-T2 ... (mu-spec 79dca78)
+    anchor = key[:test.start()] if test else key
+    kind = "test" if test else "implementation"
     label = "mu-spec:%s" % anchor
 
     found = []
