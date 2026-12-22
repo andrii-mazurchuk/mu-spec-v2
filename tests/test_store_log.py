@@ -1,11 +1,12 @@
-"""append_log: one lock across calls, one write call per line, each record reported once (T-522).
+"""append_log: one lock across calls, one write call per line, each record reported once (T-720).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. The project record is
 encoded in process by the rebuilt codec from a literal document. Modules under test are imported
 inside the test, so a module not yet written fails only the tests that need it.
 
-interception and check_coverage are also used by tests/test_store_project_logs.py and
-tests/test_store_inbox.py.
+interception and check_coverage are this module's write interception: every open route of a watched
+path starts one append, every write made through it is counted, and the coverage check proves each
+route on a scratch file before the test relies on it.
 """
 
 import builtins
@@ -204,9 +205,8 @@ def test_appends_serialised(tmp_path, monkeypatch):
         record_path,
         split_log,
     )
-    from mu_spec.store import SEQ_START, Store
-
     from mu_spec.outside import load_config
+    from mu_spec.store import SEQ_START, Store
 
     pbytes = encode_record(ProjectRecord("p", PDOC))
     D = tmp_path / "state"
@@ -259,6 +259,7 @@ def test_appends_serialised(tmp_path, monkeypatch):
         assert encode_log_line(decode_log_line(line)) == line + b"\n"
     assert [decode_log_line(line).seq for line in lines] == [SEQ_START, SEQ_START + 1]
     assert sorted([returned["A"].seq, returned["B"].seq]) == [SEQ_START, SEQ_START + 1]
+    assert sorted(encode_log_line(returned[n]) for n in "AB") == sorted(line + b"\n" for line in lines)
     assert "seq" not in R.doc
 
     # part 2: volume
@@ -300,6 +301,7 @@ def test_appends_serialised(tmp_path, monkeypatch):
         assert encode_log_line(decode_log_line(line)) == line + b"\n"
     for i in range(10):
         assert sum(1 for line in lines if f"w{i}-".encode() in line) == 1000, i
+    assert [decode_log_line(line).seq for line in lines] == list(range(SEQ_START, SEQ_START + 10000))
     recs = s2.read_log(project="p")
     assert len(recs) == 10000
     assert [r.seq for r in recs] == list(range(SEQ_START, SEQ_START + 10000))
