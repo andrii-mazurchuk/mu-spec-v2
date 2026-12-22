@@ -1,12 +1,16 @@
-"""mu_spec.dash.actionroute: the one path a person-only action request takes (S-137).
+"""mu_spec.dash.actionroute: the one path a person-only action request takes (S-694).
 
-T-150 pins that route_action answers the handler's own Outcome object once the
+T-752 pins that route_action answers the handler's own Outcome object once the
 published projection holds the action's generation, closes without an answer at
 the deadline, answers a refusal without waiting, passes an unmatched path on
-without calling a handler, and takes its point only after the handler returned.
+without calling handle_action, takes its point only after the handler returned,
+lets an OSError out of handle_action escape unchanged without a point or a wait,
+and passes the request's X-Actor value to handle_action exactly as sent.
 """
 
 import datetime
+
+import pytest
 
 from mu_spec.outside import FixedClock
 
@@ -43,10 +47,50 @@ class SpyPublished:
         return self.inner.wait_until(project, generation, counter, deadline, monotonic)
 
 
-class World:
-    """Stamps with "p" at generation 2 and the eight actions bound to fake handlers."""
+class Recorders:
+    """Wraps actionroute's handle_action, take_point and settle: each logs its call, then calls the real one."""
 
-    def __init__(self) -> None:
+    def __init__(self, monkeypatch, record: list[str]) -> None:
+        from mu_spec.dash import actionroute
+
+        monkeypatch.undo()  # the previous World's recorders (or fake): wrap the real ones, not those
+        self.monkeypatch = monkeypatch
+        self.actionroute = actionroute
+        self.record = record
+        self.handle_calls: list[str | None] = []   # the x_actor each handle_action call received
+        self.points: list[tuple] = []
+        self.settles: list[tuple] = []
+        real_handle = actionroute.handle_action
+        real_take_point = actionroute.take_point
+        real_settle = actionroute.settle
+
+        def handle_action(*args, **kwargs):
+            # handle_action(runtime, bound, method, path, body, x_actor): x_actor by position or keyword
+            x_actor = kwargs["x_actor"] if "x_actor" in kwargs else (args[5] if len(args) > 5 else None)
+            self.handle_calls.append(x_actor)
+            return real_handle(*args, **kwargs)
+
+        def take_point(name, project, outcome, stamps, marker):
+            self.record.append("point")
+            self.points.append((name, project, outcome, stamps, marker))
+            return real_take_point(name, project, outcome, stamps, marker)
+
+        def settle(point, published, received_at, monotonic):
+            self.settles.append((point, published, received_at))
+            return real_settle(point, published, received_at, monotonic)
+
+        monkeypatch.setattr(actionroute, "handle_action", handle_action)
+        monkeypatch.setattr(actionroute, "take_point", take_point)
+        monkeypatch.setattr(actionroute, "settle", settle)
+
+    def replace_handle_action(self, fake) -> None:
+        self.monkeypatch.setattr(self.actionroute, "handle_action", fake)
+
+
+class World:
+    """Stamps with "p" at generation 2, the eight actions bound to fake handlers, and the recorders installed."""
+
+    def __init__(self, monkeypatch) -> None:
         from mu_spec.actions import bind_actions
         from mu_spec.dash.stamps import Stamps
         from mu_spec.declarations import ACTIONS
@@ -89,8 +133,9 @@ class World:
         handlers["set_labels"] = set_labels
         handlers["ratify"] = ratify
         self.bound = bind_actions(handlers)
+        self.rec = Recorders(monkeypatch, self.record)
 
-    def route(self, published, method, path, body, monotonic):
+    def route(self, published, method, path, body, monotonic, **x_actor):
         from mu_spec.dash.actionroute import route_action
 
         return route_action(
@@ -104,16 +149,16 @@ class World:
             body,
             received_at=0.0,
             monotonic=monotonic,
+            **x_actor,
         )
 
 
 def test_route_action_paths(monkeypatch):
-    from mu_spec.dash import actionroute
     from mu_spec.dash.actionroute import CLOSE, NO_MATCH
     from mu_spec.dash.projection import Published
 
     # 1. published at the action's generation: the handler's own Outcome, the same object
-    w = World()
+    w = World(monkeypatch)
     held = Published()
     held.publish(projection(3))
     answer = w.route(held, "POST", path_of("set_labels"), {"labels": ["a"]}, lambda: 0.0)
@@ -122,46 +167,69 @@ def test_route_action_paths(monkeypatch):
     assert w.stamps.generation("p") == 3
 
     # 2. nothing published at generation 3 and the clock past the deadline: CLOSE
-    w = World()
+    w = World(monkeypatch)
     empty = SpyPublished(Published())
     answer = w.route(empty, "POST", path_of("set_labels"), {"labels": ["a"]}, lambda: 6.0)
     assert answer is CLOSE
     assert w.calls == ["set_labels"]
 
     # 3. a refusal answers at once and never waits
-    w = World()
+    w = World(monkeypatch)
     spy = SpyPublished(Published())
     answer = w.route(spy, "POST", path_of("ratify"), {}, lambda: 0.0)
     assert answer is w.o409
     assert spy.calls == []
 
-    # 4. a path no action matches passes on without calling a handler
-    w = World()
+    # 4. a path no action matches passes on without calling handle_action
+    w = World(monkeypatch)
     spy = SpyPublished(Published())
     answer = w.route(spy, "POST", "/project/p/nonexistent-action", {}, lambda: 0.0)
     assert answer is NO_MATCH
+    assert w.rec.handle_calls == []
     assert w.calls == []
     assert spy.calls == []
 
     # 5. the point is taken only after the handler has returned, from the match and its Outcome
-    w = World()
-    real_take_point = actionroute.take_point
-    taken: list[tuple] = []
-
-    def take_point(name, project, outcome, stamps, marker):
-        w.record.append("point")
-        taken.append((name, project, outcome, stamps, marker))
-        return real_take_point(name, project, outcome, stamps, marker)
-
-    monkeypatch.setattr(actionroute, "take_point", take_point)
+    w = World(monkeypatch)
     held = Published()
     held.publish(projection(3))
     answer = w.route(held, "POST", path_of("set_labels"), {"labels": ["a"]}, lambda: 0.0)
     assert answer is w.o200
     assert w.record == ["handler_end", "point"]
-    assert len(taken) == 1
-    name, project, outcome, stamps, marker = taken[0]
+    assert len(w.rec.points) == 1
+    name, project, outcome, stamps, marker = w.rec.points[0]
     assert (name, project) == ("set_labels", "p")
     assert outcome is w.o200
     assert stamps is w.stamps
     assert marker is w.marker
+
+    # 6. an OSError out of handle_action escapes as raised: no point taken, nothing waits
+    w = World(monkeypatch)
+    e = OSError("disk")
+
+    def failing_handle_action(*args, **kwargs):
+        raise e
+
+    w.rec.replace_handle_action(failing_handle_action)
+    spy = SpyPublished(Published())
+    with pytest.raises(OSError) as caught:
+        w.route(spy, "POST", path_of("cut_units"), {}, lambda: 0.0)
+    assert caught.value is e
+    assert w.rec.points == []
+    assert w.rec.settles == []
+    assert spy.calls == []
+
+    # 7. the request's X-Actor reaches handle_action as sent; without one, handle_action gets None
+    w = World(monkeypatch)
+    held = Published()
+    held.publish(projection(3))
+    answer = w.route(held, "POST", path_of("set_labels"), {"labels": ["a"]}, lambda: 0.0, x_actor=" alice")
+    assert answer is w.o200
+    assert w.rec.handle_calls == [" alice"]
+
+    w = World(monkeypatch)
+    held = Published()
+    held.publish(projection(3))
+    answer = w.route(held, "POST", path_of("set_labels"), {"labels": ["a"]}, lambda: 0.0)
+    assert answer is w.o200
+    assert w.rec.handle_calls == [None]
