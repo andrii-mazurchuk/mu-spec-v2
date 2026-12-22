@@ -1,4 +1,4 @@
-"""The eight person-only action handlers and the one action dispatch (S-617).
+"""The eight person-only action handlers and the one action dispatch (S-691).
 
 action_handlers builds the eight handlers once from the runtime and the slicing proposal part's one
 SlicingFacts: the six writer actions run their PRE_ORDERS checks, look the project's writer up, then
@@ -6,8 +6,9 @@ submit one call to it with a fresh write handler of mu_spec.writes.actions; emit
 rollback_tickets are the Ship part's own presses. This is the one place outside the Ship modules
 that reads runtime.ship, and it imports nothing from mu_spec.github. bind_actions binds them to the
 action declaration by exact names. handle_action is called only by the dashboard's route_action: it
-matches the route, calls the bound handler and returns its Outcome; an exception out of a writer
-turn (a failed store write) escapes it unchanged, so the request is closed with no answer.
+matches the route, calls the bound handler with the press's actor and returns its Outcome; an
+exception out of a writer turn (a failed store write) escapes it unchanged, so the request is closed
+with no answer.
 """
 
 from __future__ import annotations
@@ -31,30 +32,42 @@ if TYPE_CHECKING:
     from mu_spec.registry import Runtime
 
 __all__ = [
-    "ACTION_ACTOR", "ACTION_OWNERS", "BOUND_HOLDERS", "LABEL_MAX", "SHIP_READER", "SLICING_HANDLED",
-    "ActionHandler", "action_handlers", "bind_actions", "handle_action", "match_action",
+    "ACTION_ACTOR", "ACTION_OWNERS", "ACTOR_HEADER", "ACTOR_INPUT", "BOUND_HOLDERS", "LABEL_MAX",
+    "SHIP_READER", "SLICING_HANDLED", "ActionHandler", "action_actor", "action_handlers", "bind_actions",
+    "handle_action", "match_action",
 ]
 
-# (runtime, project from the path, request body); may raise what the writer's submit raises
-ActionHandler = Callable[["Runtime", str, Mapping[str, object]], Outcome]
+# (runtime, project from the path, request body, actor); may raise what the writer's submit raises
+ActionHandler = Callable[["Runtime", str, Mapping[str, object], str], Outcome]
 
 ACTION_OWNERS: Mapping[str, str] = {
     "cut_units": "work units", "ratify": "slicing proposal", "reject": "slicing proposal",
     "set_repo": "project settings", "set_labels": "project settings",
     "emit_tickets": "Ship part", "rollback_tickets": "Ship part", "set_delegation": "project settings",
 }
-# the running unit's dashboard sends actor 'dashboard' on every press
-ACTION_ACTOR: str | None = "dashboard"
+ACTION_ACTOR = "unknown"  # the actor of a press whose body and header name none
+ACTOR_INPUT = "actor"
+ACTOR_HEADER = "X-Actor"
 SHIP_READER = "mu_spec.actions"  # a GITHUB_HOLDERS member: it reads runtime.ship
 BOUND_HOLDERS = ("mu_spec.actions", "the unit's start", "the serving process's request router",
                  "mu_spec.dash.actionroute")
 SLICING_HANDLED = ("ratify", "reject")
 
 
+def action_actor(body: Mapping, x_actor: str | None) -> str:
+    """The body's actor stripped when it is non-blank text, else the header as sent, else ACTION_ACTOR."""
+    claimed = body.get(ACTOR_INPUT)
+    if isinstance(claimed, str) and claimed.strip():
+        return claimed.strip()
+    if isinstance(x_actor, str) and x_actor:
+        return x_actor
+    return ACTION_ACTOR
+
+
 def _writer_action(name: str, make: Callable[[], object]) -> ActionHandler:
     """One writer action: its checks before the lookup, the project's writer, one fresh handler's turn."""
 
-    def handle(runtime: Runtime, project: str, body: Mapping[str, object]) -> Outcome:
+    def handle(runtime: Runtime, project: str, body: Mapping[str, object], actor: str) -> Outcome:
         try:
             run_checks(PRE_ORDERS[name], CheckContext(project, None, body))
         except Refused as r:
@@ -67,11 +80,20 @@ def _writer_action(name: str, make: Callable[[], object]) -> ActionHandler:
                 return Outcome(r.status, answer_body(r))
         h = make()
         # no key: cut_units' lines turn is admitted by the writer; an exception out of submit escapes
-        outcome = w.submit(WriteCall(name, body, ACTION_ACTOR, None, False), h)  # type: ignore[arg-type]
+        outcome = w.submit(WriteCall(name, body, actor, None, False), h)  # type: ignore[arg-type]
         refused: Refused | None = getattr(h, "refused", None)
         if refused is not None:
             return Outcome(refused.status, answer_body(refused))
         return outcome
+
+    return handle
+
+
+def _press(press: Callable[[Runtime, str, Mapping], Outcome]) -> ActionHandler:
+    """A Ship press as an action handler: called with (runtime, project, body), the actor not passed."""
+
+    def handle(runtime: Runtime, project: str, body: Mapping[str, object], actor: str) -> Outcome:
+        return press(runtime, project, body)
 
     return handle
 
@@ -90,8 +112,8 @@ def action_handlers(runtime: Runtime, slicing: SlicingFacts) -> dict[str, Action
         return lambda: cls()
 
     built: dict[str, ActionHandler] = {name: _writer_action(name, maker(name)) for name in WRITER_ACTIONS}
-    built["emit_tickets"] = ship.press_ship  # type: ignore[attr-defined]
-    built["rollback_tickets"] = ship.press_rollback  # type: ignore[attr-defined]
+    built["emit_tickets"] = _press(ship.press_ship)  # type: ignore[attr-defined]
+    built["rollback_tickets"] = _press(ship.press_rollback)  # type: ignore[attr-defined]
     return {spec.name: built[spec.name] for spec in ACTIONS}
 
 
@@ -115,7 +137,7 @@ def match_action(method: str, path: str) -> tuple[str, str] | None:
 
 
 def handle_action(runtime: Runtime, bound: Mapping[str, ActionHandler], method: str, path: str,
-                  body: Mapping) -> Outcome | None:
+                  body: Mapping, x_actor: str | None = None) -> Outcome | None:
     """The bound handler's Outcome for the matched action; None when no action matches.
 
     Nothing is caught: what a writer turn raises leaves here unchanged.
@@ -124,4 +146,4 @@ def handle_action(runtime: Runtime, bound: Mapping[str, ActionHandler], method: 
     if matched is None:
         return None
     name, project = matched
-    return bound[name](runtime, project, body)
+    return bound[name](runtime, project, body, action_actor(body, x_actor))
