@@ -1,5 +1,5 @@
 """The request server: one thread per request over the listener the start sequence bound, and route,
-its one fixed route order (S-673).
+its one fixed route order (S-695).
 
 route tries, in order: the two dashboard reads on their raw bytes, the page file, today's body parse,
 the unit contract handed the counts read for /stats and the structure read for /stats/structure, the
@@ -155,7 +155,8 @@ def _taken_otherwise(method: str, path: str) -> bool:
                for m in _METHODS if m != method)
 
 
-def route(served: Served, method: str, target: str, body: bytes, received_at: float) -> Reply:
+def route(served: Served, method: str, target: str, body: bytes, received_at: float,
+          x_actor: str | None = None) -> Reply:
     """The one Reply for a request, by the fixed route order; never raises to the caller."""
     path = _strip(target)
     runtime = served.runtime
@@ -207,9 +208,11 @@ def route(served: Served, method: str, target: str, body: bytes, received_at: fl
         return Reply(c.status, c.content_type, c.body)
 
     # 5. the person-only actions, before the tools
+    # x_actor is route_action's keyword, default None; it is passed only when the request carries one
+    actor = {} if x_actor is None else {"x_actor": x_actor}
     try:
         r = route_action(runtime, served.bound, dash.stamps, dash.published, dash.marker, method, path, args,
-                         received_at, runtime.clock.monotonic)
+                         received_at, runtime.clock.monotonic, **actor)
     except Exception:  # noqa: BLE001 -- a writer turn's failed store write: the request is closed
         return CLOSED
     if isinstance(r, Outcome):
@@ -246,7 +249,7 @@ def _handler(served: Served) -> type[http.server.BaseHTTPRequestHandler]:
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length > 0 else b""
             received_at = served.runtime.clock.monotonic()
-            reply = route(served, method, self.path, body, received_at)
+            reply = route(served, method, self.path, body, received_at, x_actor=self.headers.get("X-Actor"))
             if reply.status is None:
                 self.close_connection = True
                 return
