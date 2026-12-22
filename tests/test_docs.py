@@ -1,4 +1,4 @@
-"""mu_spec.docs: the two docs tools answer from the install alone (T-631).
+"""mu_spec.docs: the two docs tools answer from the install alone (T-713).
 
 The six shipped pages sit at their declared paths under DOCS_DIR, nothing else does, and the
 .gitattributes line keeps their bytes. list_docs and get_doc give the same answer for any store and
@@ -73,25 +73,20 @@ def runtime_over(state: pathlib.Path, monkeypatch):
     return build_runtime(ship_builder=lambda client: object(), github=FakeGitHub())
 
 
-def request_id(body):
-    if isinstance(body, collections.abc.Mapping):
-        for field in ("request_id", "id"):
-            if field in body:
-                return body[field]
-        created = body.get("created")
-        if isinstance(created, (list, tuple)) and len(created) == 1:
-            return created[0]
-    pytest.fail(f"post_request answer names no request id: {body!r}")
+def message_id(body):
+    """The id post_request answers its request under: 'message_id'."""
+    if isinstance(body, collections.abc.Mapping) and isinstance(body.get("message_id"), str):
+        return body["message_id"]
+    pytest.fail(f"post_request answer names no message_id: {body!r}")
 
 
 def create(rt, project):
     """Project created through rt's tools: post_request initiate, then create_project citing it."""
     from mu_spec.tools.catalogue import dispatch
 
-    o = dispatch(rt, "post_request", {"type": "initiate", "title": f"project {project}", "project": project,
-                                      "actor": ACTOR})
+    o = dispatch(rt, "post_request", {"type": "initiate", "title": "docs", "project": project, "actor": ACTOR})
     assert 200 <= o.status < 300, f"post_request refused: {o!r}"
-    o = dispatch(rt, "create_project", {"project": project, "in_response_to": request_id(plain(o.body)),
+    o = dispatch(rt, "create_project", {"project": project, "in_response_to": message_id(plain(o.body)),
                                         "actor": ACTOR})
     assert 200 <= o.status < 300, f"create_project refused: {o!r}"
 
