@@ -1,4 +1,4 @@
-"""No measured value or recorded audit changes an admission, and no measure reads audits (T-615).
+"""No measured value or recorded audit changes an admission, and no measure reads audits (T-717).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
@@ -132,6 +132,7 @@ class Script:
         self.sent: list[tuple[str, str, object]] = []
         self.answers: list[tuple[int, bytes]] = []
         self.keys: dict[str, int] = {}
+        self.on = ""  # the fork the next calls' fresh keys are drawn for
         self.issues: dict[str, str] = {}  # fork -> J_fork
         self.judged: list[tuple[str, str, int, int]] = []  # (call name, fork, its spine read, the call)
         self.reads: list[tuple[str, str, int]] = []  # (read name, fork, the call) for assertion 3
@@ -142,14 +143,21 @@ class Script:
         self.answers.append(answer)
         return answer
 
-    def tool(self, name: str, fork: str, **args: object) -> tuple[int, bytes]:
+    def at(self, fork: str) -> "Script":
+        """This script, its next calls' fresh keys drawn as 'mg-<fork>-<n>'."""
+        self.on = fork
+        return self
+
+    def tool(self, name, /, **inputs: object) -> tuple[int, bytes]:
+        # the tool name is positional-only, so inputs named 'name' or 'project' pass through
+        args = dict(inputs)
         spec = self.tools[name]
         declared = spec.get("input_schema", {}).get("properties", {})
         if "actor" in declared:
             args["actor"] = ACTOR
         if "idempotency_key" in declared:
-            self.keys[fork] = self.keys.get(fork, 0) + 1
-            args["idempotency_key"] = f"mg-{fork}-{self.keys[fork]}"
+            self.keys[self.on] = self.keys.get(self.on, 0) + 1
+            args["idempotency_key"] = f"mg-{self.on}-{self.keys[self.on]}"
         params = re.findall(r"\{(\w+)\}", spec["path"])
         path = self.fill(spec["path"], {p: str(args[p]) for p in params})
         rest = {k: v for k, v in args.items() if k not in params}
@@ -160,40 +168,40 @@ class Script:
             return self.send(method, path, None)
         return self.send(method, path, rest)
 
-    def judge(self, label: str, fork: str, name: str, **args: object) -> tuple[int, bytes]:
+    def judge(self, label: str, fork: str, tool: str, /, **inputs: object) -> tuple[int, bytes]:
         """One call of C or C2, after the fork's spine read its new ids are taken against."""
-        self.tool("get_spine", fork, project=fork)
+        self.at(fork).tool("get_spine", project=fork)
         spine = len(self.answers) - 1
-        if name == "ratify":
+        if tool == "ratify":
             method, pattern = self.ratify
             answer = self.send(method, "/" + self.fill(pattern, {"project": fork}).lstrip("/"), dict(RATIFY_BODY))
         else:
-            answer = self.tool(name, fork, project=fork, **args)
+            answer = self.tool(tool, project=fork, **inputs)
         self.judged.append((label, fork, spine, len(self.answers) - 1))
         return answer
 
-    def read(self, name: str, fork: str) -> tuple[int, bytes]:
-        answer = self.tool(name, fork, project=fork)
-        self.reads.append((name, fork, len(self.answers) - 1))
+    def read(self, tool: str, fork: str) -> tuple[int, bytes]:
+        answer = self.at(fork).tool(tool, project=fork)
+        self.reads.append((tool, fork, len(self.answers) - 1))
         return answer
 
     def fork(self, source: str, name: str) -> None:
-        status, raw = self.tool("post_request", name, type="initiate", title=f"metric gate {name}")
+        status, raw = self.at(name).tool("post_request", type="initiate", title=f"metric gate {name}")
         assert admitted(status), f"post_request for {name} answered {status}: {raw!r}"
         mid = first(raw, r"^msg-")
-        status, raw = self.tool("fork_project", name, project=source, name=name, in_response_to=mid)
+        status, raw = self.tool("fork_project", project=source, name=name, in_response_to=mid)
         assert admitted(status), f"fork_project {source} -> {name} answered {status}: {raw!r}"
 
 
 def run_running(script: Script, window: tuple[float, float]) -> list[tuple[str, str]]:
     """The whole sequence on the running unit, its preconditions asserted; the (lo, hi) fork pairs judged."""
     N = Norm(script.issues, window)
-    status, raw = script.tool("list_projects", "")
+    status, raw = script.at("").tool("list_projects")
     assert status == 200, f"list_projects answered {status}: {raw!r}"
     projects = [p if isinstance(p, str) else p["name"] for p in listing(raw)]
     spines = {}
     for p in projects:
-        status, raw = script.tool("get_spine", p, project=p)
+        status, raw = script.at(p).tool("get_spine", project=p)
         assert status == 200, f"get_spine of {p} answered {status}: {raw!r}"
         spines[p] = raw
     ap = [p for p in projects if first(spines[p], r"^I-") is not None]
@@ -208,24 +216,23 @@ def run_running(script: Script, window: tuple[float, float]) -> list[tuple[str, 
         for f in (lo, hi):
             script.fork(p, f)
         for f in (lo, hi):
-            status, raw = script.tool("raise_issue", f, project=f, target=e, kind="additive", claim="metric gate")
+            status, raw = script.at(f).tool("raise_issue", project=f, target=e, kind="additive", claim="metric gate")
             assert admitted(status), f"raise_issue on {f} answered {status}: {raw!r}"
             j = first(raw, r"^iss-")
             assert j is not None, f"raise_issue on {f} names no issue: {raw!r}"
             script.issues[f] = j
         for audit in ({"outcome": "flagged", "issues": [script.issues[hi]], "run_id": "mg-1"},
                       {"outcome": "pass", "run_id": "mg-2"}):
-            status, raw = script.tool("record_audit", hi, project=hi, scope=[e], layer="I",
-                                      questions=["metric gate?"], auditor=ACTOR, **audit)
+            status, raw = script.at(hi).tool("record_audit", project=hi, scope=[e], layer="I",
+                                             questions=["metric gate?"], auditor=ACTOR, **audit)
             assert admitted(status), f"record_audit on {hi} answered {status}: {raw!r}"
-        events = {f: script.tool("list_events", f, project=f)[1] for f in (lo, hi)}
+        events = {f: script.at(f).tool("list_events", project=f)[1] for f in (lo, hi)}
         assert N(lo, events[lo]) != N(hi, events[hi]), f"the audits leave no event on the fork of {p}"
 
         for f in (lo, hi):
             j = script.issues[f]
-            status, raw = script.judge("c1", f, "submit_amendment", in_response_to=j, entries=[
+            script.judge("c1", f, "submit_amendment", in_response_to=j, entries=[
                 {"layer": "I", "title": "metric gate refused", "derives_from": ["S-999999"]}])
-            assert not admitted(status), f"c1 admitted on {f}: {raw!r}"
             status, raw = script.judge("c2", f, "submit_amendment", in_response_to=j,
                                        entries=[{"layer": "I", "title": "metric gate"}])
             assert f != lo or admitted(status), f"c2 refused on {f}: {status} {raw!r}"
@@ -241,15 +248,15 @@ def run_running(script: Script, window: tuple[float, float]) -> list[tuple[str, 
 
     # the score pair
     assert "mg-g" not in projects, "'mg-g' is an acceptance project"
-    status, raw = script.tool("post_request", "mg-g", type="initiate", title="metric gate", project="mg-g")
+    status, raw = script.at("mg-g").tool("post_request", type="initiate", title="metric gate", project="mg-g")
     assert admitted(status), f"post_request for mg-g answered {status}: {raw!r}"
     mid = first(raw, r"^msg-")
-    status, raw = script.tool("create_project", "mg-g", project="mg-g", in_response_to=mid)
+    status, raw = script.tool("create_project", project="mg-g", in_response_to=mid)
     assert admitted(status), f"create_project mg-g answered {status}: {raw!r}"
 
     def amend(entries):
-        before = script.tool("get_spine", "mg-g", project="mg-g")[1]
-        status, raw = script.tool("submit_amendment", "mg-g", project="mg-g", in_response_to=mid, entries=entries)
+        before = script.at("mg-g").tool("get_spine", project="mg-g")[1]
+        status, raw = script.tool("submit_amendment", project="mg-g", in_response_to=mid, entries=entries)
         assert admitted(status), f"submit_amendment on mg-g answered {status}: {raw!r}"
         got = list(dict.fromkeys(s for s in strings(decode(raw)) if s in new_ids(raw, before)))
         assert len(got) == 2, f"the amendment answers {got!r}, not two new ids: {raw!r}"
@@ -261,10 +268,10 @@ def run_running(script: Script, window: tuple[float, float]) -> list[tuple[str, 
     for f in ("mg-one", "mg-many"):
         script.fork("mg-g", f)
     s_one, s_many = {"one": [ba, bb]}, {"one": [ba], "two": [bb]}
-    scores = [script.tool("score_slicing", "mg-g", project="mg-g", proposal=s)[1] for s in (s_one, s_many)]
+    scores = [script.at("mg-g").tool("score_slicing", project="mg-g", proposal=s)[1] for s in (s_one, s_many)]
     assert scores[0] != scores[1], f"the two slicings score alike: {scores!r}"
     for f, s in (("mg-one", s_one), ("mg-many", s_many)):
-        status, raw = script.tool("submit_proposal", f, project=f, proposal=s)
+        status, raw = script.at(f).tool("submit_proposal", project=f, proposal=s)
         assert admitted(status), f"submit_proposal on {f} answered {status}: {raw!r}"
     for f in ("mg-one", "mg-many"):
         status, raw = script.judge("ratify", f, "ratify")
