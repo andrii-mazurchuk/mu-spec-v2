@@ -25,6 +25,7 @@ class Opened:
     def __init__(self, route):
         self.route = route  # 'open' or 'os.open'
         self.writes = 0
+        self.data: list = []  # what each counted write call was given, in call order
 
 
 class _Counted:
@@ -34,11 +35,12 @@ class _Counted:
         self._f, self._counter, self._opened = f, counter, opened
 
     def write(self, data):
-        self._counter.count(self._opened)
+        self._counter.count(self._opened, data)
         return self._f.write(data)
 
     def writelines(self, lines):
-        self._counter.count(self._opened)
+        lines = list(lines)
+        self._counter.count(self._opened, b"".join(bytes(x) for x in lines))
         return self._f.writelines(lines)
 
     def __enter__(self):
@@ -70,11 +72,12 @@ class Counter:
             self.opens.append(Opened(route))
             return self.opens[-1]
 
-    def count(self, opened):
+    def count(self, opened, data):
         if self.hook is not None:
             self.hook()
         with self._lock:
             opened.writes += 1
+            opened.data.append(data if isinstance(data, str) else bytes(data))
 
 
 def _key(arg):
@@ -104,7 +107,7 @@ def count_writes(monkeypatch, path, hook=None):
 
     def w_write(fd, data):
         if fd in counter.fds:
-            counter.count(counter.fds[fd])
+            counter.count(counter.fds[fd], data)
         return real_write(fd, data)
 
     def w_close(fd):
@@ -205,6 +208,8 @@ def test_append_inbox(tmp_path, monkeypatch):
     data = IP.read_bytes()
     assert data == B + encode_inbox_line(m1) + encode_inbox_line(m2)
     assert sum(o.writes for o in counter.opens) == 1, "the append is not one write call"
+    written = [d for o in counter.opens for d in o.data]
+    assert written == [encode_inbox_line(m1) + encode_inbox_line(m2)], "the one write is not the appended lines alone"
     assert s.read_inbox() == decode_inbox(data)
     assert s.read_inbox() == Store(c).read_inbox()
     assert obs.events == [("installed", None, data, True), ("committed", None)]
