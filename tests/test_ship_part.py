@@ -1,4 +1,4 @@
-"""mu_spec.ship.part: the Ship part, its background runs, delegated Ship and its reads (T-432, T-435, T-603, T-604, T-624, T-625, T-644).
+"""mu_spec.ship.part: the Ship part, its background runs, delegated Ship and its reads (T-722, T-435, T-603, T-604, T-624, T-625, T-644).
 
 A run with lines ends outcome commit, note, its one ending event, finish, end, and no run's end records
 a change line; a failed append ends it failed with one ship_failed record; the person's build check,
@@ -486,13 +486,11 @@ def test_failed_append_and_end_point(monkeypatch):
     assert steady.recorded == [rec1, rec2]
 
 
-def test_build_check(monkeypatch):
-    from mu_spec.ship.part import build_ship
+def test_build_check(tmp_path, monkeypatch):
     from mu_spec.ship.plan import PlanOutcome
 
     from mu_spec.ship import part as ship_part
 
-    order = []
     held = threading.Event()
 
     def plan(*args, **kwargs):
@@ -500,9 +498,9 @@ def test_build_check(monkeypatch):
         return PlanOutcome({"emitted": False, "project": "p", "repo": "o/r", "reason": "r"}, ())
 
     monkeypatch.setattr(ship_part, "ship_plan", plan)
-    projects = ("p", "p2", "p3", "p4")
-    rt = fake_runtime(order, docs={name: dict(DOC, project=name) for name in projects})
-    part = build_ship(FakeClient())
+    rt = real_runtime(tmp_path, monkeypatch, FakeClient())
+    create_projects(rt, "p", "p2", "p3", "p4")
+    part = rt.ship
     facts = CutFacts(latest_cut=None, serving="abc123")
     part.facts = facts
     try:
@@ -636,14 +634,10 @@ def real_runtime(base, monkeypatch, client, doc=None):
 
 
 def request_id(body):
-    if isinstance(body, collections.abc.Mapping):
-        for field in ("request_id", "id"):
-            if field in body:
-                return body[field]
-        created = body.get("created")
-        if isinstance(created, (list, tuple)) and len(created) == 1:
-            return created[0]
-    pytest.fail(f"post_request answer names no request id: {body!r}")
+    """The request a post_request answer names: its 'message_id', as the running unit answers."""
+    if isinstance(body, collections.abc.Mapping) and "message_id" in body:
+        return body["message_id"]
+    pytest.fail(f"post_request answer names no message_id: {body!r}")
 
 
 def dispatched(rt, tool, args):
@@ -654,10 +648,25 @@ def dispatched(rt, tool, args):
     return outcome.body
 
 
+def create_projects(rt, *names):
+    """Each project created as the tools do it: an initiate request, then create_project citing it."""
+    for name in names:
+        rid = request_id(dispatched(rt, "post_request", {"type": "initiate", "title": f"project {name}",
+                                                         "project": name, "actor": ACTOR}))
+        dispatched(rt, "create_project", {"project": name, "in_response_to": rid, "actor": ACTOR})
+
+
 def gh_issue(number, labels=(), title="", body=""):
     return {"id": number * 10, "number": number, "url": f"https://api.github.com/repos/o/r/issues/{number}",
             "html_url": f"https://github.com/o/r/issues/{number}", "title": title, "body": body,
             "state": "open", "state_reason": None, "labels": [{"name": name} for name in labels]}
+
+
+class UnusedSlicing:
+    """SlicingFacts for actions that never read it: set_repo and set_labels."""
+
+    def __getattr__(self, name):
+        pytest.fail(f"the slicing facts were asked for {name!r}")
 
 
 class DelegatingFacts:
@@ -677,6 +686,12 @@ class DelegatingFacts:
 
     def retired_citations(self, state, cut):
         return ()
+
+    def ticket_payloads(self, state, cut):
+        return copy.deepcopy(PAYLOADS)
+
+    def retired_map(self, state):
+        return {}
 
     def dead_end_body(self, state, cut):
         return None
@@ -711,10 +726,8 @@ def test_busy_outcome_and_interim_write(tmp_path, monkeypatch):
 
     client = FakeClient(respond, hold=(("POST", "/repos/o/r/issues"),))
     rt = real_runtime(tmp_path, monkeypatch, client)
-    rid = request_id(dispatched(rt, "post_request", {"type": "initiate", "title": "project p", "project": "p",
-                                                      "actor": ACTOR}))
-    dispatched(rt, "create_project", {"project": "p", "in_response_to": rid, "actor": ACTOR})
-    handlers = action_handlers(rt)
+    create_projects(rt, "p")
+    handlers = action_handlers(rt, UnusedSlicing())
     assert handlers["set_repo"](rt, "p", {"repo": "o/r"}).status == 200
     part = rt.ship
     real = part.facts
