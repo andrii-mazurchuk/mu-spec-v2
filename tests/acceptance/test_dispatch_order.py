@@ -1,4 +1,4 @@
-"""Dispatch order: a call breaking two rules gets the running unit's refusal; an unknown tool too (T-42).
+"""Dispatch order: a call breaking two rules gets the running unit's refusal; an unknown tool too (T-727).
 
 For each tool taking a project, a call names a project absent from the store and gives one other
 field a value of the wrong JSON type; one more call names the tool 'no_such_tool'. Each is sent to
@@ -6,7 +6,8 @@ the running unit and to the rebuilt unit over copies of the same store, and the 
 equal in status and body bytes. The running unit is the install at MU_SPEC_REFERENCE_INSTALL; the
 rebuilt unit is this repository. Each is started as a process from its own install root with the
 start check's argument list and called over HTTP on 127.0.0.1; each tool's route comes from the
-unit's own tool discovery. Modules under test are imported inside the test, so a module not yet
+unit's own tool discovery. A port is judged free as the unit's own server binds it (port_is_free),
+before a start and after a stop. Modules under test are imported inside the test, so a module not yet
 written fails only the tests that need it.
 """
 
@@ -30,6 +31,8 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 9006
 START_WINDOW_S = 20.0
 STOP_WINDOW_S = 15.0
+FREE_WINDOW_S = 10.0  # after a stop, the wait for the port to be free
+REFUSE_WINDOW_S = 5.0  # how long a connect may take to be refused
 CALL_TIMEOUT_S = 30.0
 POLL_S = 0.1
 # what the interpreter itself needs to run on the host; the same for both units
@@ -51,8 +54,28 @@ def reference_install() -> str:
     return root
 
 
+def connect_refused(port: int) -> bool:
+    try:
+        # Windows answers a connect to a closed loopback port with a refusal only after ~2 s of retries
+        with socket.create_connection((HOST, port), timeout=REFUSE_WINDOW_S):
+            return False
+    except ConnectionRefusedError:
+        return True
+    except OSError:
+        return False
+
+
 def port_is_free(port: int) -> bool:
+    """Free as the unit's own server binds: a connect is refused and a bind as http.server binds succeeds.
+
+    http.server sets SO_REUSEADDR before its bind on POSIX, so a port in TIME_WAIT after a stop is
+    free to it; on Windows the bind sets no option.
+    """
+    if not connect_refused(port):
+        return False
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((HOST, port))
         except OSError:
@@ -65,7 +88,7 @@ def free_high_port() -> int:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.bind((HOST, 0))
             port = s.getsockname()[1]
-        if 1024 < port < 65536 and port != DEFAULT_PORT:
+        if 1024 < port < 65536 and port != DEFAULT_PORT and port_is_free(port):
             return port
 
 
@@ -133,7 +156,7 @@ class Unit:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait()
-        deadline = time.monotonic() + STOP_WINDOW_S
+        deadline = time.monotonic() + FREE_WINDOW_S
         while not port_is_free(self.port):
             if time.monotonic() > deadline:
                 pytest.fail(f"port {self.port} is still taken after the unit stopped")
