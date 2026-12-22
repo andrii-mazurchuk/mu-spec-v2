@@ -1,9 +1,10 @@
-"""dashboard/src/views.ts: draw's press points and the pre-Ship token check in headless Chromium (T-217, S-592).
+"""dashboard/src/views.ts: draw's press points and the pre-Ship token check in headless Chromium (T-705, S-592).
 
 Two rebuilt units (this repository) are started through the Ship check's launch on one restored copy,
 seeded through the first unit's own tools and action routes: project "p" with a pending slicing
 proposal, one cut and repository "a/b", and project "e" with entries alone. The first unit's token has
-push access on the stand-in, the second runs with no token. The harness of the draw-states test draws
+push access on the stand-in, the second runs with no token; launch binds one port, so the two take
+turns on the copy, each started just before an answer is forwarded to it. The harness of the draw-states test draws
 shown screens of p and e into a blank page served by http.server, recording every press; window.fetch
 is replaced before it loads by a stub that holds each call until the test forwards it to one of the
 units through the server's proxy. Modules under test are imported inside the test, so a module not yet
@@ -17,6 +18,7 @@ import re
 import shutil
 import subprocess
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -140,10 +142,18 @@ def tool_route(base, tool):
     return method, route
 
 
+def tool_path(method, route, args):
+    """The route with its {name} parameters filled from args; a GET carries the other args as its query."""
+    path = re.sub(r"\{(\w+)\}", lambda m: urllib.parse.quote(str(args[m.group(1)]), safe=""), route)
+    rest = {k: v for k, v in args.items() if "{" + k + "}" not in route}
+    return path + ("?" + urllib.parse.urlencode(rest) if method == "GET" and rest else "")
+
+
 def call(base, tool, args):
     """Call one tool with args sent as a JSON object; every seeding call must answer 2xx."""
     method, route = tool_route(base, tool)
-    status, raw, _ = http_request(base, method, route, json.dumps(args).encode("utf-8"))
+    body = None if method == "GET" else json.dumps(args).encode("utf-8")
+    status, raw, _ = http_request(base, method, tool_path(method, route, args), body)
     assert 200 <= status < 300, f"{tool} {args!r} answered {status}: {raw!r}"
     return decode(raw)
 
@@ -156,14 +166,10 @@ def act(base, path, body):
 
 
 def request_id(body):
-    if isinstance(body, dict):
-        for field in ("request_id", "id"):
-            if field in body:
-                return body[field]
-        created = body.get("created")
-        if isinstance(created, list) and len(created) == 1:
-            return created[0]
-    raise AssertionError(f"post_request answer names no request id: {body!r}")
+    """The request id post_request answers, read under 'message_id' alone."""
+    assert isinstance(body, dict) and isinstance(body.get("message_id"), str), \
+        f"post_request answer holds no 'message_id': {body!r}"
+    return body["message_id"]
 
 
 def created_id(body):
@@ -186,21 +192,21 @@ def seed_entries(base, project):
 
 
 def seed_p(base, routes):
-    """p: I, B, A, S, a module implementing S, a ratified proposal, its cut, repository a/b and a second,
-    pending proposal."""
+    """p: I, B, a ratified proposal slicing B as "core", A and S in that slice, a module implementing S,
+    the cut, repository a/b and a second, pending proposal."""
     rid, _, b_id = seed_entries(base, "p")
+    call(base, "submit_proposal", {"project": "p", "proposal": {"core": [b_id]}, "note": "first", "actor": ACTOR})
+    act(base, routes["ratify"]["p"], {})
     parent = b_id
     for layer in ("A", "S"):
         entry = {"layer": layer, "title": f"p {layer}", "body": f"the {layer} entry of p", "derives_from": [parent]}
         parent = created_id(call(base, "submit_amendment", {
-            "project": "p", "in_response_to": rid, "actor": ACTOR, "entries": [entry]}))
+            "project": "p", "in_response_to": rid, "actor": ACTOR, "slice": "core", "entries": [entry]}))
     s_id = parent
     call(base, "declare_module", {"project": "p", "path": "src/core.py", "implements": [s_id], "actor": ACTOR})
-    call(base, "submit_proposal", {"project": "p", "proposal": {"core": [s_id]}, "note": "first", "actor": ACTOR})
-    act(base, routes["ratify"]["p"], {})
     act(base, routes["cut_units"]["p"], {})
     act(base, routes["set_repo"]["p"], {"repo": "a/b"})
-    call(base, "submit_proposal", {"project": "p", "proposal": {"main": [s_id]}, "note": "second", "actor": ACTOR})
+    call(base, "submit_proposal", {"project": "p", "proposal": {"main": [b_id]}, "note": "second", "actor": ACTOR})
 
 
 def unit_keys(value):
@@ -258,8 +264,9 @@ def screen(base, project, view):
     status, raw, _ = http_request(base, "POST", "/" + path, json.dumps(body).encode("utf-8"))
     j = decode(raw)
     assert status == 200 and isinstance(j, dict) and j.get("status") == "parts", (project, view, status, raw)
-    assert "head" in j and "rest" in j, (project, view, raw)
-    return {"status": "shown", "token": j["token"], "parts": "whole", "head": j["head"], "rest": j["rest"]}
+    assert j.get("complete") is True and "head" in j, (project, view, raw)
+    # a view with no rest is whole from its head alone, its rest null as the page holds it
+    return {"status": "shown", "token": j["token"], "parts": "whole", "head": j["head"], "rest": j.get("rest")}
 
 
 def serve(harness, units):
@@ -305,9 +312,9 @@ def serve(harness, units):
 
 def test_press_points_and_token_check(tmp_path):
     from playwright.sync_api import sync_playwright
+
     from shipcheck.launch import launch
     from shipcheck.standin import Script, StandIn
-
     from startcheck.runner import REACH_HOST, UnitCommand, restore, stop
 
     store = tmp_path / "pristine_store"
@@ -323,26 +330,33 @@ def test_press_points_and_token_check(tmp_path):
 
     standin = StandIn()
     started = []
+    units = {}  # the one unit running now, by name: launch binds one port, so the two take turns
     server = None
+
+    def run(name):
+        """Stop the running unit and start the named one on the same copy; its base."""
+        while started:
+            stop(started.pop())
+        units.clear()
+        it = launch(cmd, str(root), dict(os.environ), standin, token=name == "passing")
+        started.append(it)
+        assert it.port is not None, (it.outcome, it.stderr)
+        units[name] = f"{REACH_HOST}:{it.port}"
+        return units[name]
+
     try:
         standin.reset(Script(issues=(), links=(), next_number=1, next_id=1, user={"login": "x"}, push=True,
                              refuse={}, unanswered=frozenset(), hold=None))
         restore(str(root), str(store), str(prompts))
-        passing = launch(cmd, str(root), dict(os.environ), standin, token=True)
-        started.append(passing)
-        assert passing.port is not None, (passing.outcome, passing.stderr)
-        base = f"{REACH_HOST}:{passing.port}"
+        base = run("passing")
         seed_p(base, routes)
         seed_entries(base, "e")
         keys = unit_keys(call(base, "get_units", {"project": "p"}))
         assert keys, "get_units names no cut unit of p"
         shown = {("p", "queues"): screen(base, "p", "queues"), ("p", "ship"): screen(base, "p", "ship"),
                  ("e", "ship"): screen(base, "e", "ship")}
-        refused = launch(cmd, str(root), dict(os.environ), standin, token=False)
-        started.append(refused)
-        assert refused.port is not None, (refused.outcome, refused.stderr)
 
-        server = serve(harness, {"passing": base, "refused": f"{REACH_HOST}:{refused.port}"})
+        server = serve(harness, units)
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
             try:
@@ -446,6 +460,7 @@ def test_press_points_and_token_check(tmp_path):
                 assert len(fetches()) == 1, fetches()
 
                 # 5. the token-False unit's answer: its refusal text, no confirmation, no press
+                run("refused")
                 answer = pg.evaluate("() => window.__release(0, 'refused')")
                 pg.wait_for_function("() => window.__heldCheck().status === 'answered'")
                 reasons = [s for s in leaves(decode(answer["text"].encode())) if len(s) >= 8]
@@ -456,6 +471,7 @@ def test_press_points_and_token_check(tmp_path):
                 # 6. a second check, answered by the stand-in's unit: the confirmation and its Ship press
                 clickables()[check_at].evaluate("e => e.click()")
                 assert len(fetches()) == 2, fetches()
+                run("passing")
                 pg.evaluate("() => window.__release(1, 'passing')")
                 pg.wait_for_function("() => window.__heldCheck().n === 2 && window.__heldCheck().status === 'answered'")
                 assert "Checked just now" in text(), text()
