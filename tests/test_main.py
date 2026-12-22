@@ -1,16 +1,17 @@
-"""mu_spec.main: the unit's start module, holding UnitComposition (S-674).
+"""mu_spec.main: the unit's start module, holding UnitComposition (S-698).
 
-T-689 pins, with build_runtime, the bindings, bind_slicing, bind_counts, bind_structure,
+T-725 pins, with build_runtime, the bindings, bind_slicing, bind_counts, bind_structure,
 build_dash_parts and the request server's serve patched in mu_spec.main to recorders, that
 start_main(UnitComposition()) builds the one Stamps and runtime, checks the tools, takes the one
 SlicingFacts, binds the actions with it, binds the /stats read then the /stats/structure read and
 builds the dashboard parts once each in that order before the listener listens, then serves one
 Served holding both count reads; that main() takes nothing and runs the start sequence once over one
-UnitComposition; that a refused start stops after build_runtime; and, as processes on an empty
-store, that `python -s -m mu_spec.main` and the acceptance launch's runpy start listen and answer
-GET /health, /stats with STATS_KEYS, /stats/structure with STRUCTURE_KEYS and a whole screen read,
-that no mu_spec.__main__ exists, and that importing mu_spec.main starts nothing.
-A plain unit test: it reads no acceptance variable and launches no reference install.
+UnitComposition; and that a refused start stops after build_runtime.
+T-726 pins, as processes on an empty store, that `python -s -m mu_spec.main` and the acceptance
+launch's runpy start listen and answer GET /health, /stats with STATS_KEYS, /stats/structure with
+STRUCTURE_KEYS and a whole screen read, that no mu_spec.__main__ exists, and that importing
+mu_spec.main starts nothing.
+Plain unit tests: they read no acceptance variable and launch no reference install.
 Modules under test are imported inside the test, so a module not yet written fails only the tests
 that need it.
 """
@@ -109,9 +110,14 @@ def call(port, method, path, body=None):
         conn.close()
 
 
-def metrics_of(answer):
-    """M(body): the metrics object, where S-670's count answer places it."""
-    return answer["metrics"]
+def metrics_key():
+    """The key mu_spec.contract's count answer places the metrics under, read from its answer."""
+    from mu_spec.contract import COUNT_PATHS, answer
+
+    probe = {"probe": 1}
+    given = answer(None, lambda: probe, "GET", COUNT_PATHS[0], 0.0)
+    (key,) = [k for k, v in json.loads(given.body).items() if v == probe]
+    return key
 
 
 def unit_env(tmp_path, port):
@@ -173,7 +179,7 @@ def wait_exit_unreached(proc, port):
     return None, reached
 
 
-def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
+def test_composition_order(monkeypatch, capsys):
     import mu_spec.main as m
     from mu_spec.dash.stamps import Stamps
     from mu_spec.declarations import TOOLS
@@ -266,11 +272,13 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert rc == 1
     assert names_in(log) == ["build_runtime"]
-    monkeypatch.undo()
 
-    # Arrange C: an empty store and a free port, the two ways the unit is started, one after the other
+
+def test_main_process_start(tmp_path):
     from mu_spec.counts import STATS_KEYS, STRUCTURE_KEYS
 
+    # Arrange: an empty store and a free port, the two ways the unit is started, one after the other
+    key = metrics_key()
     port = free_port()
     env = unit_env(tmp_path, port)
     root = str(REPO_ROOT)
@@ -278,7 +286,7 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
                 "runpy.run_module('mu_spec.main', run_name='__main__', alter_sys=True)")
     starts = [[sys.executable, "-s", "-m", "mu_spec.main"], [sys.executable, "-s", "-c", run_code]]
 
-    # 7. each start listens, answers health, each count route with its own metrics and the whole list
+    # 1. each start listens, answers health, each count route with its own metrics and the whole list
     # of the empty store, and keeps running
     for n, argv in enumerate(starts):
         err_path = tmp_path / f"start{n}.err"
@@ -289,7 +297,7 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
             for path, keys in (("/stats", STATS_KEYS), ("/stats/structure", STRUCTURE_KEYS)):
                 status, body = call(port, "GET", path)
                 assert status == 200, (argv, path, body)
-                assert list(metrics_of(json.loads(body))) == list(keys), (argv, path, body)
+                assert list(json.loads(body)[key]) == list(keys), (argv, path, body)
             status, body = call(port, "POST", "/dash/screen", json.dumps(OPEN_INPUT).encode())
             assert status == 200, (argv, body)
             answer = json.loads(body)
@@ -299,7 +307,7 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
         finally:
             end(proc)
 
-    # 8. no package __main__: `-m mu_spec` is not a start, exits non-zero and never listens
+    # 2. no package __main__: `-m mu_spec` is not a start, exits non-zero and never listens
     assert importlib.util.find_spec("mu_spec.__main__") is None
     proc = launch([sys.executable, "-s", "-m", "mu_spec"], env, tmp_path / "package.err")
     try:
@@ -309,7 +317,7 @@ def test_composition_order_and_process(tmp_path, monkeypatch, capsys):
     assert code is not None and code != 0, code
     assert not reached
 
-    # 9. importing mu_spec.main starts nothing: it exits 0 at once and never binds the port
+    # 3. importing mu_spec.main starts nothing: it exits 0 at once and never binds the port
     err_path = tmp_path / "import.err"
     proc = launch([sys.executable, "-s", "-c", "import mu_spec.main"], env, err_path)
     try:
