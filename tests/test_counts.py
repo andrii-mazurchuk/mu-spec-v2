@@ -1,8 +1,9 @@
-"""The counts reads, mu_spec.counts: stats_metrics, structure_metrics and their binding (T-682).
+"""The counts reads, mu_spec.counts: stats_metrics, structure_metrics and their binding (T-723).
 
 A plain unit test over a fake store: the graph engine names mu_spec.counts imports are patched on
-it, so no stored layout is needed. Modules under test are imported inside the test, so a module not
-yet written fails only the tests that need it.
+it, so no stored layout is needed, and the configuration refuses every path holder the module must
+never read. Modules under test are imported inside the test, so a module not yet written fails only
+the tests that need it.
 """
 
 import json
@@ -42,8 +43,27 @@ class FakeStore:
         self.calls.append("read_issues")
 
 
-def test_stats_metrics_over_fake_store(monkeypatch, tmp_path):
+def config_refusing(holders):
+    """A configuration carrying root_text and git_sha whose every path holder in holders fails the test
+    when read."""
+
+    class Cfg:
+        root_text = "R:/projects-text"
+        git_sha = "abc123"
+
+        def __getattr__(self, name):
+            if name in holders:
+                raise AssertionError(f"mu_spec.counts read the path holder config.{name}")
+            raise AttributeError(name)
+
+    return Cfg()
+
+
+def test_stats_metrics_over_fake_store(monkeypatch):
+    from mu_spec import contract, counts
+    from mu_spec.codec import RecordUnreadable
     from mu_spec.counts import (
+        PATH_HOLDERS_UNREAD,
         STATS_KEYS,
         STRUCTURE_KEYS,
         VANISHED,
@@ -54,9 +74,6 @@ def test_stats_metrics_over_fake_store(monkeypatch, tmp_path):
         stats_metrics,
         structure_metrics,
     )
-
-    from mu_spec import counts
-    from mu_spec.codec import RecordUnreadable
 
     rec_p, rec_q = object(), object()
     V_p = SimpleNamespace(entries=[object() for _ in range(6)], slices={"x": ["B-1"], "y": ["B-2"]}, modules={})
@@ -73,7 +90,7 @@ def test_stats_metrics_over_fake_store(monkeypatch, tmp_path):
     monkeypatch.setattr(counts, "waves", lambda V: {"waves": [], "wave_of": {}, "unschedulable": [],
                                                    "chain": False})
 
-    config = SimpleNamespace(root=tmp_path / "projects", git_sha="abc123")
+    config = config_refusing(PATH_HOLDERS_UNREAD)
 
     def store_of(names, records=None):
         store = FakeStore()
@@ -97,7 +114,7 @@ def test_stats_metrics_over_fake_store(monkeypatch, tmp_path):
     assert m["semantic_issues"] == 0
     assert m["change_locality_mean"] is None
     assert m["corrections_by_layer"] == {}
-    assert m["store_root"] == str(config.root)
+    assert m["store_root"] == "R:/projects-text"
     assert m["git_sha"] == "abc123"
 
     # 2. no project: zeros and null, and JSON-encodable
@@ -143,13 +160,15 @@ def test_stats_metrics_over_fake_store(monkeypatch, tmp_path):
         stats_metrics(store, config)
     assert "read" not in store.calls
 
-    # 7. binding reads nothing until called
+    # 7. the refusals are mu_spec.contract's own classes
+    assert counts.CountsRefused is contract.CountsRefused
+    assert counts.CountsUnavailable is contract.CountsUnavailable
+
+    # 8. binding reads nothing until called
     store = store_of(["p", "q"], {"p": rec_p, "q": rec_q})
     runtime = SimpleNamespace(store=store, config=config)
     r = bind_counts(runtime)
+    t = bind_structure(runtime)
     assert store.calls == []
     assert r() == stats_metrics(store, config)
-    before = list(store.calls)
-    t = bind_structure(runtime)
-    assert store.calls == before
     assert t() == structure_metrics(store)
