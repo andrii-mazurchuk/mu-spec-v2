@@ -71,6 +71,9 @@ class FakeGitHub:
 
 
 def test_units_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypatch):
+    from mu_spec.codec import CUT_LOG_NAME, format_time, record_path
+    from mu_spec.refusals import CATALOGUE, Refused
+    from mu_spec.registry import build_runtime
     from mu_spec.rules.units import (
         cut_line,
         dead_end_body,
@@ -83,10 +86,6 @@ def test_units_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypa
         work_unit_answer,
     )
     from mu_spec.tools.catalogue import dispatch
-
-    from mu_spec.codec import CUT_LOG_NAME, format_time, record_path
-    from mu_spec.refusals import CATALOGUE, Refused
-    from mu_spec.registry import build_runtime
 
     def twice(f, *args):
         """f called twice on the same arguments: equal results, the first returned; or the same catalogue
@@ -107,7 +106,8 @@ def test_units_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypa
         return a
 
     def tried(f, *args):
-        """twice, a catalogue refusal answered as None (twice has checked it)."""
+        """twice, a catalogue refusal answered as None (twice has checked it); only for resolved_cut and
+        work_unit_answer, the two whose refusal is accepted."""
         try:
             return twice(f, *args)
         except Refused:
@@ -174,13 +174,14 @@ def test_units_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypa
             if rc is None:
                 no_cut.append(p)
             else:
-                tried(unit_waves, rc)
-                tried(drift, record, rc)
-                tried(retired_citations, record, rc)
-                cy = tried(unit_cycle, rc)
+                # none of these refuses (S-651's errors): a refusal here fails the test
+                twice(unit_waves, rc)
+                twice(drift, record, rc)
+                twice(retired_citations, record, rc)
+                cy = twice(unit_cycle, rc)
                 if cy is not None:
                     assert len(cy) >= 2 and cy[0] == cy[-1], (p, cy)
-                tried(dead_end_body, record, rc)
+                twice(dead_end_body, record, rc)
 
             # 3. the work-unit answer of every live unit
             for k in keys:
