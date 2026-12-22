@@ -1,4 +1,4 @@
-"""propose_slicing and get_insights answer as on the running unit, the inbox measures after a correction (T-618).
+"""propose_slicing and get_insights answer as on the running unit, the inbox measures after a correction (T-716).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
@@ -42,6 +42,13 @@ def strings(doc: object):
 
 def first(raw: bytes, pattern: str) -> str | None:
     return next((s for s in strings(decode(raw)) if re.match(pattern, s)), None)
+
+
+def message_id(raw: bytes) -> str | None:
+    """The 'message_id' a post_request answer names."""
+    doc = decode(raw)
+    mid = doc.get("message_id") if isinstance(doc, dict) else None
+    return mid if isinstance(mid, str) else None
 
 
 def first_slice(doc: object) -> object:
@@ -140,7 +147,8 @@ class Script:
         self.answers: list[tuple[int, bytes]] = []
         self.recorded: list[tuple[str, int]] = []  # (label, the call) compared between the units
 
-    def tool(self, name: str, **args: object) -> tuple[int, bytes]:
+    def tool(self, name: str, /, **args: object) -> tuple[int, bytes]:
+        # the tool name positional-only: inputs named 'name' or 'project' pass through to the call
         spec = self.tools[name]
         if "actor" in spec.get("input_schema", {}).get("properties", {}):
             args["actor"] = ACTOR
@@ -158,7 +166,7 @@ class Script:
         self.answers.append(answer)
         return answer
 
-    def record(self, label: str, name: str, **args: object) -> tuple[int, bytes]:
+    def record(self, label: str, name: str, /, **args: object) -> tuple[int, bytes]:
         answer = self.tool(name, **args)
         self.recorded.append((label, len(self.answers) - 1))
         return answer
@@ -180,13 +188,14 @@ def run_running(script: Script) -> dict:
     P = ap[0]
     status, raw = script.tool("post_request", type="initiate", title="measure corr", project=F)
     assert admitted(status), f"post_request for {F} answered {status}: {raw!r}"
-    mid = first(raw, r"^msg-")
+    mid = message_id(raw)
+    assert mid is not None, f"the initiate post names no message_id: {raw!r}"
     status, raw = script.tool("fork_project", project=P, name=F, in_response_to=mid)
     assert admitted(status), f"fork_project {P} -> {F} answered {status}: {raw!r}"
     g0 = script.record("g0", "get_insights", project=F)
     post = script.record("correction post", "post_request", type="correction", title="measure corr fix", project=F)
-    cm = first(post[1], r"^msg-")
-    assert cm is not None, f"the correction post names no message: {post!r}"
+    cm = message_id(post[1])
+    assert cm is not None, f"the correction post names no message_id: {post!r}"
     status, spine_raw = script.tool("get_spine", project=F)
     assert status == 200, f"get_spine of {F} answered {status}: {spine_raw!r}"
     spine = decode(spine_raw)
