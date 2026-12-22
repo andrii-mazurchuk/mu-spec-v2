@@ -1,4 +1,4 @@
-"""mu_spec.actions: the eight person-only action handlers and the one action dispatch (T-575, T-653..T-655).
+"""mu_spec.actions: the eight person-only action handlers and the one action dispatch (T-747..T-751).
 
 bind_actions takes exactly the ACTIONS names and match_action reads an action route as (name,
 project); no tool module reaches the actions module and the start never reads runtime.ship; the
@@ -6,7 +6,9 @@ Ship presses are the Ship part's own, ratify and reject read the one SlicingFact
 handle_action answers only once its handler has returned.
 Through handle_action each writer action refuses in the running unit's check order with nothing
 written, set_labels stores as the running unit does, the cut's reason-form refusals are the ones
-the Ship part's take_cut raises, answered unchanged, and a failed store write escapes unchanged. Modules under test are imported
+the Ship part's take_cut raises, answered unchanged, and a failed store write escapes unchanged.
+Every press carries the actor the running unit records: the body's, else the node's header, else
+'unknown'; set_delegation stores it. Modules under test are imported
 inside the test, so a module not yet written fails only the tests that need it.
 """
 
@@ -288,12 +290,12 @@ def test_binding_and_isolation(tmp_path, monkeypatch):
     names = [spec.name for spec in ACTIONS]
 
     # 1. exactly the ACTIONS names bind; seven, a ninth, or one renamed raise
-    full = {n: (lambda rt, p, b: None) for n in names}
+    full = {n: (lambda rt, p, b, a: None) for n in names}
     assert set(bind_actions(full)) == set(names)
     with pytest.raises(RegistryError):
         bind_actions({n: f for n, f in full.items() if n != names[-1]})
     with pytest.raises(RegistryError):
-        bind_actions({**full, "extra": lambda rt, p, b: None})
+        bind_actions({**full, "extra": lambda rt, p, b, a: None})
     renamed = {("emit_ticket" if n == "emit_tickets" else n): f for n, f in full.items()}
     assert len(renamed) == 8
     with pytest.raises(RegistryError):
@@ -344,12 +346,12 @@ def test_binding_and_isolation(tmp_path, monkeypatch):
     sl = FakeSlicing()
     h = action_handlers(rt, sl)
     assert set(h) == set(names)
-    h["emit_tickets"](rt, "p", {"waves": 1})
+    h["emit_tickets"](rt, "p", {"waves": 1}, "ann")
     assert ship.ships == [("p", {"waves": 1})]
     assert ship.rollbacks == []
     for name in ("ratify", "reject"):
         before = len(sl.called("proposal_state"))
-        o = h[name](rt, "p", {})
+        o = h[name](rt, "p", {}, "ann")
         assert (o.status, plain(o.body)) == NOT_WAITING, name
         assert len(sl.called("proposal_state")) > before, f"{name} never read proposal_state from the slicing given"
 
@@ -362,7 +364,7 @@ def test_binding_and_isolation(tmp_path, monkeypatch):
     ev = threading.Event()
     answer = Outcome(200, {"ok": True})
 
-    def set_repo(runtime, project, body):
+    def set_repo(runtime, project, body, actor):
         ev.wait(HOLD_S)
         return answer
 
@@ -425,7 +427,6 @@ def test_check_orders(tmp_path, monkeypatch):
 
 def test_labels_and_cut_refusals(tmp_path, monkeypatch):
     from mu_spec.actions import action_handlers, bind_actions, handle_action
-
     from mu_spec.refusals import refuse
 
     def take_cut(state, at, note):
@@ -593,3 +594,87 @@ def test_failed_store_write_escapes(tmp_path, monkeypatch):
     o = act("set_repo", {"repo": "o/r"})
     assert o is not None and (o.status, plain(o.body)) == (200, {"project": "p", "repo": "o/r"})
     assert records() > n0
+
+
+def holds(value, text):
+    """Whether text is value, or a value at some depth of its mappings and sequences."""
+    if isinstance(value, str):
+        return value == text
+    if isinstance(value, collections.abc.Mapping):
+        return any(holds(v, text) for v in value.values())
+    if isinstance(value, collections.abc.Sequence):
+        return any(holds(v, text) for v in value)
+    return False
+
+
+def test_actor_rule(tmp_path, monkeypatch):
+    from mu_spec.actions import (
+        ACTION_ACTOR,
+        ACTOR_HEADER,
+        ACTOR_INPUT,
+        action_actor,
+        action_handlers,
+        bind_actions,
+        handle_action,
+    )
+    from mu_spec.declarations import ACTIONS
+    from mu_spec.writer import Outcome
+
+    # 1. the stripped body actor, else the header untrimmed, else the default
+    rows = [
+        (({"actor": " ann "}, None), "ann"),
+        (({"actor": "ann"}, " h "), "ann"),
+        (({"actor": "  "}, " h "), " h "),
+        (({"actor": 5}, " h "), " h "),
+        (({}, " h "), " h "),
+        (({}, None), "unknown"),
+        (({}, ""), "unknown"),
+    ]
+    for (body, x_actor), expected in rows:
+        assert action_actor(body, x_actor) == expected, (body, x_actor)
+    assert ACTION_ACTOR == "unknown"
+    assert ACTOR_INPUT == "actor"
+    assert ACTOR_HEADER == "X-Actor"
+
+    # 2. handle_action passes the handler the actor the rule gives
+    rec = []
+
+    def make(n):
+        def handler(rt, p, b, a):
+            rec.append((n, p, b, a))
+            return Outcome(200, {})
+
+        return handler
+
+    bound = bind_actions({spec.name: make(spec.name) for spec in ACTIONS})
+    runtime = object()
+    for spec in ACTIONS:
+        body = {"actor": " ann "}
+        handle_action(runtime, bound, spec.method, spec.path.replace("{project}", "p"), body, " h ")
+        name, project, passed, actor = rec[-1]
+        assert (name, project, actor) == (spec.name, "p", "ann"), spec
+        assert passed is body, spec
+    method, path = route_of("set_repo", "p")
+    handle_action(runtime, bound, method, path, {}, " h ")
+    assert rec[-1][3] == " h "
+    handle_action(runtime, bound, method, path, {})
+    assert rec[-1][3] == "unknown"
+
+    # 3. set_delegation stores the actor and records it
+    rt = runtime_over(tmp_path, monkeypatch, FakeShip(FakeFacts()))
+    create(rt, "p")
+    bound = bind_actions(action_handlers(rt, UnusedSlicing()))
+    method, path = route_of("set_delegation", "p")
+
+    def stored_actor():
+        return plain(rt.registry.writer("p").snapshot().doc)["delegation"]["actor"]
+
+    o = handle_action(rt, bound, method, path, {"enabled": True, "note": "go"})
+    assert o is not None and o.status == 200, o
+    assert stored_actor() == "unknown"
+    n0 = len(rt.store.read_log(project="p"))
+    o = handle_action(rt, bound, method, path, {"enabled": True, "note": "go"}, "node-7")
+    assert o is not None and o.status == 200, o
+    assert stored_actor() == "node-7"
+    later = rt.store.read_log(project="p")[n0:]
+    assert any(holds(plain(record.doc), "node-7") for record in later), later
