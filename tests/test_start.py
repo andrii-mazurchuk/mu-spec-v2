@@ -79,11 +79,10 @@ class Fake:
 
 
 def test_start_sequence_order(capsys):
+    import mu_spec.outside
     from mu_spec.declarations import RegistryError
     from mu_spec.registry import StartRefused
     from mu_spec.start import START_FAIL, main
-
-    import mu_spec.outside
 
     p = free_port()
     rt = str(pathlib.Path("state") / "projects")
@@ -192,7 +191,7 @@ def test_start_as_process(tmp_path):
     base = _base_env()
 
     def rt(env):
-        return load_config(env, str(work))[0].root_text
+        return load_config(env, work)[0].root_text
 
     def start(env):
         # started as the unit is started; the package alone has no __main__ module
