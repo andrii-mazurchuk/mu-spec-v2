@@ -20,6 +20,7 @@ Every test of those files that does not pass is listed with the first line of it
 """
 import ast
 import collections
+import json
 import os
 import subprocess
 import sys
@@ -104,11 +105,24 @@ def per_file(redefined, head_dir, check):
     return found
 
 
-def main(base_dir, head_dir, redefined=()):
+def save(res, path):
+    """One pass's results, so base and head can run as parallel jobs and be compared after."""
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(res, f)
+
+
+def load(path):
+    with open(path, encoding="utf-8") as f:
+        return {t: (tuple(r) if r else None) for t, r in json.load(f).items()}
+
+
+def main(base_dir, head_dir, redefined=(), base_res=None, head_res=None):
+    """base_res/head_res: results already taken (the parallel jobs); else both suites run here."""
     dup = per_file(redefined, head_dir, rebound)
     early = per_file(redefined, head_dir, lambda src: unbuilt_imports(src, head_dir))
-    head = results(head_dir)
-    broke, redef, fixed = compare(passing(results(base_dir)), passing(head), redefined)
+    head = head_res if head_res is not None else results(head_dir)
+    base = base_res if base_res is not None else results(base_dir)
+    broke, redef, fixed = compare(passing(base), passing(head), redefined)
     mine = {t: r for t, r in head.items() if r and in_files(t, redefined)}
     # tests/acceptance needs the old install and a store copy (S-484): CI has neither by design, forge's
     # acceptance gate runs them locally, so their setup error here is no fixture fault
@@ -149,6 +163,14 @@ if __name__ == "__main__":
         assert wrong_reason(("error", 'failed on setup with "TypeError: build_cell() missing mission"'))
         assert not wrong_reason(("error", "failed on setup with \"ModuleNotFoundError: No module named 'mu_spec.x'\""))
         assert not wrong_reason(("failure", "AssertionError: assert 1 == 2"))
+        saved = os.path.join(tempfile.mkdtemp(), "r.json")   # results survive the trip between jobs
+        save({"tests.test_x::a": None, "tests.test_x::b": ("failure", "assert 1 == 2")}, saved)
+        assert load(saved) == {"tests.test_x::a": None, "tests.test_x::b": ("failure", "assert 1 == 2")}
         print("ratchet: all checks pass")
         sys.exit(0)
+    if sys.argv[1] == "--results":           # --results <dir> <out.json>: one pass, saved
+        save(results(sys.argv[2]), sys.argv[3])
+        sys.exit(0)
+    if sys.argv[1] == "--compare":           # --compare <base.json> <head.json> <head_dir> [redefined ...]
+        sys.exit(main(None, sys.argv[4], sys.argv[5:], load(sys.argv[2]), load(sys.argv[3])))
     sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3:]))
