@@ -312,7 +312,7 @@ def test_digest_follows_held_state(github):
     done = subprocess.run([sys.executable, "-s", "-c", child], check=False, cwd=here, env=env,
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == script_digest(base), (done.stdout, done.stderr)
+    assert done.stdout == script_digest(base) + "\n", (done.stdout, done.stderr)
 
     # 9. A value outside JSON's types or a non-finite float raises as json.dumps raises it.
     with pytest.raises(TypeError):
@@ -324,12 +324,16 @@ def test_digest_follows_held_state(github):
 
 
 # A fake unit's start module: nothing at import; under its __main__ block it writes its name, argv,
-# environment and working directory and how each name resolved, then serves GET /health on the
-# healthy port (or never answers it).
+# environment and working directory, then resolves each name and adds how it resolved, then serves
+# GET /health on the healthy port (or never answers it).
 _FAKE_MAIN = """\
 import json, os, socket, sys, time
 
 if __name__ == '__main__':
+    report = {{'name': __name__, 'args': sys.argv[1:], 'argv': sys.orig_argv,
+               'cwd': os.getcwd(), 'env': dict(os.environ)}}
+    with open({dump!r}, 'w') as f:
+        f.write(json.dumps(report))
     looked = {{}}
     for name in {names!r}:
         try:
@@ -338,8 +342,7 @@ if __name__ == '__main__':
         except socket.gaierror:
             looked[name] = 'gaierror'
     with open({dump!r}, 'w') as f:
-        f.write(json.dumps({{'name': __name__, 'args': sys.argv[1:], 'argv': sys.orig_argv,
-                            'cwd': os.getcwd(), 'env': dict(os.environ), 'looked': looked}}))
+        f.write(json.dumps({{**report, 'looked': looked}}))
     if not {serve!r}:
         time.sleep(30)
         sys.exit(0)
@@ -371,9 +374,13 @@ def _fake_install(root, main):
     return root
 
 
-def _env_of(env):
-    """A started program's environment less Windows' per-drive '=' names."""
-    return {k: v for k, v in env.items() if not k.startswith("=")}
+def _env_of(env, expected):
+    """A started program's environment less the LC_CTYPE PEP 538 locale coercion may add off win32."""
+    env = dict(env)
+    if sys.platform != "win32" and "LC_CTYPE" not in expected and "LC_ALL" not in expected:
+        coerced = env.pop("LC_CTYPE", None)
+        assert coerced in (None, "C.UTF-8", "C.utf8", "UTF-8"), coerced
+    return env
 
 
 def test_launch_environment_and_foreign_names(tmp_path, monkeypatch):
@@ -424,7 +431,7 @@ def test_launch_environment_and_foreign_names(tmp_path, monkeypatch):
         expected = start_env(cmd, LAUNCH_VARIANT, root, own_env)
         started = launch(cmd, root, own_env, standin, token=True)
         first = json.loads(foreign_dump.read_text())
-        env = _env_of(first["env"])
+        env = _env_of(first["env"], expected)
         assert first["name"] == "__main__"
         assert first["args"] == [], first["args"]
         assert first["argv"] == [sys.executable, "-s", "-c", SHIP_BOOTSTRAP, str(standin.port),
@@ -443,7 +450,7 @@ def test_launch_environment_and_foreign_names(tmp_path, monkeypatch):
         stop(started)
         started = launch(UnitCommand("rebuilt", foreign, 7), root, own_env, standin, token=True)
         seeded = json.loads(foreign_dump.read_text())
-        seeded_env = _env_of(seeded["env"])
+        seeded_env = _env_of(seeded["env"], expected)
         assert seeded_env["PYTHONHASHSEED"] == "7"
         assert {k: v for k, v in seeded_env.items() if k != "PYTHONHASHSEED"} == \
             {k: v for k, v in env.items() if k != "PYTHONHASHSEED"}
@@ -453,7 +460,7 @@ def test_launch_environment_and_foreign_names(tmp_path, monkeypatch):
         # 3. token=False removes the token variable and nothing else.
         stop(started)
         started = launch(cmd, root, own_env, standin, token=False)
-        tokenless = _env_of(json.loads(foreign_dump.read_text())["env"])
+        tokenless = _env_of(json.loads(foreign_dump.read_text())["env"], expected)
         assert TOKEN_VARIABLE not in tokenless
         assert tokenless == {k: v for k, v in env.items() if k != TOKEN_VARIABLE}
 
