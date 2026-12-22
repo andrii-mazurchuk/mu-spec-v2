@@ -1,4 +1,4 @@
-"""dashboard/src/page.ts: the page's wiring of a Ship run in a framed page, in headless Chromium (T-175, S-256).
+"""dashboard/src/page.ts: the page's wiring of a Ship run in a framed page, in headless Chromium (T-704, S-593).
 
 The rebuilt unit (this repository) is started through the Ship check's launch on a restored copy and
 seeded through its own tools and action routes: project "p" with one cut and repository "a/b", so a Ship
@@ -26,6 +26,7 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -132,8 +133,10 @@ def tool_route(base, tool):
 
 
 def call(base, tool, args):
-    """Call one tool with args sent as a JSON object; every seeding call must answer 2xx."""
+    """Call one tool with args sent as a JSON object, its path's {name} parameters filled from args;
+    every seeding call must answer 2xx."""
     method, route = tool_route(base, tool)
+    route = re.sub(r"\{(\w+)\}", lambda m: urllib.parse.quote(str(args[m.group(1)]), safe=""), route)
     status, raw, _ = http_request(base, method, route, json.dumps(args).encode("utf-8"))
     assert 200 <= status < 300, f"{tool} {args!r} answered {status}: {raw!r}"
     return decode(raw)
@@ -147,14 +150,10 @@ def act(base, path, body):
 
 
 def request_id(body):
-    if isinstance(body, dict):
-        for field in ("request_id", "id"):
-            if field in body:
-                return body[field]
-        created = body.get("created")
-        if isinstance(created, list) and len(created) == 1:
-            return created[0]
-    raise AssertionError(f"post_request answer names no request id: {body!r}")
+    """The new request's id: post_request answers it under 'message_id' and no other key."""
+    if isinstance(body, dict) and "message_id" in body:
+        return body["message_id"]
+    raise AssertionError(f"post_request answer names no 'message_id': {body!r}")
 
 
 def created_id(body):
@@ -177,15 +176,16 @@ def seed_entries(base, project):
 
 
 def seed_p(base, routes):
-    """p: I, B, A, S, a module implementing S, a ratified proposal, its cut and repository a/b."""
+    """p: I, B, a ratified proposal slicing B as "core", A and S in that slice, a module implementing S,
+    its cut and repository a/b."""
     rid, parent = seed_entries(base, "p")
+    call(base, "submit_proposal", {"project": "p", "proposal": {"core": [parent]}, "note": "first", "actor": ACTOR})
+    act(base, routes["ratify"]["p"], {})
     for layer in ("A", "S"):
         entry = {"layer": layer, "title": f"p {layer}", "body": f"the {layer} entry of p", "derives_from": [parent]}
         parent = created_id(call(base, "submit_amendment", {
-            "project": "p", "in_response_to": rid, "actor": ACTOR, "entries": [entry]}))
+            "project": "p", "in_response_to": rid, "actor": ACTOR, "slice": "core", "entries": [entry]}))
     call(base, "declare_module", {"project": "p", "path": "src/core.py", "implements": [parent], "actor": ACTOR})
-    call(base, "submit_proposal", {"project": "p", "proposal": {"core": [parent]}, "note": "first", "actor": ACTOR})
-    act(base, routes["ratify"]["p"], {})
     act(base, routes["cut_units"]["p"], {})
     act(base, routes["set_repo"]["p"], {"repo": "a/b"})
 
@@ -323,12 +323,12 @@ class Proxy:
 
 
 def test_ship_press_wiring(tmp_path):
-    from mu_spec.server import PAGE_ROUTE
     from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import sync_playwright
+
+    from mu_spec.server import PAGE_ROUTE
     from shipcheck.launch import launch
     from shipcheck.standin import Script, StandIn
-
     from startcheck.runner import REACH_HOST, UnitCommand, restore, stop
 
     store = tmp_path / "pristine_store"

@@ -1,4 +1,4 @@
-"""dashboard/src/page.ts: start's wiring in headless Chromium, with a fake WireActions (T-176, T-493, S-511).
+"""dashboard/src/page.ts: start's wiring in headless Chromium, with a fake WireActions (T-176, T-493, S-593).
 
 A harness entry, written and built with bun into the test's scratch folder, replaces window.fetch with a
 stub that records each call and holds it until the test answers it, then calls start once with a fake
