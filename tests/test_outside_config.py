@@ -21,7 +21,10 @@ import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 REFERENCE_VAR = "MU_SPEC_REFERENCE_INSTALL"
+DEFAULT_PORT = 9006
 START_WINDOW_S = 10.0
+# how long a stopped unit may hold its port before the next start judges it again
+FREE_WINDOW_S = 10.0
 STOP_WINDOW_S = 15.0
 POLL_S = 0.1
 # what the interpreter itself needs to run on the host; the same for both units
@@ -36,7 +39,25 @@ def reference_install() -> str:
 
 
 def port_is_free(port: int) -> bool:
+    """The port rule: a connect to 127.0.0.1:port is refused and a bind of it succeeds.
+
+    The bind sets SO_REUSEADDR first on POSIX, as http.server does, so a port a stopped unit left in
+    TIME_WAIT counts as free there; Windows takes no option, where SO_REUSEADDR would share a port.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        # Windows retries a refused loopback connect for about 2 s before reporting it
+        s.settimeout(10)
+        try:
+            s.connect(("127.0.0.1", port))
+        except ConnectionRefusedError:
+            pass
+        except OSError:
+            return False
+        else:
+            return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))
         except OSError:
@@ -45,13 +66,17 @@ def port_is_free(port: int) -> bool:
 
 
 def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A port free by the port rule, 1024 < P < 65536 and P != 9006; never a fixed port."""
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if 1024 < port < 65536 and port != DEFAULT_PORT and port_is_free(port):
+            return port
 
 
 def wait_port_free(port: int) -> None:
-    deadline = time.monotonic() + STOP_WINDOW_S
+    deadline = time.monotonic() + FREE_WINDOW_S
     while not port_is_free(port):
         if time.monotonic() > deadline:
             pytest.fail(f"port {port} is not free before a start")
@@ -107,7 +132,8 @@ def test_absent_empty_relative_and_token(tmp_path, monkeypatch):
 
     c = tmp_path / "cwd"
     c.mkdir()
-    p0 = "9100"
+    P = free_port()
+    p0 = str(P)
     N = ENV_NAMES
 
     def rt(t):
@@ -119,7 +145,7 @@ def test_absent_empty_relative_and_token(tmp_path, monkeypatch):
     assert cfg.root == c / "state" / "projects"
     assert cfg.root_text == rt("state")
     assert cfg.host == "127.0.0.1"
-    assert cfg.port == 9100
+    assert cfg.port == P
     assert cfg.prompts_dir == c / "prompts"
     assert cfg.git_sha is None
     assert cfg.github_token is None
@@ -178,16 +204,16 @@ def test_absent_empty_relative_and_token(tmp_path, monkeypatch):
             assert "secret-T0K3N" not in str(getattr(problem, field.name)), field.name
 
     # 7. the running and rebuilt units, started in c, report the same store_root in their counts
-    port = int(p0) if port_is_free(int(p0)) else free_port()
-    step1 = {N["port"]: str(port)}
+    step1 = {N["port"]: p0}
     step2 = {name: "" for name in N.values()}
-    step2[N["port"]] = str(port)
+    step2[N["port"]] = p0
     running_root = reference_install()
     rebuilt_root = str(REPO_ROOT)
     for env in (step1, step2):
         roots = []
         for root in (running_root, rebuilt_root):
-            wait_port_free(port)
+            # P judged again before each start, a stopped unit given up to 10 s to let it go
+            wait_port_free(P)
             empty_folder(c)
-            roots.append(stats_store_root(root, env, c, port))
+            roots.append(stats_store_root(root, env, c, P))
         assert roots[1] == roots[0], env
