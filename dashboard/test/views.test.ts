@@ -1,4 +1,4 @@
-// The page's one drawing function (S-592): T-600's first step, that shownRun takes the Ship run from
+// The page's one drawing function (S-592): T-706's first step, that shownRun takes the Ship run from
 // the latest progress answer when one holds a run, together with that answer itself, else from the
 // screen read's run part with no elapsed time, current and no progress, and is null when the page
 // holds neither. The drawing itself is judged in headless Chromium by tests/dash/test_views_draw.py
