@@ -72,6 +72,17 @@ def admitted(status: int) -> bool:
     return 200 <= status < 300
 
 
+def dry_run_admitted(status: int, raw: bytes) -> bool:
+    # a dry run answers 200 either way; a refused one says "admitted": false in its body
+    if not admitted(status):
+        return False
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return True
+    return not (isinstance(doc, dict) and doc.get("admitted") is False)
+
+
 def query_text(value: object) -> str:
     return json.dumps(value) if isinstance(value, (list, dict)) else str(value)
 
@@ -214,7 +225,7 @@ def run_running(script: Script) -> dict:
         if not formed:
             continue
         status, raw = script.tool("submit_amendment", project=F, in_response_to=cm, dry_run=True, **args)
-        if admitted(status):
+        if dry_run_admitted(status, raw):
             chosen = letter
             break
     assert chosen is not None, "no candidate amendment's dry run was admitted on the running unit"
