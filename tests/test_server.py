@@ -1,12 +1,13 @@
-"""mu_spec.server: the request server and its one fixed route order (S-673).
+"""mu_spec.server: the request server and its one fixed route order (S-695).
 
-T-686 pins route's order: both dashboard reads take the raw bytes before today's body parse, the
+T-753 pins route's order: both dashboard reads take the raw bytes before today's body parse, the
 contract sees the stripped path, actions are tried before tools, a close is the Reply of nothing, an
 unrouted POST is logged even when the log cannot be written, and counts_for hands the contract the read
-for the route asked. T-687 pins serve: two requests on one kept-alive connection, a screen read answered
-while an action on another connection still waits, and a close that reaches the client with no status
-line. T-688 pins, over a real listener, the split of the two count routes, a raw Outcome sent as its own
-bytes and content type, and an exception escaping an action or a tool sent as a closed connection.
+for the route asked. T-754 pins serve: two requests on one kept-alive connection, a screen read answered
+while an action on another connection still waits, a close that reaches the client with no status
+line, and the request's X-Actor handed to route_action in any header case. T-755 pins, over a real
+listener, the split of the two count routes, a raw Outcome sent as its own bytes and content type, and
+an exception escaping an action or a tool sent as a closed connection.
 Modules under test are imported inside the test, so a module not yet written fails only the tests that
 need it. Nothing is imported from mu_spec.main, mu_spec.counts or mu_spec.slicing: the two count reads
 and the slicing facts are this file's own fakes.
@@ -318,15 +319,18 @@ def test_serve_threads_and_close(tmp_path, monkeypatch):
 
     served = make_served(tmp_path, monkeypatch).served
     release = threading.Event()
-    real_route_action = server.route_action
+    actors = []
 
-    def route_action(*args, **kwargs):
-        path = argument(real_route_action, "path", args, kwargs)
+    def route_action(runtime, bound, stamps, published, marker, method, path, body, received_at, monotonic,
+                     x_actor=None):
         if path == "/project/p/hold":
             release.wait(10)
             return Outcome(200, {"ok": True})
         if path == "/project/p/close":
             return CLOSE
+        if path == "/project/p/who":
+            actors.append(x_actor)
+            return Outcome(200, {})
         return NO_MATCH
 
     monkeypatch.setattr(server, "route_action", route_action)
@@ -387,6 +391,15 @@ def test_serve_threads_and_close(tmp_path, monkeypatch):
         d.request("POST", "/project/p/close", body=b"{}")
         with pytest.raises(NO_STATUS):
             d.getresponse()
+
+        # 4. the request's X-Actor reaches route_action in any header case, and None when absent
+        for headers in ({"x-actor": "bob"}, {"X-ACTOR": "bob"}, {}):
+            e = connect()
+            e.request("POST", "/project/p/who", body=b"{}", headers=headers)
+            re = e.getresponse()
+            assert re.status == 200
+            re.read()
+        assert actors == ["bob", "bob", None]
     finally:
         release.set()
         for conn in connections:
