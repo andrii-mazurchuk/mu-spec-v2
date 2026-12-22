@@ -1,21 +1,165 @@
-"""Project logs held beside the manifest, and append_lines as one durable, single-write append (T-524).
+"""Project logs held beside the manifest, and append_lines as one durable, single-write append (T-721).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. Manifests and log
 lines are encoded in process by the rebuilt codec; lines are asserted by their raw bytes and docs,
-never by the value of n. The write interception is tests/test_store_log.py's. Modules under test are
-imported inside the test, so a module not yet written fails only the tests that need it.
+never by the value of n. Modules under test are imported inside the test, so a module not yet written
+fails only the tests that need it.
+
+The write counter is this module's own (it imports no other test module): it wraps builtins.open,
+io.open, os.open and os.write for the watched paths, an open of a watched path starting one append and
+each write call made through it counted; check_coverage proves every route on a scratch file first.
 """
 
 import builtins
 import collections
 import io
 import os
+import pathlib
 
 import pytest
 
 T0 = 10**18
 X = {"seq": 2, "units": ["a"]}
 Y = {"seq": 3, "units": ["b"]}
+
+
+def _key(arg):
+    """The normalised path text arg names, or None when it names no path (a descriptor)."""
+    if isinstance(arg, (str, bytes, os.PathLike)):
+        return os.path.normcase(os.path.abspath(os.fsdecode(os.fspath(arg))))
+    return None
+
+
+class Append:
+    """One open of a watched path, and the write calls made through it."""
+
+    def __init__(self, path):
+        self.path = path
+        self.writes = 0
+
+    def __repr__(self):
+        return f"Append({self.path!r}, writes={self.writes})"
+
+
+class _Counted:
+    """A file object opened on a watched path; each write call is one counted write of its append."""
+
+    def __init__(self, f, ic, append):
+        self._f, self._ic, self._append = f, ic, append
+
+    def write(self, data):
+        self._ic.count(self._append)
+        return self._f.write(data)
+
+    def writelines(self, lines):
+        self._ic.count(self._append)
+        return self._f.writelines(lines)
+
+    def __enter__(self):
+        self._f.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._f.__exit__(*exc)
+
+    def __getattr__(self, name):
+        return getattr(self._f, name)
+
+
+class Counter:
+    """Every append started on the watched paths, in order; hook runs before each counted write."""
+
+    def __init__(self, paths, hook):
+        self.targets = {_key(p) for p in paths}
+        self.hook = hook
+        self.appends = []
+        self.fds = {}
+
+    def start(self, path):
+        a = Append(_key(path))
+        self.appends.append(a)
+        return a
+
+    def count(self, append):
+        if self.hook is not None:
+            self.hook(append)
+        append.writes += 1
+
+    def on(self, path):
+        return [a for a in self.appends if a.path == _key(path)]
+
+
+def interception(m, *paths, hook=None):
+    """Wrap builtins.open, io.open, os.open and os.write so writes to paths are counted."""
+    ic = Counter(paths, hook)
+    real_open, real_os_open, real_write, real_close = io.open, os.open, os.write, os.close
+
+    def w_open(file, *args, **kwargs):
+        if isinstance(file, int) and file in ic.fds:  # os.fdopen of a watched descriptor
+            return _Counted(real_open(file, *args, **kwargs), ic, ic.fds.pop(file))
+        if _key(file) in ic.targets:
+            return _Counted(real_open(file, *args, **kwargs), ic, ic.start(file))
+        return real_open(file, *args, **kwargs)
+
+    def w_os_open(path, *args, **kwargs):
+        fd = real_os_open(path, *args, **kwargs)
+        if _key(path) in ic.targets:
+            ic.fds[fd] = ic.start(path)
+        return fd
+
+    def w_write(fd, data):
+        if fd in ic.fds:
+            ic.count(ic.fds[fd])
+        return real_write(fd, data)
+
+    def w_close(fd):
+        ic.fds.pop(fd, None)
+        return real_close(fd)
+
+    m.setattr(builtins, "open", w_open)
+    m.setattr(io, "open", w_open)
+    m.setattr(os, "open", w_os_open)
+    m.setattr(os, "write", w_write)
+    m.setattr(os, "close", w_close)
+    return ic
+
+
+def check_coverage(ic, scratch):
+    """Each open route on scratch (watched by ic) registers exactly one append and one counted write."""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+
+    def by_os_write():
+        fd = os.open(scratch, flags)
+        try:
+            os.write(fd, b"a")
+        finally:
+            os.close(fd)
+
+    def by_fdopen():
+        with os.fdopen(os.open(scratch, flags), "ab") as f:
+            f.write(b"a")
+
+    def by(opener):
+        def go():
+            with opener() as f:
+                f.write(b"a")
+        return go
+
+    routes = {
+        "pathlib.Path.open": by(lambda: pathlib.Path(scratch).open("ab")),  # noqa: SIM115
+        "builtins.open": by(lambda: builtins.open(scratch, "ab")),  # noqa: SIM115
+        "io.open": by(lambda: io.open(scratch, "ab")),  # noqa: SIM115, UP020
+        "os.fdopen(os.open)": by_fdopen,
+        "os.write(os.open)": by_os_write,
+    }
+    for route, go in routes.items():
+        before = len(ic.on(scratch))
+        writes = sum(a.writes for a in ic.on(scratch))
+        go()
+        made = ic.on(scratch)[before:]
+        counted = sum(a.writes for a in ic.on(scratch)) - writes
+        if len(made) != 1 or counted != 1:
+            pytest.fail(f"the write counter misses route {route}: {len(made)} appends, {counted} counted writes")
 
 
 def pdoc(n):
@@ -51,12 +195,8 @@ def test_project_logs_held_and_appended(tmp_path, monkeypatch):
         record_path,
         thaw_value,
     )
-    from mu_spec.store import MANIFEST_NAME, ProjectAbsent, Store
-
-    # the module pytest itself loaded from tests/ (no package files there), so one copy of the helper
-    from test_store_log import check_coverage, interception
-
     from mu_spec.outside import load_config
+    from mu_spec.store import MANIFEST_NAME, ProjectAbsent, Store
 
     D = tmp_path / "state"
     c = load_config({"HOLONIC_STATE_DIR": str(D), "MU_SPEC_PORT": "9100"}, tmp_path)[0]
