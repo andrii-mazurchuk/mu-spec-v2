@@ -186,9 +186,21 @@ def _pristine(tmp_path):
     return str(root), str(ps), str(pp)
 
 
-def _env_of(env):
-    """A started program's environment less Windows' per-drive '=' names."""
-    return {k: v for k, v in env.items() if not k.startswith("=")}
+# The LC_CTYPE values PEP 538 locale coercion adds under the C or POSIX locale (as on Linux).
+_COERCED_LC_CTYPE = ("C.UTF-8", "C.utf8", "UTF-8")
+
+
+def _coerced(name, value, expected):
+    """Whether (name, value) is a locale coercion the interpreter added to an env lacking LC_CTYPE."""
+    return name == "LC_CTYPE" and "LC_CTYPE" not in expected and value in _COERCED_LC_CTYPE
+
+
+def _env_of(env, expected):
+    """A started program's environment less Windows' per-drive '=' names and, when expected holds
+    no LC_CTYPE, a coerced LC_CTYPE."""
+    return {
+        k: v for k, v in env.items() if not k.startswith("=") and not _coerced(k, v, expected)
+    }
 
 
 def test_runner_outcomes(tmp_path, monkeypatch):
@@ -245,7 +257,7 @@ def test_runner_outcomes(tmp_path, monkeypatch):
         if sys.platform == "win32":
             assert expected["SYSTEMROOT"] == os.environ["SYSTEMROOT"]
         assert "X_STRAY" not in expected and "PYTHONPATH" not in expected
-        assert _env_of(d["env"]) == expected
+        assert _env_of(d["env"], expected) == expected
         assert d["isolated"] == 0
         assert d["no_user_site"] == 1
         assert d["hash_randomization"] == 0
@@ -503,8 +515,9 @@ def test_runner_launcher(tmp_path):
     assert len(rec.ready_args) == 1 and 0 < rec.ready_args[0] <= 15.0, rec.ready_args
     assert rec.done_calls == 1
     assert s.prepared is rec.returned[0]
-    expected = sorted((start_env(cmd, "hhhhhh", root, own) | {"X_CHECK": "1"}).items())
-    assert json.loads(dump.read_text()) == [list(pair) for pair in expected]
+    e = start_env(cmd, "hhhhhh", root, own) | {"X_CHECK": "1"}
+    pairs = [pair for pair in json.loads(dump.read_text()) if not _coerced(*pair, e)]
+    assert pairs == [list(pair) for pair in sorted(e.items())]
 
     rec = Rec(p_zero)
     s = launch(rec)
