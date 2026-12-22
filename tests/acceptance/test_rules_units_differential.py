@@ -1,4 +1,4 @@
-"""Work-unit reads and two cuts answer as the running unit's work-unit engine does (T-640).
+"""Work-unit reads and two cuts answer as the running unit's work-unit engine does (T-719).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
@@ -173,7 +173,10 @@ class Script:
         self.answers.append(answer)
         return answer
 
-    def tool(self, name: str, project: str, **args: object) -> tuple:
+    def tool(self, name, /, **inputs: object) -> tuple:
+        # the tool name is positional-only, so inputs named 'name' or 'project' pass through
+        args = dict(inputs)
+        project = str(args.get("project", ""))
         spec = self.tools[name]
         if "actor" in spec.get("input_schema", {}).get("properties", {}):
             args["actor"] = ACTOR
@@ -194,26 +197,27 @@ class Script:
 
     def reads(self, p: str) -> tuple:
         """get_units, list_cuts, get_plan, then get_work_unit of every live unit's key and first entry."""
-        units = self.tool("get_units", p, project=p)
-        self.tool("list_cuts", p, project=p)
-        self.tool("get_plan", p, project=p)
+        units = self.tool("get_units", project=p)
+        self.tool("list_cuts", project=p)
+        self.tool("get_plan", project=p)
         for o in live_list(units[1]) if units != NO_ANSWER else []:
             if not isinstance(o, dict) or not isinstance(o.get("key"), str):
                 continue
-            self.tool("get_work_unit", p, project=p, **{self.wu: o["key"]})
+            self.tool("get_work_unit", project=p, **{self.wu: o["key"]})
             entries = o.get("entries")
             if isinstance(entries, list) and entries and isinstance(entries[0], str):
-                self.tool("get_work_unit", p, project=p, **{self.wu: entries[0]})
+                self.tool("get_work_unit", project=p, **{self.wu: entries[0]})
         return units
 
     def request(self, title: str, project: str) -> str:
-        answer = self.tool("post_request", project, type="initiate", title=title, project=project)
-        mid = next((s for s in strings(decode(answer[1])) if s.startswith("msg-")), None) if ok(answer) else None
-        assert mid is not None, f"post_request for {project!r} names no request: {answer!r}"
+        answer = self.tool("post_request", type="initiate", title=title, project=project)
+        doc = decode(answer[1]) if ok(answer) else None
+        mid = doc.get("message_id") if isinstance(doc, dict) else None
+        assert isinstance(mid, str), f"post_request for {project!r} answers no 'message_id': {answer!r}"
         return mid
 
     def first_s(self, project: str) -> str | None:
-        answer = self.tool("get_spine", project, project=project)
+        answer = self.tool("get_spine", project=project)
         doc = decode(answer[1]) if answer != NO_ANSWER else None
         return next((s for s in strings(doc) if S_ID.match(s)), None)
 
@@ -254,7 +258,7 @@ def test_unit_reads_and_cuts_match_running_unit(request, tmp_path, record_proper
         # the acceptance projects, from the running unit's list, taken once
         unit = started("running")
         try:
-            status, raw = Script(call, fill, unit.port, route).tool("list_projects", "")
+            status, raw = Script(call, fill, unit.port, route).tool("list_projects")
         finally:
             stop(unit)
         assert status == 200, f"list_projects answered {status}: {raw!r}"
@@ -269,12 +273,12 @@ def test_unit_reads_and_cuts_match_running_unit(request, tmp_path, record_proper
             try:
                 s = Script(call, fill, unit.port, route)
                 mid = s.request("units diff2 probe", PROBE)
-                if not ok(s.tool("fork_project", PROBE, project=candidate, name=PROBE, in_response_to=mid)):
+                if not ok(s.tool("fork_project", project=candidate, name=PROBE, in_response_to=mid)):
                     continue
                 first = s.first_s(PROBE)
                 if first is None:
                     continue
-                if not ok(s.tool("declare_module", PROBE, project=PROBE, path=PROBE_MODULE, implements=[first])):
+                if not ok(s.tool("declare_module", project=PROBE, path=PROBE_MODULE, implements=[first])):
                     continue
                 if ok(s.cut(PROBE)):
                     P = candidate
@@ -297,10 +301,10 @@ def test_unit_reads_and_cuts_match_running_unit(request, tmp_path, record_proper
                 s = Script(call, fill, unit.port, route)
                 units_of = {p: s.reads(p) for p in projects}
                 mid = s.request("units diff2", FORK)
-                s.tool("fork_project", FORK, project=P, name=FORK, in_response_to=mid)
+                s.tool("fork_project", project=P, name=FORK, in_response_to=mid)
                 s.reads(FORK)
                 paths0 = set(files_under(PL / FORK))
-                s.tool("declare_module", FORK, project=FORK, path=MODULE, implements=[s.first_s(FORK)])
+                s.tool("declare_module", project=FORK, path=MODULE, implements=[s.first_s(FORK)])
                 c1 = s.cut(FORK)
                 after_c1 = s.reads(FORK)
                 c2 = s.cut(FORK)
