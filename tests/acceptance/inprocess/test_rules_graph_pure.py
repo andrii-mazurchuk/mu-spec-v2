@@ -1,25 +1,28 @@
-"""The graph engine's functions are pure over every project of a restored acceptance copy (T-628).
+"""The graph engine's functions are pure over every project of a restored acceptance copy (T-739).
 
-An in-process check over the stored copy (S-519's second kind): it runs only the rebuilt package, in
+An in-process check over the stored copy (S-655's second kind): it runs only the rebuilt package, in
 the test process, which the subtree's rebuilt_package fixture checks is imported from the rebuilt
 install. It launches no unit, never calls call or compare_reads and imports nothing of the start
 check: the working copy is made with shutil.copytree. Each project's record is read through the
 rebuilt Store; from then until its steps end every way of opening, listing or statting a file is
 patched to raise, so an engine function that reads anything but its arguments fails. Every function is
 called twice on the same arguments, and must answer alike and leave its arguments, the record and
-every stored file as they were. Modules under test are imported inside the test, so a module not yet
-written fails only the tests that need it.
+every stored file as they were. Identifiers are compared by letter and number, so 'B-11' and 'B·11'
+are one identifier. Modules under test are imported inside the test, so a module not yet written fails
+only the tests that need it.
 """
 
 import builtins
 import io
 import os
+import re
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
 PATCHED = ((builtins, "open"), (io, "open"), (os, "open"), (os, "listdir"), (os, "scandir"), (os, "stat"))
 SPLIT = "pure-split"
+IDENT = re.compile(r"^([IBAST])[-·](\d+)$")
 
 
 def plain(value: object) -> object:
@@ -29,6 +32,23 @@ def plain(value: object) -> object:
     if isinstance(value, (list, tuple)):
         return [plain(v) for v in value]
     return value
+
+
+def ident(s: object) -> object:
+    """An identifier as (letter, number), whichever separator it is written with; anything else as it is."""
+    match = IDENT.match(s) if isinstance(s, str) else None
+    return (match.group(1), int(match.group(2))) if match else s
+
+
+def canon(value: object) -> object:
+    """plain(value) with every string, key or value, read as an identifier where it is one."""
+    def walk(x: object) -> object:
+        if isinstance(x, dict):
+            return {ident(k): walk(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [walk(v) for v in x]
+        return ident(x)
+    return walk(plain(value))
 
 
 def pv(view) -> dict:
@@ -59,6 +79,7 @@ class FakeGitHub:
 
 
 def test_engine_pure_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypatch):
+    from mu_spec.registry import build_runtime
     from mu_spec.rules.graph import (
         Graph,
         GraphView,
@@ -75,8 +96,6 @@ def test_engine_pure_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypat
         waves,
         with_entries,
     )
-
-    from mu_spec.registry import build_runtime
 
     # Arrange: the copy and the runtime over it
     W = tmp_path / "work"
@@ -144,11 +163,11 @@ def test_engine_pure_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypat
 
             # 5. an empty map repoints nothing
             mods, rep = twice(repoint_modules, v.modules, {})
-            assert plain(mods) == plain(v.modules), p
+            assert canon(mods) == canon(v.modules), p
             assert rep == [], (p, rep)
 
             # 6. no entry added leaves the view as it was
-            assert pv(twice(with_entries, v, [], None)) == s0, p
+            assert canon(pv(twice(with_entries, v, [], None))) == canon(s0), p
 
             # 7. one entry added, into the first slice when there is one
             e = {"id": "B-999999", "layer": "B", "title": "pure", "derives_from": [], "depends_on": []}
@@ -156,7 +175,7 @@ def test_engine_pure_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypat
             w = twice(with_entries, v, [e], s)
             assert len(w.entries) == len(v.entries) + 1, p
             if s is not None:
-                assert list(w.slices[s]).count("B-999999") == 1, (p, s, plain(w.slices[s]))
+                assert [ident(y) for y in w.slices[s]].count(("B", 999999)) == 1, (p, s, plain(w.slices[s]))
             assert e == {"id": "B-999999", "layer": "B", "title": "pure", "derives_from": [], "depends_on": []}, e
 
             # 8. a split moves its member
@@ -165,8 +184,8 @@ def test_engine_pure_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypat
                 with_pair += 1
                 member = v.slices[t][0]
                 sv = twice(split_view, v, t, SPLIT, [member])
-                assert member in sv.slices[SPLIT], (p, t, plain(sv.slices))
-                assert member not in sv.slices[t], (p, t, plain(sv.slices))
+                assert ident(member) in map(ident, sv.slices[SPLIT]), (p, t, plain(sv.slices))
+                assert ident(member) not in map(ident, sv.slices[t]), (p, t, plain(sv.slices))
                 assert SPLIT not in v.slices, p
 
             assert pv(v) == s0, p
