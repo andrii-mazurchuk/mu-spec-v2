@@ -1,4 +1,4 @@
-"""/stats and /stats/structure answer the running unit's metrics, store_root and git_sha excepted (T-683).
+"""/stats and /stats/structure answer the running unit's metrics, store_root and git_sha excepted (T-724).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by the start check's runner through the shared
@@ -53,7 +53,6 @@ def test_counts_equal_running_unit(request, tmp_path):
     call = conftest.call
 
     from mu_spec.counts import STATS_KEYS, STRUCTURE_KEYS
-
     from startcheck.ownenv import own_env
     from startcheck.runner import UnitCommand, restore, start, stop
     from startcheck.variants import STORE
