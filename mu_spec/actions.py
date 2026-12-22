@@ -67,7 +67,7 @@ def action_actor(body: Mapping, x_actor: str | None) -> str:
 def _writer_action(name: str, make: Callable[[], object]) -> ActionHandler:
     """One writer action: its checks before the lookup, the project's writer, one fresh handler's turn."""
 
-    def handle(runtime: Runtime, project: str, body: Mapping[str, object], actor: str) -> Outcome:
+    def handle(runtime: Runtime, project: str, body: Mapping[str, object], actor: str = ACTION_ACTOR) -> Outcome:
         try:
             run_checks(PRE_ORDERS[name], CheckContext(project, None, body))
         except Refused as r:
@@ -92,7 +92,7 @@ def _writer_action(name: str, make: Callable[[], object]) -> ActionHandler:
 def _press(press: Callable[[Runtime, str, Mapping], Outcome]) -> ActionHandler:
     """A Ship press as an action handler: called with (runtime, project, body), the actor not passed."""
 
-    def handle(runtime: Runtime, project: str, body: Mapping[str, object], actor: str) -> Outcome:
+    def handle(runtime: Runtime, project: str, body: Mapping[str, object], actor: str = ACTION_ACTOR) -> Outcome:
         return press(runtime, project, body)
 
     return handle
