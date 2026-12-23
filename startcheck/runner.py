@@ -119,6 +119,7 @@ class Started:
     _proc: subprocess.Popen[bytes] | None = field(default=None, repr=False)
     _drain: _Drain | None = field(default=None, repr=False)
     _done: bool = field(default=False, repr=False)
+    _stopped: bool = field(default=False, repr=False)
 
 
 def effective_seed(cmd: UnitCommand) -> int:
@@ -301,7 +302,12 @@ def alive(started: Started) -> bool:
 
 
 def stop(started: Started) -> None:
-    """Stop a listening unit, fill its output, and wait until its port refuses."""
+    """Stop a listening unit, fill its output, and wait until its port refuses.
+
+    A start already stopped is left as it is: its port may since belong to the next start.
+    """
+    if started._stopped:
+        return
     proc = started._proc
     if proc is not None and proc.poll() is None:
         proc.terminate()
@@ -312,11 +318,11 @@ def stop(started: Started) -> None:
     elif proc is not None:
         proc.wait()
     _finish(started)
-    if started.port is None:
-        return
-    label = started._cmd.label if started._cmd is not None else "unit"
-    deadline = time.monotonic() + STOP_ALLOWANCE_S
-    while not _refused(started.port):
-        if time.monotonic() >= deadline:
-            raise RunnerError(f"{label} still answers on port {started.port} after stopping")
-        time.sleep(POLL_S)
+    if started.port is not None:
+        label = started._cmd.label if started._cmd is not None else "unit"
+        deadline = time.monotonic() + STOP_ALLOWANCE_S
+        while not _refused(started.port):
+            if time.monotonic() >= deadline:
+                raise RunnerError(f"{label} still answers on port {started.port} after stopping")
+            time.sleep(POLL_S)
+    started._stopped = True
