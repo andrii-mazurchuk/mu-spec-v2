@@ -1,4 +1,4 @@
-"""Every refusal a caller or a stored file can provoke answers as the running unit's (T-512, T-501, T-549).
+"""Every refusal a caller or a stored file can provoke answers as the running unit's (T-512, T-501, T-551).
 
 Differential tests: neither unit is imported by this process. The inputs come from S-655's
 acceptance_inputs fixture; each unit is started alone by S-692's start through the shared launch, the
@@ -267,7 +267,7 @@ class Unit:
 
     def fork(self, source: str, name: str, title: str = "refusal check") -> None:
         rid = take(decode(self.ok("post_request", {"type": "initiate", "title": title, "project": name})),
-                   ("id", "msg-"))
+                   ("message_id", "msg-"))
         self.ok("fork_project", {"project": source, "name": name, "in_response_to": rid})
 
     def projects(self) -> list[str]:
@@ -934,7 +934,7 @@ def test_corrupt_store_refusals_differential(stored, key):
         assert now == edited, f"{label}: the store changed: {sorted(k for k in set(now) | set(edited) if now.get(k) != edited.get(k))}"
 
 
-# --- the invariant refusals (T-549) -------------------------------------------------------------
+# --- the invariant refusals (T-551) -------------------------------------------------------------
 
 INVARIANT_RULES = {  # S-690's, mirrored: this process imports no mu_spec module but the codec's record_path
     "id_never_reused": "ENTRY_UNKNOWN_FIELDS",
@@ -994,11 +994,32 @@ def every_read(unit: Unit, entry: str, slice_: str, record_file: Path) -> tuple:
 CONTENT_READS = ("review_layer", "get_slice_context")
 
 
+def listings(doc: object, slice_: str, entry: str) -> list[int]:
+    """How many times entry is listed in each listing of slice_'s members the answer holds: a slice name
+    mapped to its members, a slice object's member list, or a list of entry objects carrying their slice."""
+    def count(items: list) -> int:
+        return sum(1 for m in items if m == entry or (isinstance(m, dict) and m.get("id") == entry))
+
+    found = []
+    for o in objects(doc):
+        if isinstance(o.get(slice_), list):
+            found.append(count(o[slice_]))
+        if slice_ in (o.get("slice"), o.get("name")):
+            found += [count(v) for k, v in o.items() if k in ("members", "entries", "ids") and isinstance(v, list)]
+    lists = [doc] if isinstance(doc, list) else []
+    lists += [v for o in objects(doc) for v in o.values() if isinstance(v, list)]
+    for items in lists:
+        n = sum(1 for m in items if isinstance(m, dict) and m.get("id") == entry and m.get("slice") == slice_)
+        if n:
+            found.append(n)
+    return found
+
+
 def test_invariant_refusals_change_nothing_and_member_collapses(acceptance_inputs, tmp_path):
     from mu_spec.codec import record_path
     from startcheck.runner import STORE
 
-    routes = action_routes(acceptance_inputs.rebuilt_install)
+    routes: dict = {}  # every call here is a tool call; no person-only action is sent
     root = tmp_path / "check"
     root.mkdir()
     harness = Harness(acceptance_inputs, root)
@@ -1032,9 +1053,13 @@ def test_invariant_refusals_change_nothing_and_member_collapses(acceptance_input
             try:
                 record_file = record_path(root / STORE / "projects", INV_FORK)
                 unit.fork(P, INV_FORK, "invariant check")
+                if label == "running":
+                    status, raw = unit.send("get_slice_context", {"project": INV_FORK, "slice": X})
+                    assert status == 200 and E in set(strings(decode(raw))), \
+                        f"the fork {INV_FORK} of {P}: the slice read of {X!r} does not list {E}: {status} {raw!r}"
                 fx = fork_fixtures(unit, INV_FORK)
                 req, i0 = fx["REQ"], fx["I0"]
-                e0 = {"layer": "B", "title": "inv", "derives_from": [i0]}
+                e0 = {"layer": "I", "title": "inv"}  # an 'initiate' request originates at intent only
                 unit.ok("submit_amendment", {"project": INV_FORK, "in_response_to": req, "idempotency_key": "inv-key",
                                              "entries": [e0]})
                 attempts = {
@@ -1060,15 +1085,17 @@ def test_invariant_refusals_change_nothing_and_member_collapses(acceptance_input
                                 f"running unit: {read} on {INV_FORK} (layer 'B', slice {X!r}) answered {status}: {raw!r}"
                     answers[rule] = unit.send(name, args)
                     after = every_read(unit, E, X, record_file)
-                    assert after == before, f"{label}: {rule}: the refused attempt changed a read or the record"
-                # the repeated member: the fork's slicing proposed again with E listed twice in X, then ratified
+                    changed = [(b[0], b[1], a[1], b[2][-300:], a[2][-300:]) for b, a in zip(before[0], after[0]) if b != a]
+                    assert after == before, (f"{label}: {rule}: the refused attempt changed "
+                                             f"{'the record and ' if after[1] != before[1] else ''}{changed!r}")
+                # the repeated member: the call that adds E to X, the fork's slicing proposed again with E
+                # listed a second time in X
                 slicing: dict[str, list[str]] = {}
                 for o in spine_entries(decode(unit.ok("get_spine", {"project": INV_FORK}))):
                     if isinstance(o.get("slice"), str) and not o.get("superseded_by"):
                         slicing.setdefault(o["slice"], []).append(o["id"])
                 slicing[X] = slicing.get(X, []) + [E]
-                repeat = [unit.send("submit_proposal", {"project": INV_FORK, "proposal": slicing, "note": "inv"}),
-                          unit.send("ratify", {"project": INV_FORK})]
+                repeat = [unit.send("submit_proposal", {"project": INV_FORK, "proposal": slicing, "note": "inv"})]
                 reads_after = every_read(unit, E, X, record_file)[0]
                 spine = decode(unit.ok("get_spine", {"project": INV_FORK}))
             finally:
@@ -1092,5 +1119,10 @@ def test_invariant_refusals_change_nothing_and_member_collapses(acceptance_input
     for label, s in seen.items():
         holding = [o for o in spine_entries(s["spine"]) if o["id"] == E]
         assert len(holding) == 1 and holding[0].get("slice") == X, (label, holding)
+        for name, status, raw in s["reads"]:
+            counts = listings(decode(raw), X, E)
+            assert all(n == 1 for n in counts), f"{label}: {name} lists {E} {counts!r} times in {X!r}: {raw!r}"
+    assert [r[0] for r in run["reads"]] == [r[0] for r in reb["reads"]], \
+        ([r[0] for r in run["reads"]], [r[0] for r in reb["reads"]])
     for (name, s_r, b_r), (_, s_b, b_b) in zip(run["reads"], reb["reads"]):
         assert s_r == s_b and agree(b_r, b_b, run["window"], reb["window"]), f"{name}: {s_r} {b_r!r} vs {s_b} {b_b!r}"
