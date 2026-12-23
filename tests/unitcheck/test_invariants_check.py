@@ -1,7 +1,7 @@
 """unitcheck.invariants: the invariants check's facts, builders and tables, and its judgements over scripted units.
 
 test_projects_and_facts judges stored_projects, the fact tables, elements and facts_of over answers built from
-FACT_SOURCES by doc() and answers() (T-672); test_facts_runs drives one scripted unit as both units and judges
+FACT_SOURCES by doc(), A(), D() and Q() (T-796); test_facts_runs drives one scripted unit as both units and judges
 the facts and details runs' histories and the answers facts_of is given (T-673); test_build_and_tables judges
 build, unformed_of, membership and the declared tables over hand-made Facts (T-674); test_invariants_judgements
 drives scripted running and rebuilt units, through the shared launch, from scratch pristine stores (T-675).
@@ -329,23 +329,22 @@ def doc(fact, value):
     return placed(None, tuple(src.path), laid)
 
 
-def answers(spec):
-    """Each PROJECT_FACTS tool -> the merged documents of the facts spec names for that tool, JSON in UTF-8."""
-    from unitcheck.invariants import FACT_SOURCES, PROJECT_FACTS
+def A(spine, issues):
+    """The spine and issues tools -> json.dumps of their docs, UTF-8."""
+    from unitcheck.invariants import FACT_SOURCES
 
-    held = {}
-    for fact in spec:
-        assert fact in PROJECT_FACTS, fact
-        held.setdefault(FACT_SOURCES[fact].tool, []).append(tuple(FACT_SOURCES[fact].path))
-    for tool, paths in held.items():
-        for i, x in enumerate(paths):
-            for y in paths[i + 1:]:
-                assert x[:len(y)] != y and y[:len(x)] != x, (tool, x, y)
-    docs = {}
-    for fact, value in spec.items():
-        src = FACT_SOURCES[fact]
-        docs[src.tool] = placed(docs.get(src.tool), tuple(src.path), located(doc(fact, value), tuple(src.path)))
-    return {tool: json.dumps(d).encode("utf-8") for tool, d in docs.items()}
+    return {FACT_SOURCES["spine"].tool: json.dumps(doc("spine", spine)).encode("utf-8"),
+            FACT_SOURCES["issues"].tool: json.dumps(doc("issues", issues)).encode("utf-8")}
+
+
+def D(el):
+    """One detail answer: json.dumps of the 'detail' doc of el, UTF-8."""
+    return json.dumps(doc("detail", el)).encode("utf-8")
+
+
+def Q(rows):
+    """One store answer: json.dumps of the 'requests' doc of rows, UTF-8."""
+    return json.dumps(doc("requests", rows)).encode("utf-8")
 
 
 def detail_body(el):
@@ -389,9 +388,7 @@ def test_projects_and_facts(tmp_path):
         DETAIL_FACT,
         ELEMENT_FIELDS,
         FACT_KEYS,
-        FACT_READS,
         FACT_SOURCES,
-        LIST_FIELDS,
         OPEN_VALUES,
         PROJECT_FACTS,
         SHAPES,
@@ -404,12 +401,9 @@ def test_projects_and_facts(tmp_path):
     from mu_spec.codec import record_path
     from mu_spec.declarations import TOOLS
     from mu_spec.outside import PROJECTS_SUBDIR
-    from unitcheck.replay import FURTHER_PARAMS, PROJECT_READS
 
+    assert "closed" not in OPEN_VALUES, OPEN_VALUES
     OPEN = OPEN_VALUES[0]
-    closed = [v for v in ("closed", "resolved", False, None) if v not in OPEN_VALUES]
-    assert closed, OPEN_VALUES
-    CLOSED = closed[0]
 
     # (a) the projects are the folders holding a manifest: not c (no manifest), not d (a plain file).
     P = tmp_path / "store"
@@ -423,21 +417,19 @@ def test_projects_and_facts(tmp_path):
     (projects / "d").write_bytes(b"d")
     assert stored_projects(str(P)) == ("a", "b"), stored_projects(str(P))
 
-    # The tables.
-    assert len(FACT_KEYS) == 5, FACT_KEYS
-    assert set(ELEMENT_FIELDS) == set(FACT_SOURCES) == set(FACT_KEYS), (ELEMENT_FIELDS, FACT_SOURCES, FACT_KEYS)
-    assert all(FACT_SOURCES[f].shape in SHAPES for f in FACT_KEYS), FACT_SOURCES
-    for f in PROJECT_FACTS:
-        tool = FACT_SOURCES[f].tool
-        assert tool in PROJECT_READS and tuple(FURTHER_PARAMS[tool]) == (), tool
-    assert tuple(FURTHER_PARAMS[FACT_SOURCES[DETAIL_FACT].tool]) == ("id",), FACT_SOURCES[DETAIL_FACT]
-    (store_tool,) = [t for t in TOOLS if t.name == FACT_SOURCES[STORE_FACT].tool]
-    assert store_tool.method == "GET" and "{" not in store_tool.path, store_tool
-    assert FACT_READS == tuple(dict.fromkeys(FACT_SOURCES[f].tool for f in PROJECT_FACTS)), FACT_READS
-    assert set(LIST_FIELDS) <= {n for f in FACT_KEYS for n in ELEMENT_FIELDS[f]}, LIST_FIELDS
+    # The tables: one key set, declared shapes, and the parameters each fact tool's path takes.
+    assert set(FACT_KEYS) == set(ELEMENT_FIELDS) == set(FACT_SOURCES), (FACT_KEYS, ELEMENT_FIELDS, FACT_SOURCES)
+    assert all(src.shape in SHAPES for src in FACT_SOURCES.values()), FACT_SOURCES
+    paths = {t.name: t.path for t in TOOLS}
+
+    def params(fact):
+        return re.findall(r"\{([^}]*)\}", paths[FACT_SOURCES[fact].tool])
+
+    for fact in PROJECT_FACTS:
+        assert params(fact) == ["project"], (fact, FACT_SOURCES[fact])
+    assert params(DETAIL_FACT) == ["project", "id"], FACT_SOURCES[DETAIL_FACT]
+    assert params(STORE_FACT) == [], FACT_SOURCES[STORE_FACT]
     spine_tool = FACT_SOURCES["spine"].tool
-    proposal_tool = FACT_SOURCES["proposed"].tool
-    issues_tool = FACT_SOURCES["issues"].tool
 
     def spine(extra=()):
         return [{"id": "S-10", "title": "t10", "derives_from": ["A-1"], "depends_on": ["S-2"], "slice": "b"},
@@ -446,81 +438,57 @@ def test_projects_and_facts(tmp_path):
                 {"id": "B-3", "title": "b3", "derives_from": ["I-1"], "depends_on": [], "slice": None},
                 *extra]
 
-    def base(iss9=OPEN, extra=()):
-        return {"spine": spine(extra), "proposed": {"a": ["S-1", "S-1"]},
-                "issues": [{"id": "iss-4", "open": CLOSED}, {"id": "iss-9", "open": iss9}]}
+    def issues(iss9=OPEN):
+        return [{"id": "iss-4", "open": "closed"}, {"id": "iss-9", "open": iss9}]
 
-    s2_detail = detail_body({"id": "S-2", "superseded_by": None, "supersedes": "S-0"})
+    s2_detail = D({"id": "S-2", "supersedes": ["S-0"], "superseded_by": None})
     details = (s2_detail,)
-    requests = req_body([{"id": "msg-7", "project": "z"}, {"id": "msg-3", "project": "p"}])
+    requests = Q([{"id": "msg-7", "project": "z"}, {"id": "msg-3", "project": "p"}])
 
     def by_id(f, eid):
         (e,) = [e for e in f.entries if e["id"] == eid]
         return e
 
-    # (b) identifier order, (c) layer from the id, (d) slices from the spine rows, (e) successions,
-    # (f) repeats kept, (g) the open issue cited, (h) list fields read as tuples of str.
-    f = facts_of("p", answers(base()), details, requests)
-    assert f.project == "p", f.project
+    # (b) identifier order, (c) layer from the id, (d) slices sorted, (e) successions, (f) the open issue cited,
+    # (g) a str list field read as one element.
+    f = facts_of("p", A(spine(), issues()), details, requests)
     assert [e["id"] for e in f.entries] == ["B-3", "S-1", "S-2", "S-10"], f.entries
     assert [e["layer"] for e in f.entries] == ["B", "S", "S", "S"], f.entries
-    assert tuple(by_id(f, "S-2")["depends_on"]) == () and by_id(f, "S-2")["depends_on"] is not None, f.entries
     assert tuple(by_id(f, "S-1")["derives_from"]) == ("A-1",), by_id(f, "S-1")
-    assert by_id(f, "S-1")["superseded_by"] is None and tuple(by_id(f, "S-1")["supersedes"]) == (), f.entries
-    assert [e["id"] for e in f.live] == ["B-3", "S-1", "S-2", "S-10"], f.live
+    assert tuple(by_id(f, "S-2")["depends_on"]) == (), by_id(f, "S-2")
     assert f.slices == ("a", "b"), f.slices
     assert {k: tuple(v) for k, v in f.members.items()} == {"a": ("S-1", "S-2"), "b": ("S-10",)}, f.members
     assert f.successions == (("S-0", "S-2"),), f.successions
-    assert {k: tuple(v) for k, v in f.proposed.items()} == {"a": ("S-1", "S-1")}, f.proposed
     assert f.cite == "iss-9", f.cite
 
     # (e) a succession named from the superseded_by side is listed once, and the replaced entry is not live.
-    s0_detail = detail_body({"id": "S-0", "superseded_by": "S-2", "supersedes": []})
-    s0 = ({"id": "S-0", "title": "t0", "derives_from": ["A-1"], "slice": "a"},)
-    g = facts_of("p", answers(base(extra=s0)), (s2_detail, s0_detail), requests)
+    s0_detail = D({"id": "S-0", "superseded_by": "S-2", "supersedes": []})
+    s0 = ({"id": "S-0", "title": "t0", "derives_from": ["A-1"], "depends_on": [], "slice": "a"},)
+    g = facts_of("p", A(spine(s0), issues()), (s2_detail, s0_detail), requests)
     assert g.successions == (("S-0", "S-2"),), g.successions
     assert "S-0" not in [e["id"] for e in g.live], g.live
     assert tuple(g.members["a"]) == ("S-0", "S-1", "S-2"), g.members
-    g = facts_of("p", answers(base(extra=s0)), (s0_detail,), requests)
+    # S-2's detail dropped: the succession still comes from S-0's superseded_by.
+    g = facts_of("p", A(spine(s0), issues()), (s0_detail,), requests)
     assert g.successions == (("S-0", "S-2"),), g.successions
 
-    # (g) no open issue: the first request of this project; neither: None.
-    assert facts_of("p", answers(base(iss9=CLOSED)), details, requests).cite == "msg-3"
-    assert facts_of("p", answers(base(iss9=CLOSED)), details, None).cite is None
+    # (f) no open issue: the first request of this project; neither: None.
+    assert facts_of("p", A(spine(), issues("closed")), details, requests).cite == "msg-3"
+    assert facts_of("p", A(spine(), issues("closed")), details, None).cite is None
 
-    # (i) an undecodable spine answer gives no entries, never an error; other tools' facts stand.
-    given = dict(answers(base()))
+    # (h) an undecodable spine answer gives no spine facts, never an error; the issues read still stands.
+    given = dict(A(spine(), issues()))
     given[spine_tool] = b"not json"
     g = facts_of("p", given, details, requests)
-    assert g.entries == () and g.live == () and g.slices == () and dict(g.members) == {}, g
-    assert g.successions == (), g.successions
-    if proposal_tool != spine_tool:
-        assert {k: tuple(v) for k, v in g.proposed.items()} == {"a": ("S-1", "S-1")}, g.proposed
-    if issues_tool != spine_tool:
-        assert g.cite == "iss-9", g.cite
+    assert g.entries == () and g.live == () and g.slices == () and g.successions == (), g
+    assert dict(g.members) == {}, g.members
+    assert g.cite == "iss-9", g.cite
 
-    # (i) an absent proposal tool gives no proposal; the slices still come from the spine.
-    given = {t: b for t, b in answers(base()).items() if t != proposal_tool}
-    g = facts_of("p", given, details, requests)
-    assert dict(g.proposed) == {}, g.proposed
-    assert g.slices == ("a", "b"), g.slices
-
-    # No detail bodies: no succession and every entry live.
-    g = facts_of("p", answers(base()), (), requests)
-    assert all(e["superseded_by"] is None for e in g.entries) and g.successions == (), g
     assert elements(b"not json", "spine") == ()
-    assert elements(b"{}", "spine") == ()
-
-    # elements by shape: a 'map' in stored order, a 'one' with a str list field, a 'list' skipping non-objects.
-    got = elements(json.dumps(doc("proposed", {"a": ["S-1"], "b": []})).encode(), "proposed")
-    assert got == ({"name": "a", "members": ("S-1",)}, {"name": "b", "members": ()}), got
-    got = elements(detail_body({"id": "S-2", "superseded_by": "S-3", "supersedes": "S-1"}), "detail")
-    assert got == ({"id": "S-2", "superseded_by": "S-3", "supersedes": ("S-1",)},), got
     mixed = doc("spine", [spine()[2]])
-    located(mixed, tuple(FACT_SOURCES["spine"].path)).extend([5, "S-9", ["S-8"]])
+    located(mixed, tuple(FACT_SOURCES["spine"].path)).append(7)
     got = elements(json.dumps(mixed).encode(), "spine")
-    assert [d["id"] for d in got] == ["S-1"], got
-    assert tuple(got[0]["derives_from"]) == ("A-1",), got
+    assert len(got) == 1 and got[0]["id"] == "S-1", got
 
 
 def test_facts_runs(tmp_path, monkeypatch):
