@@ -1,9 +1,9 @@
 """Every refusal a caller or a stored file can provoke answers as the running unit's (T-512, T-501, T-549).
 
-Differential tests: neither unit is imported by this process. The inputs come from S-519's
-acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, the
+Differential tests: neither unit is imported by this process. The inputs come from S-655's
+acceptance_inputs fixture; each unit is started alone by S-692's start through the shared launch, the
 same healthy variant for both and the build G inserted the same way, on its own copy restored from
-the staged store, and reached only through S-519's call: tools at the method and path GET /tools
+the staged store, and reached only through S-655's call: tools at the method and path GET /tools
 lists (a GET tool's further arguments in the query string, a POST tool's as the JSON body), person-
 only actions at the route the dashboard's route table declares (ACTION_ROUTES in
 dashboard/src/actions.ts, read by running bun; rollback_tickets, which the page does not offer, at
@@ -100,6 +100,11 @@ def strings(doc: object):
             yield from strings(v)
 
 
+def ids_of(doc: object, letter: str) -> list[str]:
+    """The distinct identifiers of one layer among the answer's string values, in document order."""
+    return list(dict.fromkeys(s for s in strings(doc) if re.fullmatch(letter + r"-\d+", s)))
+
+
 def take(doc: object, spec) -> object:
     """The first value under spec's key (the first string starting with its prefix, given (key, prefix))."""
     key, prefix = (spec, None) if isinstance(spec, str) else spec
@@ -121,7 +126,7 @@ def message(raw: bytes) -> str | None:
 
 
 def pattern(template: str, fixed: dict) -> re.Pattern:
-    """S-523's meeting rule: fixed fields as the template renders them, {n} digits, any other field any text."""
+    """S-690's meeting rule: fixed fields as the template renders them, {n} digits, any other field any text."""
     out = "^"
     for literal, field, _, conversion in string.Formatter().parse(template):
         out += re.escape(literal)
@@ -307,9 +312,8 @@ class Harness:
         self.started = None
 
     def start(self, label: str, store: str | None = None):
-        from unitcheck.session import open_session
-
         from startcheck.runner import UnitCommand, restore, start, stop
+        from unitcheck.session import open_session
 
         self.stop()
         restore(str(self.root), store or self.inputs.staged_store, self.inputs.pristine_prompts)
@@ -339,7 +343,7 @@ class Harness:
 
 
 def conftest_of(inputs):
-    """S-519's conftest module, whatever name pytest imported it under."""
+    """S-655's conftest module, whatever name pytest imported it under."""
     return sys.modules[type(inputs).__module__]
 
 
@@ -443,7 +447,10 @@ def dead_end(unit: Unit, env: dict, record) -> None:
     """SHIP_DEAD_END's steps 1 and 2: a behaviour entry retired from birth by itself, then a spec entry
     naming it in its body only."""
     fork = env["F"]
-    e0 = {"layer": "B", "title": "dead end", "derives_from": [env["I0"]]}
+    first_i = ids_of(decode(unit.ok("get_spine", {"project": fork})), "I")
+    if not first_i:
+        raise Precondition("the fork's spine names no intent entry")
+    e0 = {"layer": "B", "title": "dead end", "derives_from": [first_i[0]]}
     requests = [s for s in strings(decode(unit.ok("list_requests", {"project": fork}))) if s.startswith("msg-")]
     req = x = None
     for rid in dict.fromkeys(requests):
@@ -458,11 +465,12 @@ def dead_end(unit: Unit, env: dict, record) -> None:
     status, raw = record("submit_amendment", {"project": fork, "in_response_to": req, "idempotency_key": "rk-dead-1",
                                               "entries": [{**e0, "supersedes": [x]}]})
     doc = decode(raw)
-    if not (200 <= status < 300 and isinstance(doc, dict) and list(doc.get("created") or []) == [x]):
+    if not (200 <= status < 300 and isinstance(doc, dict) and doc.get("admitted") is not False
+            and list(doc.get("created") or []) == [x]):
         raise Precondition(f"the self-superseding entry was not admitted as {x}: {status} {raw!r}")
     spine = decode(unit.ok("get_spine", {"project": fork}))
     slices = list(dict.fromkeys(v for v in under(spine, "slice") if isinstance(v, str)))
-    archs = [e["id"] for e in spine_entries(spine) if e["id"][0] == "A"]
+    archs = ids_of(spine, "A")
     for sl in slices:
         for a0 in archs:
             body = {"project": fork, "in_response_to": req, "slice": sl,
@@ -472,6 +480,8 @@ def dead_end(unit: Unit, env: dict, record) -> None:
             doc = decode(raw)
             if isinstance(doc, dict) and doc.get("admitted") is True:
                 status, raw = record("submit_amendment", {**body, "idempotency_key": "rk-dead-2"})
+                if not 200 <= status < 300:
+                    raise Precondition(f"the dead-end spec entry, admitted dry, answered {status}: {raw!r}")
                 env.update(X=x, S_new=take(decode(raw), ("created", "S-")))
                 return
     raise Precondition("no (slice, architecture entry) pair admits the dead-end spec entry")
@@ -521,7 +531,11 @@ def run_attempt(unit: Unit, harness: Harness, attempt: dict, fork: str, source: 
                                        None if body is None else body.encode("utf-8"))
                 rec["answers"].append((len(rec["answers"]), "http", status, raw))
             else:
+                must = name.startswith("!")
+                name = name.lstrip("!")
                 status, raw = record(name, bind(args, env))
+                if must and not 200 <= status < 300:
+                    raise Precondition(f"step {len(rec['answers']) - 1} ({name}) answered {status}: {raw!r}")
                 for var, spec in takes.items():
                     env[var] = take(decode(raw), spec)
     except Exception as e:  # noqa: BLE001 -- reported by the attempt's own case, never the whole run
@@ -530,6 +544,7 @@ def run_attempt(unit: Unit, harness: Harness, attempt: dict, fork: str, source: 
         if harness.standin.held():
             harness.standin.release()
     if mark is not None:
+        wait_idle(unit, fork)  # a run the press started sends its requests before the record is read
         rec["after_clear"] = [(r.method, r.path) for r in harness.standin.log()[mark:]]
     rec["env"] = {k: v for k, v in env.items() if not k.startswith("_")}
     return rec
@@ -539,9 +554,10 @@ def cases() -> list[tuple[str, str | None, dict, str]]:
     """(key, quoted field or None, attempt, fork name), in CALL_KEYS order."""
     out = []
     for i, key in enumerate(CALL_KEYS):
-        out.append((key, None, ATTEMPTS_DATA.ATTEMPTS[key], f"rk-{i}"))
-        for j, ((k, field), attempt) in enumerate((p, a) for p, a in ATTEMPTS_DATA.QUOTED.items() if p[0] == key):
-            out.append((key, field, attempt, f"rk-{i}-q{j}"))
+        attempt = ATTEMPTS_DATA.ATTEMPTS[key]
+        out.append((key, None, attempt, attempt.get("fork", f"rk-{i}")))
+        for j, ((k, field), quoted) in enumerate((p, a) for p, a in ATTEMPTS_DATA.QUOTED.items() if p[0] == key):
+            out.append((key, field, quoted, f"rk-{i}-q{j}"))
     return out
 
 
@@ -557,8 +573,7 @@ def choose_source(harness: Harness, routes, probe: str, path: str) -> str:
         unit = new_unit(harness, "running", routes)
         try:
             unit.fork(candidate, probe)
-            s0 = next(e["id"] for e in spine_entries(decode(unit.ok("get_spine", {"project": probe})))
-                      if e["id"][0] == "S")
+            s0 = next(iter(ids_of(decode(unit.ok("get_spine", {"project": probe})), "S")))
             unit.ok("declare_module", {"project": probe, "path": path, "implements": [s0]})
             unit.ok("cut_units", {"project": probe})
             return candidate
@@ -914,7 +929,7 @@ def test_corrupt_store_refusals_differential(stored, key):
 
 # --- the invariant refusals (T-549) -------------------------------------------------------------
 
-INVARIANT_RULES = {  # S-523's, mirrored: this process imports no mu_spec module but the codec's record_path
+INVARIANT_RULES = {  # S-690's, mirrored: this process imports no mu_spec module but the codec's record_path
     "id_never_reused": "ENTRY_UNKNOWN_FIELDS",
     "amendment_append_only": "IDEMPOTENCY_CONFLICT",
     "slice_split_never_merge": "SLICE_EXISTS",
@@ -974,7 +989,6 @@ CONTENT_READS = ("review_layer", "get_slice_context")
 
 def test_invariant_refusals_change_nothing_and_member_collapses(acceptance_inputs, tmp_path):
     from mu_spec.codec import record_path
-
     from startcheck.runner import STORE
 
     routes = action_routes(acceptance_inputs.rebuilt_install)
