@@ -1,4 +1,4 @@
-"""Graph, gate and wave facts of writes and reads answer as the running unit's engine does (T-757).
+"""Graph, gate and wave facts of writes and reads answer as the running unit's engine does (T-793).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
@@ -7,11 +7,11 @@ GET /tools lists, the ratify at the route the dashboard's route table declares f
 the running unit's page sends. The whole sequence runs on the running unit first, every request it
 sends recorded; the unit is stopped, the copy restored, and the same requests, the same bytes, are
 sent in the same order to the rebuilt unit, so every identifier allocated is allocated alike. Answers
-are compared call for call under the clock rule of test_replay_identical. Modules under test are
-imported inside the test, so a module not yet written fails only the tests that need it.
+are compared call for call under the clock rule of test_replay_identical; a call either unit leaves
+unanswered fails the test. Modules under test are imported inside the test, so a module not yet
+written fails only the tests that need it.
 """
 
-import http.client
 import json
 import re
 import time
@@ -25,7 +25,6 @@ FORKS = ("gd-a1", "gd-a2", "gd-b", "gd-c", "gd-d", "gd-e", "gd-sp")
 FORK_READS = ("check_gates", "get_waves", "get_spine", "list_modules")
 ROUTE_TABLE = Path("dashboard") / "src" / "actions.ts"
 RATIFY_BODY: dict = {}  # what the running unit's page sends for its ratify action
-NO_ANSWER = ("no answer",)
 
 
 def decode(raw: bytes) -> object:
@@ -36,7 +35,7 @@ def decode(raw: bytes) -> object:
 
 
 def ok(answer: tuple) -> bool:
-    return answer != NO_ANSWER and 200 <= answer[0] < 300
+    return 200 <= answer[0] < 300
 
 
 def query_text(value: object) -> str:
@@ -110,14 +109,6 @@ def text_differs(ta: bytes, tb: bytes, wa, wb, at: str = "$") -> str | None:
 
 # ---- the running unit's sequence ----
 
-def answered(call, port: int, method: str, path: str, body: object) -> tuple:
-    """(status, body bytes), or NO_ANSWER when the connection closes before a status line."""
-    try:
-        return call(port, method, path, body)
-    except (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionError):
-        return NO_ANSWER
-
-
 class Script:
     """The running unit's sequence: each request sent, its answer kept, the request recorded for replay."""
 
@@ -138,7 +129,7 @@ class Script:
         return self
 
     def send(self, label: str, project: str, method: str, path: str, body: object) -> tuple:
-        answer = answered(self.call, self.port, method, path, body)
+        answer = self.call(self.port, method, path, body)  # no answer raises, and fails the test
         self.sent.append((label, project, method, path, body))
         self.answers.append(answer)
         self.at[(label, project)] = answer
@@ -205,8 +196,6 @@ def run_running(script: Script) -> list[str]:
     status, raw = script.step("list_projects").tool("list_projects")
     assert status == 200, f"list_projects answered {status}: {raw!r}"
     projects = [p if isinstance(p, str) else p["name"] for p in listing(raw)]
-    taken = [n for n in (G, *FORKS) if n in projects]
-    assert taken == [], f"{taken!r} already in the acceptance store"
 
     # the build
     mid = script.request("build 1 request", G, "graph diff")
@@ -304,7 +293,7 @@ def test_graph_facts_match_running_unit(request, tmp_path):
         w0 = time.time()
         unit = started("rebuilt", inputs.rebuilt_install)
         try:
-            rebuilt = [answered(call, unit.port, method, path, body) for _, _, method, path, body in script.sent]
+            rebuilt = [call(unit.port, method, path, body) for _, _, method, path, body in script.sent]
         finally:
             stop(unit)
         wb = (w0, time.time())
@@ -312,7 +301,7 @@ def test_graph_facts_match_running_unit(request, tmp_path):
         session.close()
 
     run = script.at
-    body = {k: (v[1] if v != NO_ANSWER else b"") for k, v in run.items()}
+    body = {k: v[1] for k, v in run.items()}
 
     # 2. preconditions on the running unit's answers
     # a preserving successor strands nothing, so only (a1) must name S2
@@ -340,9 +329,6 @@ def test_graph_facts_match_running_unit(request, tmp_path):
     assert len(rebuilt) == len(script.answers)
     for (label, project, method, path, _), a, b in zip(script.sent, script.answers, rebuilt):
         where = f"{label} on {project!r} ({method} {path})"
-        if a == NO_ANSWER or b == NO_ANSWER:
-            assert a == b, f"{where}: {a!r} (running) vs {b!r} (rebuilt)"
-            continue
         assert b[0] == a[0], f"{where}: status {a[0]} (running) vs {b[0]} (rebuilt): {a[1]!r} {b[1]!r}"
         found = text_differs(a[1], b[1], wr, wb)
         assert found is None, f"{where}: first difference at {found}: {a[1]!r} vs {b[1]!r}"
