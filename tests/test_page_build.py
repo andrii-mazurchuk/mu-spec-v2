@@ -97,6 +97,21 @@ def test_line_endings_held():
     assert "bun-version" in entries
 
 
+def test_gitattributes_content():
+    root = REPO_ROOT
+    data = (root / ".gitattributes").read_bytes()
+    assert data == (
+        b"mu_spec/docs_pages/** binary\n"
+        b"dashboard/** -text\n"
+        b"mu_spec/dashboard.html -text\n"
+        b"tests/acceptance/inprocess/written/** binary\n"
+        b"/.gitattributes -text\n"
+    )
+    assert data.count(b"\n") == 5
+    assert b"\r" not in data
+    assert not data.startswith(b"\xef\xbb\xbf")
+
+
 def test_page_artefacts_committed():
     from pagebuild.check import COMMITTED, PAGE_PATH, SOURCE_DIR, manifest_text
     from pagebuild.manifest import read_manifest
