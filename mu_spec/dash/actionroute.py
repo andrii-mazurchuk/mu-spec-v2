@@ -1,7 +1,7 @@
-"""The one path a person-only action request takes (S-580).
+"""The one path a person-only action request takes (S-694).
 
 The serving router calls route_action for every request before any other route find_action could
-match. It matches the action, runs its handler (the writer turn, or Ship's admission turn), then,
+match, with the request's X-Actor value. It matches the action, runs its handler (the writer turn, or Ship's admission turn), then,
 with the writer free again, takes the action's point and waits on Published until a projection
 reaching it is published. The router sends the handler's own Outcome, closes the connection
 without an answer for CLOSE, and goes on to its next route for NO_MATCH. An exception out of the
@@ -45,16 +45,18 @@ NO_MATCH = NoMatch()
 
 def route_action(runtime: Runtime, bound: Mapping[str, ActionHandler], stamps: Stamps,
                  published: Published, marker: RunMarker, method: str, path: str, body: Mapping,
-                 received_at: float, monotonic: Callable[[], float]) -> Outcome | NoMatch | Close:
+                 received_at: float, monotonic: Callable[[], float],
+                 x_actor: str | None = None) -> Outcome | NoMatch | Close:
     """The handler's Outcome once its effect is published, CLOSE at the deadline, NO_MATCH when no action matches.
 
-    received_at is monotonic() read by the caller when it had read the request. Nothing is caught:
-    what handle_action raises leaves here unchanged, before any point or wait.
+    received_at is monotonic() read by the caller when it had read the request. x_actor is the
+    request's X-Actor value as read, or None; it goes to handle_action unchanged and is read nowhere
+    here. Nothing is caught: what handle_action raises leaves here unchanged, before any point or wait.
     """
     matched = match_action(method, path)
     if matched is None:
         return NO_MATCH
-    outcome = handle_action(runtime, bound, method, path, body)
+    outcome = handle_action(runtime, bound, method, path, body, x_actor)
     if outcome is None:
         return NO_MATCH
     point = take_point(matched[0], matched[1], outcome, stamps, marker)
