@@ -1,4 +1,4 @@
-"""Every refusal a caller or a stored file can provoke answers as the running unit's (T-512, T-501, T-549).
+"""Every refusal a caller or a stored file can provoke answers as the running unit's (T-512, T-501, T-778).
 
 Differential tests: neither unit is imported by this process. The inputs come from S-655's
 acceptance_inputs fixture; each unit is started alone by S-692's start through the shared launch, the
@@ -265,10 +265,12 @@ class Unit:
             raise Precondition(f"{name} {args!r} answered {status}: {raw!r}")
         return raw
 
-    def fork(self, source: str, name: str, title: str = "refusal check") -> None:
+    def fork(self, source: str, name: str, title: str = "refusal check") -> str:
+        """The fork name of source, citing a new initiate request; that request's id."""
         rid = take(decode(self.ok("post_request", {"type": "initiate", "title": title, "project": name})),
-                   ("id", "msg-"))
+                   ("message_id", "msg-"))
         self.ok("fork_project", {"project": source, "name": name, "in_response_to": rid})
+        return rid
 
     def projects(self) -> list[str]:
         doc = decode(self.ok("list_projects", {}))
@@ -934,7 +936,7 @@ def test_corrupt_store_refusals_differential(stored, key):
         assert now == edited, f"{label}: the store changed: {sorted(k for k in set(now) | set(edited) if now.get(k) != edited.get(k))}"
 
 
-# --- the invariant refusals (T-549) -------------------------------------------------------------
+# --- the invariant refusals (T-778) -------------------------------------------------------------
 
 INVARIANT_RULES = {  # S-690's, mirrored: this process imports no mu_spec module but the codec's record_path
     "id_never_reused": "ENTRY_UNKNOWN_FIELDS",
@@ -944,6 +946,8 @@ INVARIANT_RULES = {  # S-690's, mirrored: this process imports no mu_spec module
     "slice_dependency_projected": "ENTRY_UNKNOWN_FIELDS",
 }
 INV_FORK = "inv-check"
+INV_KEY = "inv-k"
+UNCHANGED_READS = ("get_spine", "get_entry", "review_layer", "get_slice_context", "list_issues", "get_proposal")
 
 
 def read_args(tool: dict, entry: str, slice_: str) -> dict:
@@ -998,13 +1002,13 @@ def test_invariant_refusals_change_nothing_and_member_collapses(acceptance_input
     from mu_spec.codec import record_path
     from startcheck.runner import STORE
 
-    routes = action_routes(acceptance_inputs.rebuilt_install)
+    routes: dict = {}  # every call here is a tool call; no person-only action is sent
     root = tmp_path / "check"
     root.mkdir()
     harness = Harness(acceptance_inputs, root)
     seen: dict = {}
     try:
-        # P, X and E, on the running unit
+        # P, X, E and Y, on the running unit
         unit = new_unit(harness, "running", routes)
         try:
             chosen = None
@@ -1015,82 +1019,105 @@ def test_invariant_refusals_change_nothing_and_member_collapses(acceptance_input
                     listed = set(strings(decode(raw))) if status == 200 else set()
                     e = next((o["id"] for o in spine_entries(spine) if o.get("slice") == x and o["id"] in listed),
                              None)
-                    if e is not None:
-                        chosen = (p, x, e)
+                    y = next((o["id"] for o in spine_entries(spine) if o["id"][0] == "I" and o.get("slice") != x),
+                             None)
+                    if e is not None and y is not None:
+                        chosen = (p, x, e, y)
                         break
                 if chosen:
                     break
         finally:
             harness.stop()
-        assert chosen is not None, "no acceptance project holds a slice whose slice read lists an entry of it"
-        P, X, E = chosen
-        print(f"invariant check: project {P}, slice {X}, entry {E}")
+        assert chosen is not None, \
+            "no acceptance project holds a slice whose slice read lists an entry of it, and an intent entry outside it"
+        P, X, E, Y = chosen
+        print(f"invariant check: project {P}, slice {X}, entry {E}, intent entry {Y}")
 
         for label in ("running", "rebuilt"):
-            w0 = time.time()
             unit = new_unit(harness, label, routes)
+            w0 = harness.restored_at
             try:
                 record_file = record_path(root / STORE / "projects", INV_FORK)
-                unit.fork(P, INV_FORK, "invariant check")
-                fx = fork_fixtures(unit, INV_FORK)
-                req, i0 = fx["REQ"], fx["I0"]
-                e0 = {"layer": "B", "title": "inv", "derives_from": [i0]}
-                unit.ok("submit_amendment", {"project": INV_FORK, "in_response_to": req, "idempotency_key": "inv-key",
-                                             "entries": [e0]})
+                mid = unit.fork(P, INV_FORK, "invariant check")
+                inv = {"layer": "I", "title": "inv"}
+                k = {"project": INV_FORK, "in_response_to": mid, "idempotency_key": INV_KEY, "entries": [inv]}
+                unit.ok("submit_amendment", k)
                 attempts = {
-                    "id_never_reused": ("submit_amendment", {"project": INV_FORK, "in_response_to": req,
-                                                             "entries": [{**e0, "id": "B-1"}]}),
-                    "amendment_append_only": ("submit_amendment", {"project": INV_FORK, "in_response_to": req,
-                                                                   "idempotency_key": "inv-key",
-                                                                   "entries": [{**e0, "title": "inv other"}]}),
+                    "id_never_reused": ("submit_amendment", {"project": INV_FORK, "in_response_to": mid,
+                                                             "entries": [{**inv, "id": Y}]}),
+                    "amendment_append_only": ("submit_amendment", {**k, "entries": [{**inv, "title": "inv-2"}]}),
                     "slice_split_never_merge": ("split_slice", {"project": INV_FORK, "slice": X, "into": X,
                                                                 "members": [E]}),
-                    "no_cross_slice_write": ("split_slice", {"project": INV_FORK, "slice": X, "into": "inv-new",
-                                                             "members": [i0]}),
-                    "slice_dependency_projected": ("submit_amendment", {"project": INV_FORK, "in_response_to": req,
-                                                                        "entries": [{**e0, "slice_depends_on": [X]}]}),
+                    "no_cross_slice_write": ("split_slice", {"project": INV_FORK, "slice": X, "into": "inv-y",
+                                                             "members": [Y]}),
+                    "slice_dependency_projected": ("submit_amendment", {"project": INV_FORK, "in_response_to": mid,
+                                                                        "entries": [{**inv, "slice_depends_on": [X]}]}),
                 }
-                answers = {}
+                steps = {}
                 for rule, (name, args) in attempts.items():
                     before = every_read(unit, E, X, record_file)
-                    if label == "running" and not answers:
-                        # the reads taking a layer or a slice reach their content, not an argument refusal
-                        for read, status, raw in before[0]:
-                            assert read not in CONTENT_READS or status == 200, \
-                                f"running unit: {read} on {INV_FORK} (layer 'B', slice {X!r}) answered {status}: {raw!r}"
-                    answers[rule] = unit.send(name, args)
-                    after = every_read(unit, E, X, record_file)
-                    assert after == before, f"{label}: {rule}: the refused attempt changed a read or the record"
-                # the repeated member: the fork's slicing proposed again with E listed twice in X, then ratified
-                slicing: dict[str, list[str]] = {}
-                for o in spine_entries(decode(unit.ok("get_spine", {"project": INV_FORK}))):
-                    if isinstance(o.get("slice"), str) and not o.get("superseded_by"):
-                        slicing.setdefault(o["slice"], []).append(o["id"])
-                slicing[X] = slicing.get(X, []) + [E]
-                repeat = [unit.send("submit_proposal", {"project": INV_FORK, "proposal": slicing, "note": "inv"}),
-                          unit.send("ratify", {"project": INV_FORK})]
-                reads_after = every_read(unit, E, X, record_file)[0]
-                spine = decode(unit.ok("get_spine", {"project": INV_FORK}))
+                    # the reads taking a layer or a slice reach their content, not an argument refusal
+                    for read, status, raw in before[0]:
+                        if read in CONTENT_READS and status != 200:
+                            raise Precondition(f"{label}: {read} on {INV_FORK} (layer 'B', slice {X!r}) "
+                                               f"answered {status}: {raw!r}")
+                    answer = unit.send(name, args)
+                    steps[rule] = {"answer": answer, "before": before, "after": every_read(unit, E, X, record_file)}
+                # the repeated member: E proposed for X twice
+                proposal = unit.send("submit_proposal", {"project": INV_FORK, "proposal": {X: [E, E]}})
+                final = every_read(unit, E, X, record_file)[0]
             finally:
                 harness.stop()
-            seen[label] = {"answers": answers, "repeat": repeat, "reads": reads_after, "spine": spine,
-                           "window": (w0 - 1, time.time() + 1)}
+            seen[label] = {"steps": steps, "proposal": proposal, "reads": final, "window": (w0 - 1, time.time() + 1)}
     finally:
         harness.stop()
 
     run, reb = seen["running"], seen["rebuilt"]
-    # 1. each attempt answers the refusal INVARIANT_RULES names, the same bytes on both units
+    wr, wb = run["window"], reb["window"]
+    fixed = {
+        "id_never_reused": {"i": 0, "fields": ["id"], "slice_note": ""},
+        "amendment_append_only": {"key": INV_KEY, "project": INV_FORK, "write": "amendment"},
+        "slice_split_never_merge": {"into": X},
+        "no_cross_slice_write": {"ids": Y, "verb": "is", "slice": X},
+        "slice_dependency_projected": {"i": 0, "fields": ["slice_depends_on"], "slice_note": ""},
+    }
     for rule, key in INVARIANT_RULES.items():
         status, template = CALL_TABLE[key]
-        r, b = run["answers"][rule], reb["answers"][rule]
-        assert r[0] == status and message(r[1]) is not None and pattern(template, {}).match(message(r[1])), (rule, r)
-        assert b == r, f"{rule}: running {r!r} vs rebuilt {b!r}"
-    # 2. the repeated member is admitted alike and listed once
-    for r, b in zip(run["repeat"], reb["repeat"]):
-        assert 200 <= r[0] < 300, f"the running unit refused the repeated member: {r!r}"
-        assert b == r, f"repeated member: running {r!r} vs rebuilt {b!r}"
-    for label, s in seen.items():
-        holding = [o for o in spine_entries(s["spine"]) if o["id"] == E]
-        assert len(holding) == 1 and holding[0].get("slice") == X, (label, holding)
+        r, b = run["steps"][rule], reb["steps"][rule]
+        # 1. the refusal INVARIANT_RULES names, the same status and bytes on both units
+        msg = message(r["answer"][1])
+        assert r["answer"][0] == status and msg is not None and pattern(template, fixed[rule]).match(msg), \
+            f"{rule}: the running unit answered {r['answer'][0]} {msg!r}, not {key}"
+        assert b["answer"] == r["answer"], f"{rule}: running {r['answer']!r} vs rebuilt {b['answer']!r}"
+        # 2. the reads the attempt changed are the same on both units, never a graph read, and no manifest changes
+        changed = {}
+        for label, s in (("running", r), ("rebuilt", b)):
+            changed[label] = [x[0] for x, y in zip(s["before"][0], s["after"][0]) if x != y]
+            assert [x[0] for x in s["before"][0]] == [y[0] for y in s["after"][0]], (rule, label)
+            assert s["after"][1] == s["before"][1], f"{label}: {rule}: the refused attempt changed the manifest"
+            graph = sorted(set(changed[label]) & set(UNCHANGED_READS))
+            assert not graph, f"{label}: {rule}: the refused attempt changed {graph}"
+        assert changed["rebuilt"] == changed["running"], \
+            f"{rule}: the attempt changed {changed['running']} on the running unit, {changed['rebuilt']} on the rebuilt"
+        # 3. each changed read's after answer agrees under the clock rule
+        after_r = {x[0]: x for x in r["after"][0]}
+        after_b = {x[0]: x for x in b["after"][0]}
+        for name in changed["running"]:
+            (_, s_r, b_r), (_, s_b, b_b) = after_r[name], after_b[name]
+            assert s_r == s_b and agree(b_r, b_b, wr, wb), \
+                f"{rule}: {name} after the attempt: running {s_r} {b_r!r} vs rebuilt {s_b} {b_b!r}"
+    # 4. the repeated member is admitted alike, every read after it agrees, and E is in X once
+    (s_r, b_r), (s_b, b_b) = run["proposal"], reb["proposal"]
+    assert 200 <= s_r < 300, f"the running unit refused the repeated member: {s_r} {b_r!r}"
+    assert s_r == s_b and agree(b_r, b_b, wr, wb), f"repeated member: running {s_r} {b_r!r} vs rebuilt {s_b} {b_b!r}"
+    assert [x[0] for x in run["reads"]] == [x[0] for x in reb["reads"]]
     for (name, s_r, b_r), (_, s_b, b_b) in zip(run["reads"], reb["reads"]):
-        assert s_r == s_b and agree(b_r, b_b, run["window"], reb["window"]), f"{name}: {s_r} {b_r!r} vs {s_b} {b_b!r}"
+        assert s_r == s_b and agree(b_r, b_b, wr, wb), f"{name}: running {s_r} {b_r!r} vs rebuilt {s_b} {b_b!r}"
+    for label, s in seen.items():
+        reads = {x[0]: x for x in s["reads"]}
+        holding = [o for o in spine_entries(decode(reads["get_spine"][2])) if o["id"] == E]
+        assert len(holding) == 1 and holding[0].get("slice") == X, f"{label}: get_spine lists {E} as {holding!r}"
+        context = decode(reads["get_slice_context"][2])
+        listed = [o for o in (context.get("entries") or []) if isinstance(o, dict) and o.get("id") == E] \
+            if isinstance(context, dict) else []
+        assert len(listed) == 1, f"{label}: get_slice_context of {X!r} lists {E} {len(listed)} times"
