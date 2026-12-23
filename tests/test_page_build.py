@@ -143,6 +143,25 @@ def test_page_artefacts_committed():
             manifest_text([entry])
 
 
+def test_pinned_version(tmp_path):
+    from pagebuild.check import manifest_text
+    from pagebuild.manifest import pinned_version, read_manifest, stage
+
+    root = REPO_ROOT
+    d = root / "dashboard"
+    scratch = tmp_path / "s"
+    scratch.mkdir()
+
+    assert (d / "bun-version").read_bytes() == b"1.3.14\n"
+
+    entries = read_manifest(d)
+    assert {"build.ts", "index.html", "src/main.ts", "manifest.txt", "bun-version"} <= set(entries)
+    assert (d / "manifest.txt").read_bytes() == manifest_text(entries)
+
+    stage(d, entries, scratch)
+    assert pinned_version(scratch) == "1.3.14"
+
+
 def test_stage_copies_only_listed(tmp_path):
     from pagebuild.manifest import ManifestError, pinned_version, read_manifest, stage
 
