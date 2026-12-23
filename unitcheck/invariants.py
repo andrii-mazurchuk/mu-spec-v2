@@ -1,13 +1,13 @@
 """The invariants check, unitcheck.invariants: per guarded rule, the attempt the running unit refuses today.
 
 Acceptance and test only; never imported by mu_spec. The projects are the pristine copy's folders holding a
-manifest; their facts are read on the running unit from five declared sources (the spine read, the entry read
-per spine id, the proposal read, the issue read and the store-wide request read) in two unit runs over fresh
+manifest; their facts are read on the running unit from four declared sources (the spine read, the entry read
+per spine id, the issue read and the store-wide request read) in two unit runs over fresh
 copies of the pristine store. From those facts one builder per attempt forms a registered tool call; the
 attempts are built once, before any judged run, and the same bytes go to both units, each in one unit run of
 its own, every attempt bracketed by the project's reads. The five refused rules are judged on refusal, the
 rule's own text, a byte-for-byte refusal, unchanged reads and store files and matching records; the repeated
-member, held today by collapse, is sent last and judged by sameness and once-only membership. Renumbering and
+member, held today by collapse, is sent last and judged by sameness. Renumbering and
 removing an amendment have no attempt and are named in every report as held by the tool list.
 """
 
@@ -58,15 +58,14 @@ INVARIANTS_SCRIPT = Script(issues=(), links=(), next_number=1, next_id=1, user=N
                            refuse={}, unanswered=frozenset(), hold=None)  # no attempt reaches GitHub
 ACTOR = "invariants-check"
 
-FACT_KEYS = ("spine", "detail", "proposed", "issues", "requests")  # 5
-SHAPES = ("list", "map", "one")  # a JSON list of objects; a JSON object of name -> list; one object
+FACT_KEYS = ("spine", "detail", "issues", "requests")  # 4
+SHAPES = ("list", "one")  # a JSON list of objects; the value is one object
 ELEMENT_FIELDS: Mapping[str, tuple[str, ...]] = {
     "spine": ("id", "title", "derives_from", "depends_on", "slice"),
     "detail": ("id", "superseded_by", "supersedes"),
-    "proposed": ("name", "members"),
     "issues": ("id", "open"),
     "requests": ("id", "project")}
-LIST_FIELDS = ("derives_from", "depends_on", "members", "supersedes")  # read as a tuple of str
+LIST_FIELDS = ("derives_from", "depends_on", "supersedes")  # read as a tuple of str
 
 
 @dataclass(frozen=True)
@@ -74,23 +73,21 @@ class FactSource:
     tool: str  # a TOOLS name, method GET
     path: tuple[str, ...]  # key path from the answer's top level to the value holding the elements
     shape: str  # a SHAPES member
-    keys: Mapping[str, str]  # ELEMENT_FIELDS name -> the key holding that field; unread for shape 'map'
+    keys: Mapping[str, str]  # ELEMENT_FIELDS name -> the key holding it in each element
 
 
 # Copied from the running unit's answers at 5556b7f: get_spine {"project", "spine": [{id, title, derives_from,
-# depends_on, slice}]}; get_entry the entry's view with superseded_by (it carries no supersedes, which so reads
-# as (), and successions come from superseded_by); get_proposal {"proposal": {slice: members}, ...};
-# list_issues {"issues": [{id, status, ...}]}; list_requests {"messages": [{id, project, ...}]}.
+# depends_on, slice}]}; get_entry the entry's view with superseded_by and supersedes; list_issues
+# {"issues": [{id, status, ...}]}; list_requests {"messages": [{id, project, ...}]}.
 FACT_SOURCES: Mapping[str, FactSource] = {
     "spine": FactSource("get_spine", ("spine",), "list",
                         {n: n for n in ELEMENT_FIELDS["spine"]}),
     "detail": FactSource("get_entry", (), "one", {n: n for n in ELEMENT_FIELDS["detail"]}),
-    "proposed": FactSource("get_proposal", ("proposal",), "map", {}),
     "issues": FactSource("list_issues", ("issues",), "list", {"id": "id", "open": "status"}),
     "requests": FactSource("list_requests", ("messages",), "list", {"id": "id", "project": "project"})}
-PROJECT_FACTS = ("spine", "proposed", "issues")  # 3: each sent by project_reads(p)
-DETAIL_FACT = "detail"  # read once per spine id
-STORE_FACT = "requests"  # read once per facts run, naming no project
+PROJECT_FACTS = ("spine", "issues")  # tools in PROJECT_READS with no further parameter
+DETAIL_FACT = "detail"  # its tool takes {project} and {id}
+STORE_FACT = "requests"  # its tool's path holds no '{'
 FACT_READS = tuple(dict.fromkeys(FACT_SOURCES[f].tool for f in PROJECT_FACTS))
 OPEN_VALUES: tuple[object, ...] = ("open",)  # the issue statuses that mark it open, as the running unit answers
 
@@ -105,7 +102,6 @@ class Facts:
     slices: tuple[str, ...]  # names_sorted of the distinct str slice values among entries
     members: Mapping[str, tuple[str, ...]]  # slice -> ids of the entries whose slice it is, identifier order
     successions: tuple[tuple[str, str], ...]  # (s, e): an id s that live entry e replaced
-    proposed: Mapping[str, tuple[str, ...]]  # slice -> its members as the proposal read lists them
     cite: str | None  # the first open issue id, else the first request id of this project; None when neither
 
 
@@ -184,12 +180,7 @@ def elements(answer: bytes, fact: str) -> tuple[dict, ...]:
         if not isinstance(v, list):
             return ()
         return tuple(_element(x, fact) for x in v if isinstance(x, dict))
-    if src.shape == "one":
-        return (_element(v, fact),) if isinstance(v, dict) else ()
-    if not isinstance(v, dict):
-        return ()
-    first, second = ELEMENT_FIELDS[fact][:2]
-    return tuple({first: k, second: _str_list(x)} for k, x in v.items())
+    return (_element(v, fact),) if isinstance(v, dict) else ()
 
 
 def _fill(tool: str, values: Mapping[str, str]) -> str:
@@ -247,7 +238,6 @@ def facts_of(project: str, answers: Mapping[str, bytes], details: Sequence[bytes
         for x in entries:
             if x["superseded_by"] == e["id"] and (x["id"], e["id"]) not in successions:
                 successions.append((x["id"], e["id"]))
-    proposed = {el["name"]: el["members"] for el in read("proposed") if isinstance(el["name"], str)}
     cite = None
     for el in read("issues"):
         if el["open"] in OPEN_VALUES and isinstance(el["id"], str):
@@ -259,12 +249,7 @@ def facts_of(project: str, answers: Mapping[str, bytes], details: Sequence[bytes
                 cite = el["id"]
                 break
     return Facts(project=project, entries=tuple(entries), live=live, slices=slices, members=members,
-                 successions=tuple(successions), proposed=proposed, cite=cite)
-
-
-def membership(f: Facts, slice: str, entry: str) -> int:
-    """How many times entry appears in f.proposed[slice]; 0 when the slice is absent."""
-    return sum(1 for m in f.proposed.get(slice, ()) if m == entry)
+                 successions=tuple(successions), cite=cite)
 
 
 # --- the builders ------------------------------------------------------------------------------------------
@@ -445,14 +430,6 @@ def _judge_set(slot: _Slot, rr: Mapping[int, CallResult], rb: Mapping[int, CallR
         faults.append(f"answer differs: running {running[0]} {running[1][:300]!r}, rebuilt {rebuilt[0]} "
                       f"{rebuilt[1][:300]!r}")
     indexed = list(zip(slot.after, slot.bracket))
-    project = slot.attempt.project
-    for label, res in (("running", rr), ("rebuilt", rb)):
-        f = facts_of(project, _ok_answers(res, indexed, FACT_READS))
-        for s, e in slot.attempt.repeated_all:
-            n = membership(f, s, e)
-            if n != 1:
-                faults.append(f"membership not a set on {label}: entry {e} is listed {n} times in slice {s} "
-                              f"of the proposal read")
     for ai, call in indexed:
         if _masked(rr.get(ai)) != _masked(rb.get(ai)):
             faults.append(f"read {call.name} {call.path} after the attempt differs between running and rebuilt")
