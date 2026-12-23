@@ -279,6 +279,49 @@ def test_committed_page_equals_fresh_build():
     assert verdict.message == "committed page equals a fresh build"
 
 
+def test_committed_page_published(tmp_path):
+    import shutil
+    import subprocess
+
+    from pagebuild.check import BUILD_COMMAND, BUILD_TIMEOUT_S, COMMITTED, OUT_DIR, OUT_PAGE, PAGE_PATH
+    from pagebuild.manifest import pinned_version, read_manifest, stage
+
+    root = REPO_ROOT
+    d = root / "dashboard"
+    assert PAGE_PATH in COMMITTED
+    committed = (root / PAGE_PATH).read_bytes()
+
+    entries = read_manifest(d)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    stage(d, entries, scratch)
+
+    bun = shutil.which(BUILD_COMMAND[0])
+    assert bun is not None, "page builder not installed: bun"
+    try:
+        v = subprocess.run([bun, "--version"], check=True, capture_output=True).stdout.decode("utf-8").strip()
+    except OSError as e:
+        pytest.fail(f"page builder bun could not be started: {e}")
+    pinned = pinned_version(scratch)
+    assert v == pinned, f"bun version {v} differs from pinned {pinned}"
+
+    r = subprocess.run(
+        [bun, *BUILD_COMMAND[1:]], cwd=scratch, capture_output=True, timeout=BUILD_TIMEOUT_S, check=False,
+    )
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    out = [p.relative_to(scratch).as_posix() for p in (scratch / OUT_DIR).rglob("*") if p.is_file()]
+    assert out == [OUT_PAGE], out
+    fresh = (scratch / OUT_PAGE).read_bytes()
+
+    assert committed == fresh
+    assert b"\r" not in committed
+    committed.decode("utf-8")
+    assert committed.count(b'<script type="module">') == 1
+    assert b"<!--bundle-->" not in committed
+    assert str(scratch).encode("utf-8") not in committed
+    assert (root / PAGE_PATH).read_bytes() == committed
+
+
 FIXTURE_MANIFEST = b"build.ts\nbun-version\nmanifest.txt\n"
 BUILD_TS_HEAD = 'import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";\n'
 
