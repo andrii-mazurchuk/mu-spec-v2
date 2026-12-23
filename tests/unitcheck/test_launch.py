@@ -1,9 +1,9 @@
 """unitcheck.launch: the shared interposed launch, its InterposedLauncher and Control.
 
-test_launch_start_module_env_and_tags launches a scratch install whose start module (S-491 ENTRY_FILE)
+test_launch_start_module_env_and_tags launches a scratch install whose start module (S-692 ENTRY_FILE)
 reports what it was given and makes one lookup and one GitHub request; test_restart_children_and_refusals
 covers restart, a spawned child, a __main__-only install, the loopback refusal and the launcher's own
-starts through S-491; test_seeded_launch_form covers the one seeded launch form. All use a session's
+starts through S-692; test_seeded_launch_form covers the one seeded launch form. All use a session's
 StandIn and Neighbour. The modules under test are imported inside each test, so while they are absent
 only these tests fail.
 """
@@ -487,7 +487,7 @@ def test_restart_children_and_refusals(tmp_path, monkeypatch):
         assert bare.exit_code not in (None, 0), bare.exit_code
         assert read(heard_path) == "", read(heard_path)
 
-        # Exits: S-491 classes the start; ready said True once the hello came, and no /health was asked.
+        # Exits: S-692 classes the start; ready said True once the hello came, and no /health was asked.
         # 'hhxhhh' has no reach port, so the listener sits on the healthy port a /health poll would ask;
         # it opens inside ready, after the runner's check that the port refuses.
         answers = []
@@ -541,7 +541,13 @@ def test_restart_children_and_refusals(tmp_path, monkeypatch):
         assert it2.control.records()[0].ordinal == 1, it2.control.records()
         attempts = it2.control.attempts()
         spawns = [a for a in attempts if a.op == "spawn"]
-        assert [(a.process, a.child) for a in spawns] == [(0, 1)], spawns
+        # On POSIX the first spawn also starts the resource tracker, covered as S-705's TRACKER_PROCESS.
+        expected = [(0, 1)]
+        if sys.platform != "win32":
+            from unitcheck.spawned import TRACKER_PROCESS
+
+            expected = sorted([(0, 1), (0, TRACKER_PROCESS)])
+        assert sorted((a.process, a.child) for a in spawns) == expected, spawns
         child = [a for a in attempts if a.op == "lookup" and a.process == 1]
         assert sorted(a.name for a in child) == sorted(f"n{i}.invalid" for i in range(500)), len(child)
         assert {a.call for a in child} == {0}, {a.call for a in child}
@@ -594,7 +600,7 @@ def test_seeded_launch_form(tmp_path):
             try:
                 it = start(c, START_VARIANT, root, own_env, L)
             except RunnerError as e:
-                raise AssertionError(f"S-491 start of {c} through InterposedLauncher raised {e!r}") from e
+                raise AssertionError(f"S-692 start of {c} through InterposedLauncher raised {e!r}") from e
             started.append(it)
             assert it.outcome == "listening", (it.outcome, it.stdout, it.stderr)
             stop(it)
