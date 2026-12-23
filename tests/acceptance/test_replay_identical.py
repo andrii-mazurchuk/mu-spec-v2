@@ -1,4 +1,4 @@
-"""A scripted write history leaves both units' stores and answers identical, call for call (T-714).
+"""A scripted write history leaves both units' stores and answers identical, call for call (T-791).
 
 A differential test: neither unit is imported by this process. The inputs come from S-508's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch,
@@ -199,9 +199,8 @@ class Script:
         assert status == 200, f"GET /tools answered {status}: {raw!r}"
         self.rt = read_tools(decode(raw))
         self.read_answers: list[tuple[str, str, str, int, bytes]] = []  # (project, tool, path, status, body)
-        self.uncovered = {}
         for p in PROJECTS:
-            calls, self.uncovered[p] = read_calls(self.rt, p, {"id": [self.i1, self.ba]})
+            calls, _ = read_calls(self.rt, p, {"id": [self.i1, self.ba]})  # the calls only; uncovered is dropped
             for c in calls:
                 status, raw = self.call(self.port, "GET", c.path, dict(c.args) if c.args else None)
                 self.read_answers.append((p, c.tool, c.path, status, raw))
@@ -269,7 +268,6 @@ def test_replayed_store_equals_running_unit(request, tmp_path):
         assert found is None, f"{step}: first difference at {found}: {b_run!r} vs {b_reb!r}"
 
     # 3. the read answers agree call for call; the gate and wave reads were exercised
-    print(f"uncovered reads of 'rp': {run.uncovered['rp']!r}")
     names = {t.name for t in run.rt}
     assert set(GATED_READS) <= names, f"the running unit lists no {set(GATED_READS) - names!r}"
     for name in GATED_READS:
