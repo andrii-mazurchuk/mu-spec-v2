@@ -1,4 +1,4 @@
-"""The one boundary that lists, reads, replaces and appends under the store root (S-601).
+"""The one boundary that lists, reads, replaces and appends under the store root (S-700).
 
 The store root is config.root, the projects location. Each project is a directory directly under it
 holding its manifest and, when present, its cut log, its Ship log, its key log and its stored files
@@ -219,7 +219,14 @@ def _settle(d: pathlib.Path) -> None:
     on_disk = _on_disk(d)
     if all(_identifier(str(i)) in on_disk for i in journal[JOURNAL_IDS]):
         final = d / MANIFEST_NAME
-        _replace_file(final, journal[JOURNAL_MANIFEST].encode("utf-8"))
+        tmp = temp_path(final)
+        # text mode with write_text's arguments (encoding utf-8, newline None), so its newline
+        # translation is the running unit's too
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(journal[JOURNAL_MANIFEST])
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, final)
     pending.unlink()
     _fsync_dir(d)
 
