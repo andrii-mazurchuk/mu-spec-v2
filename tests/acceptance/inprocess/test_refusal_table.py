@@ -1,4 +1,4 @@
-"""The differential's refusal table mirrors S-523's four coverage lists (T-511).
+"""The differential's refusal table mirrors S-690's four coverage lists (T-759).
 
 An in-process check under tests/acceptance/inprocess: the autouse rebuilt_package fixture checks
 mu_spec comes from the rebuilt install, and acceptance_inputs fails the test (never skips it) when an
@@ -17,7 +17,6 @@ def test_refusal_table_partitions_catalogue():
         STORED_KEYS,
         UNREACHED_KEYS,
     )
-
     from tests.acceptance.refusal_attempts import ATTEMPTS, QUOTED
     from tests.acceptance.refusal_table import (
         CALL_TABLE,

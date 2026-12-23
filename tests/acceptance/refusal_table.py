@@ -1,9 +1,9 @@
-"""The refusal catalogue as the differential tests read it, written from S-523's listing (T-511).
+"""The refusal catalogue as the differential tests read it, written from S-690's listing (T-759).
 
 A data module: it imports nothing, so the differential tests, which import no mu_spec module, take
 each key's status and template from here. CALL_TABLE, STORED_TABLE and INSTALL_TABLE map a key to
-(status, template), in the order of S-523's CALL_KEYS, STORED_KEYS and INSTALL_KEYS; UNREACHED is
-S-523's UNREACHED_KEYS. Their agreement with mu_spec.refusals is held in process by
+(status, template), in the order of S-690's CALL_KEYS, STORED_KEYS and INSTALL_KEYS; UNREACHED is
+S-690's UNREACHED_KEYS. Their agreement with mu_spec.refusals is held in process by
 `test_refusal_table_partitions_catalogue`. Every template is the running unit's text: '{x!r}' where
 it inserts a repr, literal quotes where it writes them, '{{' and '}}' for a literal brace.
 """
@@ -220,7 +220,7 @@ _CATALOGUE = (
     _r("NOT_AN_ENTRY", 400, "{id} is not an entry in {project!r}"),
     _r("TWO_OWNERS", 400,
      "{id} is proposed for both {first!r} and {second!r}. One entry belongs to exactly one slice -- two "
-     "owners means two sessions may edit it and neither knows."),
+     "owners means two sessions may edit it and neither knows"),
     # get_doc
     _r("NO_DOCUMENT", 404, "no document named {name!r}"),
     # Ship and delegated Ship
