@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 from mu_spec.codec import MUTATION_KIND, LogRecord, _dumps, new_log_record, thaw_value
 from mu_spec.keys import REPLAY_STATUS
-from mu_spec.refusals import Check, CheckContext, CheckOrder, Refused, refuse
+from mu_spec.refusals import Check, CheckContext, Refused, refuse
 from mu_spec.writer import INBOX_FILE, ISSUES_FILE, Built, Outcome, WriteCall
 from mu_spec.writes.reasonform import answer_body
 
@@ -304,7 +304,6 @@ class _ProjectHandler:
     running unit leaves for it, and a replay its change line at the replay status."""
 
     tool = ""
-    check_order: CheckOrder = ()
 
     def __init__(self, runtime: Runtime) -> None:
         self._runtime = runtime
