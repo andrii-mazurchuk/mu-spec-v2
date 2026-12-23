@@ -52,6 +52,7 @@ PROCESS_EVENTS = (
     "_winapi.CreateProcess",
     "_posixsubprocess.fork_exec",
 )
+ROUTE_WRAPPERS = ("subprocess.Popen", "os.spawnv", "os.spawnve", "os.spawnvp", "os.spawnvpe")
 OPS = ("lookup", "connect", "send", "bind", "spawn", "process")
 OUTCOMES = ("passed", "failed", "lost")
 BREAKS = ("torn", "unparsed", "child")
@@ -619,6 +620,42 @@ def _wrap_lookup(op: str, wrapper: Callable) -> Callable:
     return call
 
 
+def _wrap_route(event: str, real: Callable) -> Callable:
+    """One call of a library process route is one 'process' attempt; its inner starts run inside wrapping()."""
+
+    def call(*args, **kwargs):
+        if _inside():
+            return real(*args, **kwargs)
+        try:
+            with wrapping():
+                _attempt("process", event)
+        except Exception:  # noqa: BLE001, S110 - a report must never fail the unit's own call
+            pass
+        with wrapping():
+            return real(*args, **kwargs)
+
+    call.__name__ = getattr(real, "__name__", event)
+    call.__qualname__ = getattr(real, "__qualname__", event)
+    call.__doc__ = getattr(real, "__doc__", None)
+    return call
+
+
+def _wrap_routes() -> None:
+    import subprocess
+
+    for event in ROUTE_WRAPPERS:
+        if event == "subprocess.Popen":
+            _REAL[event] = subprocess.Popen.__init__
+            setattr(subprocess.Popen, "__init__", _wrap_route(event, subprocess.Popen.__init__))  # noqa: B010
+            continue
+        name = event[len("os.") :]
+        real = getattr(os, name, None)
+        if real is None:
+            continue
+        _REAL[event] = real
+        setattr(os, name, _wrap_route(event, real))
+
+
 # --- the audit hook ------------------------------------------------------------------------------
 
 
@@ -636,12 +673,7 @@ def _hook(event: str, hargs: tuple) -> None:
 
 def _hooked(event: str, hargs: tuple) -> None:
     if event in _PROCESS_EVENT_SET:
-        # A Popen raises its own event and then the platform's; one process start is one attempt.
-        if event == "subprocess.Popen":
-            _LOCAL.popen = True
-        elif getattr(_LOCAL, "popen", False):
-            _LOCAL.popen = False
-            return
+        # A library route's inner events are raised inside its wrapper and never reach here.
         _attempt("process", event)
         return
     if event in _LOOKUP_EVENT_SET:
@@ -1068,4 +1100,5 @@ def install(args: LaunchArgs) -> None:
     os.fdopen = _fdopen
 
     sys.addaudithook(_hook)
+    _wrap_routes()
     atexit.register(_at_exit)
