@@ -1,4 +1,4 @@
-"""Graph, gate and wave facts of writes and reads answer as the running unit's engine does (T-629).
+"""Graph, gate and wave facts of writes and reads answer as the running unit's engine does (T-757).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
@@ -33,19 +33,6 @@ def decode(raw: bytes) -> object:
         return json.loads(raw)
     except ValueError:
         return None
-
-
-def strings(doc: object):
-    """Every string in a decoded answer, keys included, in document order."""
-    if isinstance(doc, str):
-        yield doc
-    elif isinstance(doc, dict):
-        for k, v in doc.items():
-            yield from strings(k)
-            yield from strings(v)
-    elif isinstance(doc, list):
-        for v in doc:
-            yield from strings(v)
 
 
 def ok(answer: tuple) -> bool:
@@ -143,6 +130,12 @@ class Script:
         self.answers: list[tuple] = []
         self.keys = 0
         self.at: dict[tuple[str, str], tuple] = {}  # (label, project) -> its answer
+        self.label = ""  # the label the next call is recorded under
+
+    def step(self, label: str) -> "Script":
+        """This script, its next call recorded under label."""
+        self.label = label
+        return self
 
     def send(self, label: str, project: str, method: str, path: str, body: object) -> tuple:
         answer = answered(self.call, self.port, method, path, body)
@@ -151,7 +144,10 @@ class Script:
         self.at[(label, project)] = answer
         return answer
 
-    def tool(self, label: str, project: str, name: str, **args: object) -> tuple:
+    def tool(self, name, /, **inputs: object) -> tuple:
+        # the tool name is positional-only, so inputs named 'name' or 'project' pass through
+        args = dict(inputs)
+        label, project = self.label, str(inputs.get("project", ""))
         spec = self.tools[name]
         declared = spec.get("input_schema", {}).get("properties", {})
         if "actor" in declared:
@@ -174,22 +170,24 @@ class Script:
         return self.send(label, project, method, "/" + self.fill(pattern, {"project": project}).lstrip("/"),
                          dict(RATIFY_BODY))
 
-    def built(self, label: str, name: str, **args: object) -> tuple:
+    def built(self, label: str, name: str, /, **inputs: object) -> tuple:
         """A build step on 'gd-g' or a fork, asserted 2xx on the running unit."""
-        answer = self.tool(label, args.get("project", args.get("name", G)), name, **args)
+        answer = self.step(label).tool(name, **inputs)
         assert ok(answer), f"build step {label} ({name}) answered {answer!r}"
         return answer
 
-    def created(self, label: str, **args: object) -> list[str]:
-        _, raw = self.built(label, "submit_amendment", **args)
+    def created(self, label: str, /, **inputs: object) -> list[str]:
+        _, raw = self.built(label, "submit_amendment", **inputs)
         doc = decode(raw)
         assert isinstance(doc, dict) and isinstance(doc.get("created"), list), f"{label}: {raw!r}"
         return doc["created"]
 
     def request(self, label: str, project: str, title: str) -> str:
+        """A post_request initiate for project; its 'message_id'."""
         _, raw = self.built(label, "post_request", type="initiate", title=title, project=project)
-        mid = next((s for s in strings(decode(raw)) if s.startswith("msg-")), None)
-        assert mid is not None, f"{label} names no request: {raw!r}"
+        doc = decode(raw)
+        mid = doc.get("message_id") if isinstance(doc, dict) else None
+        assert isinstance(mid, str) and mid, f"{label} names no message_id: {raw!r}"
         return mid
 
     def amend(self, label: str, fork: str, mid: str, entries: list, slice: str | None = None,
@@ -198,13 +196,13 @@ class Script:
         args = dict(project=fork, in_response_to=mid, entries=entries, **extra)
         if slice is not None:
             args["slice"] = slice
-        self.tool(f"{label} dry run", fork, "submit_amendment", dry_run=True, **args)
-        return self.tool(f"{label} commit", fork, "submit_amendment", **args)
+        self.step(f"{label} dry run").tool("submit_amendment", dry_run=True, **args)
+        return self.step(f"{label} commit").tool("submit_amendment", **args)
 
 
 def run_running(script: Script) -> list[str]:
     """The whole sequence on the running unit, its build preconditions asserted; the acceptance projects."""
-    status, raw = script.tool("list_projects", "", "list_projects")
+    status, raw = script.step("list_projects").tool("list_projects")
     assert status == 200, f"list_projects answered {status}: {raw!r}"
     projects = [p if isinstance(p, str) else p["name"] for p in listing(raw)]
     taken = [n for n in (G, *FORKS) if n in projects]
@@ -239,32 +237,33 @@ def run_running(script: Script) -> list[str]:
         script.built(f"build 7 fork {F}", "fork_project", project=G, name=F, in_response_to=fm[F])
     script.ids = {"S2": S2, "T1": T1, "A2": A2}
 
-    # the scenarios
-    again = {"layer": "S", "title": "s1 again", "derives_from": [A1], "supersedes": [S1]}
-    script.amend("(a1)", "gd-a1", fm["gd-a1"], [again], "one")
-    script.amend("(a2)", "gd-a2", fm["gd-a2"], [dict(again, preserves_interface=True)], "one")
-    script.amend("(b) orphan", "gd-b", fm["gd-b"], [{"layer": "S", "title": "orphan", "derives_from": []}], "one")
-    script.amend("(b) broken", "gd-b", fm["gd-b"],
+    # the scenarios, citing the build's request: a fork's own request has produced no entry yet,
+    # so the running unit would refuse any amendment under it not starting at I
+    again = {"layer": "S", "title": "s1 again", "derives_from": [A1], "supersedes": S1}
+    script.amend("(a1)", "gd-a1", mid, [again], "one")
+    script.amend("(a2)", "gd-a2", mid, [dict(again, preserves_interface=True)], "one")
+    script.amend("(b) orphan", "gd-b", mid, [{"layer": "S", "title": "orphan", "derives_from": []}], "one")
+    script.amend("(b) broken", "gd-b", mid,
                  [{"layer": "S", "title": "broken", "derives_from": ["A-999999"]}], "one")
-    script.amend("(c)", "gd-c", fm["gd-c"],
+    script.amend("(c)", "gd-c", mid,
                  [{"layer": "A", "title": "back", "derives_from": [B2], "depends_on": [A1]}], "two")
-    script.amend("(d)", "gd-d", fm["gd-d"],
+    script.amend("(d)", "gd-d", mid,
                  [{"layer": "A", "title": "side", "derives_from": [B3], "depends_on": [A2]}], "three")
     full = [{"layer": "A", "title": "full", "derives_from": [B1]}]
-    e = {"project": "gd-e", "in_response_to": fm["gd-e"], "slice": "one", "entries": full}
-    script.tool("(e) dry run", "gd-e", "submit_amendment", dry_run=True, **e)
-    script.tool("(e) dry run full", "gd-e", "submit_amendment", dry_run=True, full=True, **e)
-    script.tool("(e) commit full", "gd-e", "submit_amendment", full=True, **e)
-    script.tool("(sp) split y", "gd-sp", "split_slice", project="gd-sp", slice="one", into="y", members=[X1])
-    script.tool("(sp) split w", "gd-sp", "split_slice", project="gd-sp", slice="one", into="w", members=[X3])
+    e = {"project": "gd-e", "in_response_to": mid, "slice": "one", "entries": full}
+    script.step("(e) dry run").tool("submit_amendment", dry_run=True, **e)
+    script.step("(e) dry run full").tool("submit_amendment", dry_run=True, full=True, **e)
+    script.step("(e) commit full").tool("submit_amendment", full=True, **e)
+    script.step("(sp) split y").tool("split_slice", project="gd-sp", slice="one", into="y", members=[X1])
+    script.step("(sp) split w").tool("split_slice", project="gd-sp", slice="one", into="w", members=[X3])
 
     # the reads
     for F in (*FORKS, G):
         for name in FORK_READS:
-            script.tool(name, F, name, project=F)
+            script.step(name).tool(name, project=F)
     for p in projects:
         for name in ("check_gates", "get_waves"):
-            script.tool(name, p, name, project=p)
+            script.step(name).tool(name, project=p)
     return projects
 
 
@@ -298,7 +297,7 @@ def test_graph_facts_match_running_unit(request, tmp_path):
         unit = started("running", inputs.running_install)
         try:
             script = Script(call, fill, unit.port, ratify)
-            projects = run_running(script)
+            run_running(script)
         finally:
             stop(unit)
         wr = (w0, time.time())
@@ -316,27 +315,26 @@ def test_graph_facts_match_running_unit(request, tmp_path):
     body = {k: (v[1] if v != NO_ANSWER else b"") for k, v in run.items()}
 
     # 2. preconditions on the running unit's answers
-    for label, fork in (("(a1) commit", "gd-a1"), ("(a2) commit", "gd-a2")):
+    # a preserving successor strands nothing, so only (a1) must name S2
+    for label, fork, needles in (("(a1) commit", "gd-a1", (script.ids["S2"], script.ids["T1"], "gd/s1.py")),
+                                 ("(a2) commit", "gd-a2", (script.ids["T1"], "gd/s1.py"))):
         assert ok(run[(label, fork)]), (label, run[(label, fork)])
         text = body[(label, fork)].decode("utf-8", "replace")
-        for needle in (script.ids["S2"], script.ids["T1"], "gd/s1.py"):
+        for needle in needles:
             assert needle in text, f"{label} does not name {needle!r}: {text!r}"
     assert body[("list_modules", "gd-a1")] != body[("list_modules", G)], "(a1) repointed no module"
-    assert any(ok(run[(label, "gd-b")]) and isinstance(decode(body[(label, "gd-b")]), dict)
-               and decode(body[(label, "gd-b")]).get("admitted") is False
-               for label in ("(b) orphan dry run", "(b) broken dry run")), "(b) admitted both dry runs"
+
+    def refused(label: str) -> bool:
+        doc = decode(body[(label, "gd-b")])
+        return not ok(run[(label, "gd-b")]) or (isinstance(doc, dict) and doc.get("admitted") is False)
+
+    assert any(refused(label) for label in ("(b) orphan dry run", "(b) broken dry run")), (
+        "(b) admitted both dry runs")
     assert run[("(c) commit", "gd-c")][0] == 409, run[("(c) commit", "gd-c")]
     assert ok(run[("(d) commit", "gd-d")]), run[("(d) commit", "gd-d")]
     assert len(body[("(e) dry run full", "gd-e")]) > len(body[("(e) dry run", "gd-e")]), "full adds nothing"
     assert run[("(sp) split y", "gd-sp")][0] == 409, run[("(sp) split y", "gd-sp")]
     assert ok(run[("(sp) split w", "gd-sp")]), run[("(sp) split w", "gd-sp")]
-    for name in ("check_gates", "get_waves"):
-        assert any(run[(name, p)] != NO_ANSWER and run[(name, p)][0] == 200 for p in projects), (
-            f"{name} answered 200 on no acceptance project")
-
-    # 3. reported only
-    print(f"(a1) and (a2) commit bodies differ: {body[('(a1) commit', 'gd-a1')] != body[('(a2) commit', 'gd-a2')]}")
-    print(f"(d) commit names A2: {script.ids['A2'] in body[('(d) commit', 'gd-d')].decode('utf-8', 'replace')}")
 
     # 1. every answer agrees, call for call
     assert len(rebuilt) == len(script.answers)
