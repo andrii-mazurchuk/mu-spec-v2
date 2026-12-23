@@ -174,7 +174,7 @@ _CATALOGUE = (
      "unit contains"),
     _r("ENTRY_IN_NO_UNIT", 400,
      "{id} belongs to no work unit. Either it is not a spec or test entry, or no module implements it -- "
-     "an entry nothing implements is in no unit and so is in no piece of work."),
+     "an entry nothing implements is in no unit and so is in no piece of work"),
     # declare_module
     _r("MODULE_PATH_REQUIRED", 400, "'path' is required"),
     _r("MODULE_IMPLEMENTS_BAD", 400, "'implements' must be a list of spec identifiers"),

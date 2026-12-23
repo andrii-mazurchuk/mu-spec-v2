@@ -11,7 +11,9 @@ An attempt is a dict:
 - 'source': True when it runs on a fork 'rk-<i>' of the chosen acceptance project, made by
   post_request (type 'initiate') then fork_project citing it; False when it needs no project, or
   creates its own.
-- 'steps': each (name, args) or (name, args, takes). name is a tool, a person-only action, 'http'
+- 'fork' (optional): the fork's name when it is not 'rk-<i>' (SHIP_DEAD_END's 'rk-dead').
+- 'steps': each (name, args) or (name, args, takes). A name starting with '!' is a precondition: its
+  answer must be 2xx, else the attempt fails naming it. name is a tool, a person-only action, 'http'
   (args: method, path and a raw text body or None, sent as given) or a harness step: '@hold' and
   '@release' (the GitHub stand-in's hold mode), '@clear' (its record emptied), '@dead_end'
   (SHIP_DEAD_END's steps 1 and 2, binding X and S_new). takes maps a name to the key whose first
@@ -70,8 +72,11 @@ _SHIPPABLE = (
 )
 
 
-def _a(steps: tuple | list, fixed: dict | None = None, source: bool = _ON) -> dict:
-    return {"source": source, "steps": tuple(steps), "fixed": dict(fixed or {})}
+def _a(steps: tuple | list, fixed: dict | None = None, source: bool = _ON, fork: str | None = None) -> dict:
+    out = {"source": source, "steps": tuple(steps), "fixed": dict(fixed or {})}
+    if fork is not None:
+        out["fork"] = fork
+    return out
 
 
 ATTEMPTS: dict[str, dict] = {
@@ -304,12 +309,12 @@ ATTEMPTS: dict[str, dict] = {
                               {"given": "rk-other", "serving": "$G"}),
     "SHIP_DEAD_END": _a([
         ("@dead_end", {}),
-        ("declare_module", {"project": "$F", "path": "dead/end.py", "implements": ["$S_new"]}),
-        ("cut_units", {"project": "$F"}),
-        ("set_repo", {"project": "$F", "repo": "o/r"}),
+        ("!declare_module", {"project": "$F", "path": "dead/end.py", "implements": ["$S_new"]}),
+        ("!cut_units", {"project": "$F"}),
+        ("!set_repo", {"project": "$F", "repo": "o/r"}),
         ("@clear", {}),
         ("emit_tickets", {"project": "$F", "build": "$G"}),
-    ], {"retired": "$X", "where": "$S_new"}),
+    ], {"retired": "$X", "where": "$S_new"}, fork="rk-dead"),
     "SHIP_UNIT_CYCLE": _a([  # B superseded by B' depending on A, preserving its interface: A -> B' -> A
         _fork_issue("$CYC_B"),
         ("submit_amendment", {"project": "$F", "in_response_to": "$iid", "slice": "$CYC_S",
