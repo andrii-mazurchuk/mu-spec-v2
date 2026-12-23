@@ -299,6 +299,10 @@ def test_runner_outcomes(tmp_path, monkeypatch):
     for taken in (9006, 19406):
         dump.unlink(missing_ok=True)
         with socket.socket() as listener:
+            if sys.platform != "win32":
+                # 19406 may sit in TIME_WAIT after serve; on Windows SO_REUSEADDR would let a
+                # second socket bind over a live one, so it is set off Windows only.
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", taken))
             listener.listen()
             restore(root, ps, pp)
