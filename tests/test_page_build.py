@@ -283,7 +283,14 @@ def test_committed_page_published(tmp_path):
     import shutil
     import subprocess
 
-    from pagebuild.check import BUILD_COMMAND, BUILD_TIMEOUT_S, COMMITTED, OUT_DIR, OUT_PAGE, PAGE_PATH
+    from pagebuild.check import (
+        BUILD_COMMAND,
+        BUILD_TIMEOUT_S,
+        COMMITTED,
+        OUT_DIR,
+        OUT_PAGE,
+        PAGE_PATH,
+    )
     from pagebuild.manifest import pinned_version, read_manifest, stage
 
     root = REPO_ROOT
