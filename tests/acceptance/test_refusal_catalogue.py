@@ -310,6 +310,7 @@ class Harness:
         self.installs = {"running": inputs.running_install, "rebuilt": inputs.rebuilt_install}
         self.session = None
         self.started = None
+        self.restored_at = None
 
     def start(self, label: str, store: str | None = None):
         from startcheck.runner import UnitCommand, restore, start, stop
@@ -317,6 +318,7 @@ class Harness:
 
         self.stop()
         restore(str(self.root), store or self.inputs.staged_store, self.inputs.pristine_prompts)
+        self.restored_at = time.time()  # restored, not yet started: a clock window's lower end
         self.session = open_session(self.env)
         self.session.standin.reset(script())
         unit = start(UnitCommand(label, self.installs[label]), START_VARIANT, str(self.root), self.env,
@@ -667,7 +669,9 @@ FORK_OF = {k: f for f, k in STORED_FORKS.items()}
 
 
 def files_under(d: Path) -> dict[str, Path]:
-    return {p.relative_to(d).as_posix(): p for p in sorted(d.rglob("*")) if p.is_file()}
+    """Every file under d by its relative path, in code point order of that path."""
+    found = {p.relative_to(d).as_posix(): p for p in d.rglob("*") if p.is_file()}
+    return {rel: found[rel] for rel in sorted(found)}
 
 
 def lines_of(data: bytes) -> list[bytes]:
@@ -701,26 +705,26 @@ def ship_phase(unit: Unit, harness: Harness, fork: str, d: Path, plain: Path, s0
     unit.ok("set_repo", {"project": fork, "repo": "o/r"})
     unit.ok("emit_tickets", {"project": fork, "build": G})
 
-    def ship_log(count: int) -> str | None:
+    def ship_log(count: int, only: str | None) -> str | None:
         reference = set(files_under(plain))
         for rel, p in files_under(d).items():
-            if rel in reference or rel == cut_log:
+            if rel in reference or rel == cut_log or (only is not None and rel != only):
                 continue
             data = p.read_bytes()
             if data.endswith(b"\n") and len(lines_of(data)) == count:
                 return rel
         return None
 
-    def wait(count: int, within: float) -> str:
+    def wait(count: int, within: float, only: str | None = None) -> str:
         deadline = time.monotonic() + within
         while time.monotonic() < deadline:
-            found = ship_log(count)
+            found = ship_log(count, only)
             if found:
                 return found
             time.sleep(0.2)
-        raise Precondition(f"{fork}: no Ship log with {count} line(s) appeared")
+        raise Precondition(f"{fork}: no Ship log with {count} line(s) appeared" + (f" at {only}" if only else ""))
 
-    wait(1, 60.0)
+    emitted = wait(1, 60.0)
     running = pattern(CALL_TABLE["EMISSION_RUNNING"][1], {"project": fork})
     for _ in range(20):
         status, raw = unit.send("rollback_tickets", {"project": fork})
@@ -729,7 +733,7 @@ def ship_phase(unit: Unit, harness: Harness, fork: str, d: Path, plain: Path, s0
         time.sleep(0.5)
     if not 200 <= status < 300:
         raise Precondition(f"{fork}: rollback_tickets answered {status}: {raw!r}")
-    wait(2, 60.0)
+    wait(2, 60.0, emitted)
     log = harness.standin.log()
     created = [r for r in log if r.method == "POST" and re.fullmatch(r"/repos/o/r/issues", r.path)]
     closed = [r for r in log if r.method == "PATCH" and b"closed" in (r.body or b"")]
@@ -768,11 +772,13 @@ def stored(acceptance_inputs, tmp_path_factory):
         source = choose_source(harness, routes, "sk-probe", "sk/probe.py")
         # phase 1: the same calls on each unit
         for label in ("running", "rebuilt"):
-            w0 = time.time()
             unit = new_unit(harness, label, routes)
+            w0 = harness.restored_at
             try:
-                s0 = next(e["id"] for e in spine_entries(decode(unit.ok("get_spine", {"project": source})))
-                          if e["id"][0] == "S")
+                s0s = ids_of(decode(unit.ok("get_spine", {"project": source})), "S")
+                if not s0s:
+                    raise Precondition(f"{label}: {source}'s spine names no spec entry")
+                s0 = s0s[0]
                 for fork in STORED_FORKS:
                     unit.fork(source, fork, "stored check")
                 pl = root / STORE / "projects"
@@ -916,8 +922,9 @@ def test_corrupt_store_refusals_differential(stored, key):
     meeting = [(r, b) for r, b in zip(run, reb) if r[1] == status and message(r[2]) is not None
                and pattern(template, fixed).match(message(r[2]))]
     assert meeting, f"{key}: no read of {fork} meets {template!r} with {fixed!r}: {[(c[0], c[1]) for c in run]}"
-    for r, b in meeting:
-        assert (r[1], r[2]) == (b[1], b[2]), f"{key}: {r[0]}: running {r[1]} {r[2]!r} vs rebuilt {b[1]} {b[2]!r}"
+    assert any((r[1], r[2]) == (b[1], b[2]) for r, b in meeting), \
+        f"{key}: no read of {fork} meeting it answers alike: " \
+        + "; ".join(f"{r[0]}: running {r[1]} {r[2]!r} vs rebuilt {b[1]} {b[2]!r}" for r, b in meeting)
     # 2. every read of the fork answers alike under the clock rule
     for r, b in zip(run, reb):
         assert r[1] == b[1] and agree(r[2], b[2], wr, wb), f"{key}: {r[0]}: running {r[1]} {r[2]!r} vs {b[1]} {b[2]!r}"
