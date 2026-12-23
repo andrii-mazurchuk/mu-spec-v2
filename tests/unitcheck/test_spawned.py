@@ -1,7 +1,9 @@
-"""unitcheck.spawned: the interposer carried into every child a unit starts through multiprocessing's spawn.
+"""unitcheck.spawned: the interposer carried into every spawn-route child (worker and POSIX resource tracker).
 
 test_spawned_child_interposed launches a scratch mu_spec through the shared launch, whose /go starts a
-spawn-context child; test_wrapper_shape calls cover in this process over a stubbed get_command_line.
+spawn-context child; test_wrapper_shape calls cover in this process over a stubbed get_command_line;
+test_tracker_cover calls it over both stubbed starters, then in a child interpreter under install
+with a scratch control listener read here.
 The modules under test are imported inside each test, so while they are absent only these tests fail.
 """
 
@@ -9,9 +11,15 @@ import base64
 import http.client
 import json
 import os
+import socket
+import subprocess
+import sys
+import threading
 import time
 from dataclasses import asdict, replace
+from pathlib import Path
 
+REPO = str(Path(__file__).resolve().parents[2])
 WAIT = 60.0
 
 R1 = b'{"kind":"probe","n":1}\n'
@@ -167,11 +175,22 @@ def test_spawned_child_interposed(tmp_path):
         session.close()
 
 
+def shape_args():
+    """The parent's LaunchArgs both cover tests wrap under: mode 'kth', k 2, one numeric_errors row per case."""
+    from unitcheck.interposer import NUMERIC_ERROR_CASES, LaunchArgs
+
+    return LaunchArgs(control=("127.0.0.1", 1), standin=("127.0.0.1", 2), github_host="api.github.com",
+                      neighbour_tcp=("127.0.0.1", 3), neighbour_udp=("127.0.0.1", 4), condition="present",
+                      log_path="x", mode="kth", k=2,
+                      numeric_errors=tuple((c, "gaierror", 1, "t") for c in NUMERIC_ERROR_CASES))
+
+
 def test_wrapper_shape(monkeypatch):
     import multiprocessing.spawn
+    import multiprocessing.util
 
     import unitcheck.interposer
-    from unitcheck.interposer import LaunchArgs, calibrate, launch_args
+    from unitcheck.interposer import launch_args
     from unitcheck.spawned import CHILD_PREFIX, SPAWN_PROGRAM_START, cover
 
     L = ["py", "-I", "-c", SPAWN_PROGRAM_START + "pipe_handle=5)", "--multiprocessing-fork"]
@@ -185,10 +204,9 @@ def test_wrapper_shape(monkeypatch):
     reports = []
     monkeypatch.setattr(multiprocessing.spawn, "get_command_line", orig)
     monkeypatch.setattr(unitcheck.interposer, "report", reports.append)
-    # numeric_errors has no default and launch_args requires every case in order: the host's own.
-    args = LaunchArgs(control=("127.0.0.1", 1), standin=("127.0.0.1", 2), github_host="api.github.com",
-                      neighbour_tcp=("127.0.0.1", 3), neighbour_udp=("127.0.0.1", 4), condition="present",
-                      log_path="x", mode="kth", k=2, numeric_errors=tuple(tuple(e) for e in calibrate()))
+    # A stub here, so teardown undoes cover's wrapper of it too (absent on win32, hence raising=False).
+    monkeypatch.setattr(multiprocessing.util, "spawnv_passfds", lambda path, args, passfds: 0, raising=False)
+    args = shape_args()
 
     cover(args, "/chk")
     r1 = multiprocessing.spawn.get_command_line(pipe_handle=5)
@@ -218,3 +236,181 @@ def test_wrapper_shape(monkeypatch):
     assert multiprocessing.spawn.get_command_line() == ["py", "x.py"]
     assert len(reports) == 3
     assert attempt(reports[2]) == spawn + (None, None, None, None, False)
+
+
+def launch_document(line):
+    """The decoded launch document a covered list carries two places after its '-c' program."""
+    return json.loads(base64.b64decode(line[line.index("-c") + 3]))
+
+
+class Control:
+    """The check's scratch control listener: every process's connection, all messages in arrival order."""
+
+    def __init__(self):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.address = self.listener.getsockname()[:2]
+        self.messages = []
+        self.open = 0
+        self.cond = threading.Condition()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            with self.cond:
+                self.open += 1
+            threading.Thread(target=self._read, args=(conn,), daemon=True).start()
+
+    def _read(self, conn):
+        try:
+            for line in conn.makefile("rb"):
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    message = {"t": "unreadable", "line": line.decode("utf-8", "replace")}
+                with self.cond:
+                    self.messages.append(message)
+                    self.cond.notify_all()
+        except OSError:
+            pass
+        finally:
+            conn.close()
+            with self.cond:
+                self.open -= 1
+                self.cond.notify_all()
+
+    def drained(self, ready):
+        """The messages once ready holds of them and every connection made has closed, or at WAIT."""
+        with self.cond:
+            self.cond.wait_for(lambda: ready(self.messages) and self.open == 0, WAIT)
+            return list(self.messages)
+
+    def close(self):
+        self.listener.close()
+
+
+# The child interpreter: install as process 0, cover, then one spawn-context worker that returns at once.
+TRACKED = r'''
+import json, multiprocessing, sys
+sys.path.insert(0, %r)
+sys.path.insert(0, %r)
+from unitcheck.interposer import install, launch_args
+from unitcheck.spawned import cover
+ARGS = launch_args(json.loads(sys.argv[1]))
+install(ARGS)
+cover(ARGS, %r)
+import target
+
+if __name__ == "__main__":
+    process = multiprocessing.get_context("spawn").Process(target=target.work)
+    process.start()
+    process.join()
+    sys.exit(0 if process.exitcode == 0 else 3)
+'''
+
+
+def test_tracker_cover(monkeypatch, tmp_path):
+    import multiprocessing.spawn
+    import multiprocessing.util
+
+    import unitcheck.interposer
+    from unitcheck.interposer import calibrate, launch_args
+    from unitcheck.spawned import (
+        CHILD_PREFIX,
+        COVERED,
+        SPAWN_PROGRAM_START,
+        TRACKER_PROCESS,
+        TRACKER_PROGRAM_START,
+        cover,
+    )
+
+    # Part 1, every platform: both wrappers over stubs, the tracker taking no spawn number.
+    started = []
+
+    def sp(path, args, passfds):
+        started.append((path, list(args), passfds))
+        return 4242
+
+    reports = []
+    monkeypatch.setattr(multiprocessing.spawn, "get_command_line",
+                        lambda **kwargs: ["py", "-c", SPAWN_PROGRAM_START + "pipe_handle=5)", "--multiprocessing-fork"])
+    monkeypatch.setattr(multiprocessing.util, "spawnv_passfds", sp, raising=False)
+    monkeypatch.setattr(unitcheck.interposer, "report", reports.append)
+    args = shape_args()
+
+    cover(args, "/chk")
+    g1 = multiprocessing.spawn.get_command_line(pipe_handle=5)
+    t = multiprocessing.util.spawnv_passfds("py", ["py", "-c", TRACKER_PROGRAM_START + ";main(7)"], (7,))
+    g2 = multiprocessing.spawn.get_command_line(pipe_handle=5)
+    o = multiprocessing.util.spawnv_passfds("py", ["py", "-c", "print(1)"], ())
+
+    assert t == o == 4242
+    assert len(started) == 2, started
+    path, tracker, passfds = started[0]
+    assert (path, passfds) == ("py", (7,))
+    assert tracker[:4] == ["py", "-c", CHILD_PREFIX + TRACKER_PROGRAM_START + ";main(7)", "/chk"], tracker
+    assert len(tracker) == 5, tracker
+    assert launch_args(json.loads(base64.b64decode(tracker[4]))) == replace(
+        args, process=TRACKER_PROCESS, mode="off", k=None
+    )
+    assert launch_document(g1)["process"] == 1
+    assert launch_document(g2)["process"] == 2
+    assert started[1] == ("py", ["py", "-c", "print(1)"], ())
+    assert [(m["t"], m["op"]) for m in reports] == [("attempt", "spawn")] * 4, reports
+    assert [(m["event"], m["child"]) for m in reports] == [
+        ("get_command_line", 1),
+        ("spawnv_passfds", TRACKER_PROCESS),
+        ("get_command_line", 2),
+        ("spawnv_passfds", None),
+    ]
+    assert len(COVERED) == 2
+    assert TRACKER_PROCESS == 2147483647
+
+    # Part 2: a real spawn in a child interpreter under install, every stream read to its end.
+    (tmp_path / "target.py").write_text("def work():\n    return None\n")
+    control = Control()
+    doc = {
+        "control": list(control.address),
+        "standin": ["127.0.0.1", 9],
+        "github_host": "api.github.com",
+        "neighbour_tcp": ["127.0.0.1", 9],
+        "neighbour_udp": ["127.0.0.1", 9],
+        "condition": "present",
+        "log_path": os.path.normcase(os.path.realpath(tmp_path / "lifecycle.log")),
+        "mode": "off",
+        "k": None,
+        "numeric_errors": [list(e) for e in calibrate()],
+        "process": 0,
+    }
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", TRACKED % (REPO, str(tmp_path), REPO), json.dumps(doc)],
+            cwd=REPO,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        output, _ = proc.communicate(timeout=WAIT)
+        text = output.decode("utf-8", "replace")
+        assert proc.returncode == 0, text
+
+        def hellos(ms):
+            return {m.get("process") for m in ms if m.get("t") == "hello"}
+
+        expected = {0, TRACKER_PROCESS, 1} if sys.platform != "win32" else {0, 1}
+        messages = control.drained(lambda ms: expected <= hellos(ms))
+    finally:
+        control.close()
+
+    parent = [m for m in messages if m.get("process") == 0 and m.get("t") == "attempt"]
+    spawns = [(m["event"], m["child"]) for m in parent if m["op"] == "spawn"]
+    if sys.platform == "win32":
+        assert [child for _, child in spawns] == [1], (messages, text)
+        assert not [m for m in messages if m.get("process") == TRACKER_PROCESS], messages
+    else:
+        assert spawns == [("spawnv_passfds", TRACKER_PROCESS), ("get_command_line", 1)], (messages, text)
+        assert not [m for m in parent if m["op"] == "process"], messages
+        assert hellos(messages) - {0} == {TRACKER_PROCESS, 1}, messages
