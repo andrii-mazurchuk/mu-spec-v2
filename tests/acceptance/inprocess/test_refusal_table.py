@@ -1,4 +1,4 @@
-"""The differential's refusal table mirrors S-523's four coverage lists (T-511).
+"""The differential's refusal table mirrors S-690's four coverage lists (T-759).
 
 An in-process check under tests/acceptance/inprocess: the autouse rebuilt_package fixture checks
 mu_spec comes from the rebuilt install, and acceptance_inputs fails the test (never skips it) when an

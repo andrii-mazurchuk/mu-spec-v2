@@ -1,4 +1,4 @@
-"""The attempt the call-key differential makes for each CALL_KEYS refusal (T-511, T-512).
+"""The attempt the call-key differential makes for each CALL_KEYS refusal (T-759, T-512).
 
 A data module: it imports nothing. ATTEMPTS maps each CALL_KEYS member to its attempt, and QUOTED
 maps (key, field) to the same attempt with the caller-supplied value of that field replaced by Q,
