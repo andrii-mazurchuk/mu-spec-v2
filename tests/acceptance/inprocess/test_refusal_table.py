@@ -17,7 +17,6 @@ def test_refusal_table_partitions_catalogue():
         STORED_KEYS,
         UNREACHED_KEYS,
     )
-
     from tests.acceptance.refusal_attempts import ATTEMPTS, QUOTED
     from tests.acceptance.refusal_table import (
         CALL_TABLE,
