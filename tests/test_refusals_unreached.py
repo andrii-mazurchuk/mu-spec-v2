@@ -1,10 +1,11 @@
-"""The two UNREACHED_KEYS refusals a handler raises, held in process (T-513, T-514).
+"""The two UNREACHED_KEYS refusals a handler raises, held in process (T-776, T-777).
 
-No call sequence reaches ISSUE_TARGET_NOT_ID or AUDIT_NOT_RECORDED on either unit (S-523), so each
+No call sequence reaches ISSUE_TARGET_NOT_ID or AUDIT_NOT_RECORDED on either unit (S-690), so each
 is held by a plain unit test of the rebuilt package: no acceptance input, no unit launched, no
 running-unit bytes. ISSUE_TARGET_NOT_ID's fixture is a record the rebuilt handlers wrote, thawed,
 one stored value changed and refrozen; AUDIT_NOT_RECORDED's failure is the store's append_log
-raising. Modules under test are imported inside each test, so a module not yet written fails only
+raising. Every arranging call is asserted 2xx, not one status: post_request, create_project and
+raise_issue admit with 201. Modules under test are imported inside each test, so a module not yet written fails only
 the tests that need it.
 """
 
@@ -72,13 +73,13 @@ def project_with_entry(rt, actor: str) -> str:
     from mu_spec.tools.catalogue import dispatch
 
     out = dispatch(rt, "post_request", {"type": "initiate", "title": actor, "project": "p", "actor": actor})
-    assert out.status == 200, out
+    assert 200 <= out.status < 300, out
     mid = one_match(out.body, r"msg-\d+")
     out = dispatch(rt, "create_project", {"project": "p", "in_response_to": mid, "actor": actor})
-    assert out.status == 200, out
+    assert 200 <= out.status < 300, out
     out = dispatch(rt, "submit_amendment", {"project": "p", "in_response_to": mid, "actor": actor,
                                             "entries": [{"layer": "I", "title": "one"}]})
-    assert out.status == 200, out
+    assert 200 <= out.status < 300, out
     created = plain(out.body)["created"]
     assert len(created) == 1, out
     return created[0]
@@ -103,7 +104,7 @@ def test_issue_target_not_id(monkeypatch, tmp_path):
     i1 = project_with_entry(rt, "itni")
     out = dispatch(rt, "raise_issue", {"project": "p", "target": i1, "kind": "additive", "claim": "itni",
                                        "actor": "itni"})
-    assert out.status == 200, out
+    assert 200 <= out.status < 300, out
     iid = one_match(out.body, r"iss-\d+")
 
     # the one issue the call stored, wherever today's layout keeps it, given a target that is no identifier
