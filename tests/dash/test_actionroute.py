@@ -1,6 +1,6 @@
 """mu_spec.dash.actionroute: the one path a person-only action request takes (S-694).
 
-T-752 pins that route_action answers the handler's own Outcome object once the
+T-764 pins that route_action answers the handler's own Outcome object once the
 published projection holds the action's generation, closes without an answer at
 the deadline, answers a refusal without waiting, passes an unmatched path on
 without calling handle_action, takes its point only after the handler returned,
@@ -109,7 +109,8 @@ class World:
         self.calls: list[str] = []
         self.record: list[str] = []
 
-        def set_labels(runtime, project, body):
+        # each fake takes S-691's four ActionHandler arguments, as the real handle_action calls them
+        def set_labels(runtime, project, body, actor):
             self.calls.append("set_labels")
             assert runtime is self.runtime
             assert project == "p"
@@ -118,12 +119,12 @@ class World:
             self.record.append("handler_end")
             return self.o200
 
-        def ratify(runtime, project, body):
+        def ratify(runtime, project, body, actor):
             self.calls.append("ratify")
             return self.o409
 
         def other(name):
-            def handler(runtime, project, body):
+            def handler(runtime, project, body, actor):
                 self.calls.append(name)
                 return Outcome(200, {})
 
