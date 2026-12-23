@@ -1,10 +1,11 @@
 """Creates are serialised in the registry: of two creates of one name, the second waits and gets the 409.
 
 The second create arrives while the first is held inside create_project, so the overlap is forced;
-a directory without a manifest counts as free; writer(p) is one object per project (T-125). The
+a directory without a manifest counts as free; writer(p) is one object per project (T-758). The
 running unit is the install at MU_SPEC_REFERENCE_INSTALL; its 409 for an existing name is captured
-from it. Modules under test are imported inside the test, so a module not yet written fails only
-the tests that need it.
+from it, started once through the shared launch and stopped before build_runtime, which binds no
+port. Modules under test are imported inside the test, so a module not yet written fails only the
+tests that need it.
 """
 
 import http.client
@@ -13,7 +14,6 @@ import os
 import pathlib
 import re
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -23,16 +23,16 @@ import pytest
 
 REFERENCE_VAR = "MU_SPEC_REFERENCE_INSTALL"
 HOST = "127.0.0.1"
-DEFAULT_PORT = 9006
-START_WINDOW_S = 20.0
-STOP_WINDOW_S = 15.0
+CONNECT_TIMEOUT_S = 5.0
+FREE_WINDOW_S = 10.0
 CALL_TIMEOUT_S = 30.0
 POLL_S = 0.1
 HOLD_S = 5.0
 OVERLAP_S = 0.3
-# what the interpreter itself needs to run on the host
-PASS_THROUGH = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
 ROUTE_FIELDS = ("route", "path", "url", "endpoint")
+CREATE_ROUTE = "create_project"  # the route a create_project's mutation record names, as the running unit logs it
+# state directory, host and port healthy; prompts, commit and token missing, as the unit runs bare
+VARIANT = "hhhmmm"
 
 
 def reference_install() -> str:
@@ -43,7 +43,18 @@ def reference_install() -> str:
 
 
 def port_is_free(port: int) -> bool:
+    """A connect is refused and a bind succeeds, SO_REUSEADDR set on POSIX as http.server sets it."""
+    try:
+        socket.create_connection((HOST, port), timeout=CONNECT_TIMEOUT_S).close()
+    except ConnectionRefusedError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if sys.platform != "win32":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((HOST, port))
         except OSError:
@@ -51,68 +62,12 @@ def port_is_free(port: int) -> bool:
     return True
 
 
-def free_high_port() -> int:
-    while True:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind((HOST, 0))
-            port = s.getsockname()[1]
-        if 1024 < port < 65536 and port != DEFAULT_PORT:
-            return port
-
-
-def listens(port: int) -> bool:
-    try:
-        with socket.create_connection((HOST, port), timeout=POLL_S * 5):
-            return True
-    except OSError:
-        return False
-
-
-class Unit:
-    """One unit process serving one state directory on one port."""
-
-    def __init__(self, install_root: str, state_dir: pathlib.Path, cwd: pathlib.Path) -> None:
-        from startcheck.runner import BOOTSTRAP
-
-        from mu_spec.outside import ENV_NAMES
-
-        self.port = free_high_port()
-        self.base = f"{HOST}:{self.port}"
-        env = {name: os.environ[name] for name in PASS_THROUGH if name in os.environ}
-        env.update({ENV_NAMES["state_dir"]: str(state_dir), ENV_NAMES["host"]: HOST,
-                    ENV_NAMES["port"]: str(self.port)})
-        self.err_path = cwd / f"unit-{self.port}.err"
-        with open(self.err_path, "wb") as err:
-            self.proc = subprocess.Popen(
-                (sys.executable, "-I", "-c", BOOTSTRAP, install_root),
-                cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-            )
-        deadline = time.monotonic() + START_WINDOW_S
-        while not listens(self.port):
-            if self.proc.poll() is not None or time.monotonic() > deadline:
-                self.stop()
-                pytest.fail(f"unit at {install_root} did not listen on {self.port}: {self.stderr()!r}")
-            time.sleep(POLL_S)
-
-    def stderr(self) -> str:
-        try:
-            return self.err_path.read_text("utf-8", "replace")
-        except OSError:
-            return ""
-
-    def stop(self) -> None:
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=STOP_WINDOW_S)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-        deadline = time.monotonic() + STOP_WINDOW_S
-        while not port_is_free(self.port):
-            if time.monotonic() > deadline:
-                pytest.fail(f"port {self.port} is still taken after the unit stopped")
-            time.sleep(POLL_S)
+def wait_port_free(port: int, when: str) -> None:
+    deadline = time.monotonic() + FREE_WINDOW_S
+    while not port_is_free(port):
+        if time.monotonic() > deadline:
+            pytest.fail(f"port {port} is not free {when}")
+        time.sleep(POLL_S)
 
 
 def http_request(base: str, method: str, path: str, body: bytes | None = None) -> tuple[int, bytes]:
@@ -218,22 +173,35 @@ def message_bytes(body: object, where: list) -> bytes:
 
 def running_exists_refusal(work: pathlib.Path, where: list) -> bytes:
     """M409: the message the running unit answers for a create_project of a name that exists."""
-    state = work / "state"
-    (state / "projects").mkdir(parents=True)
-    unit = Unit(reference_install(), state, work)
+    from startcheck.ownenv import own_env
+    from startcheck.runner import UnitCommand, reach_port, restore, start, stop
+
+    pristine_store = work / "pristine-store"
+    (pristine_store / "projects").mkdir(parents=True)
+    pristine_prompts = work / "pristine-prompts"
+    pristine_prompts.mkdir()
+    check_root = work / "check"
+    check_root.mkdir()
+    restore(str(check_root), str(pristine_store), str(pristine_prompts))
+    port = reach_port(VARIANT)
+    wait_port_free(port, "before the running unit's start")
+    started = start(UnitCommand("running", reference_install()), VARIANT, str(check_root), own_env())
     try:
+        assert started.outcome == "listening", f"the running unit did not listen: {started!r}"
+        base = f"{HOST}:{port}"
         rids = {}
         for actor in ("a", "b"):
-            status, raw, body = call(unit.base, "post_request", request_args("n", actor))
+            status, raw, body = call(base, "post_request", request_args("n", actor))
             assert admitted(status), f"post_request refused by the running unit: {status} {raw!r}"
             rids[actor] = request_id(body)
-        status, raw, _ = call(unit.base, "create_project", create_args("n", rids["a"], "a"))
+        status, raw, _ = call(base, "create_project", create_args("n", rids["a"], "a"))
         assert admitted(status), f"create_project refused by the running unit: {status} {raw!r}"
-        status, raw, body = call(unit.base, "create_project", create_args("n", rids["b"], "b"))
+        status, raw, body = call(base, "create_project", create_args("n", rids["b"], "b"))
         assert status == 409, f"the running unit answered a second create {status}: {raw!r}"
         return message_bytes(body, where)
     finally:
-        unit.stop()
+        stop(started)
+        wait_port_free(port, "after the running unit stopped")
 
 
 def set_environment(monkeypatch, **texts: str) -> None:
@@ -270,13 +238,17 @@ def posted(rt, project: str, actor: str) -> object:
     return request_id(json.loads(json.dumps(outcome.body)))
 
 
+def listing(directory: pathlib.Path) -> list[str]:
+    """Every file under directory, as sorted POSIX paths relative to it."""
+    return sorted(p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file())
+
+
 def test_concurrent_create_and_leftover(tmp_path, monkeypatch):
     from mu_spec.codec import MUTATION_KIND, record_path
+    from mu_spec.outside import PROJECTS_SUBDIR
     from mu_spec.registry import build_runtime
     from mu_spec.store import Store
     from mu_spec.tools.catalogue import dispatch
-
-    from mu_spec.outside import PROJECTS_SUBDIR
 
     where = message_location()
     running = tmp_path / "running"
@@ -285,7 +257,7 @@ def test_concurrent_create_and_leftover(tmp_path, monkeypatch):
 
     D = tmp_path / "state"
     root = D / PROJECTS_SUBDIR
-    left = record_path(root, "left").parent
+    left = root / "left"
     left.mkdir(parents=True)
     (left / "stray.txt").write_bytes(b"left by a crashed create")
     cwd = tmp_path / "cwd"
@@ -293,7 +265,8 @@ def test_concurrent_create_and_leftover(tmp_path, monkeypatch):
     monkeypatch.chdir(cwd)
     set_environment(monkeypatch, port="9100", state_dir=str(D))
     rt = build_runtime(ship_builder=lambda client: object(), github=FakeGitHub())
-    assert rt.config.root == root
+    R = pathlib.Path(rt.config.root)
+    assert R == root
 
     entered = threading.Event()
     release = threading.Event()
@@ -334,17 +307,21 @@ def test_concurrent_create_and_leftover(tmp_path, monkeypatch):
     assert answers["b"].status == 409, answers["b"]
     assert message_bytes(json.loads(json.dumps(answers["b"].body)), where) == M409
     assert b_early is False
-    mutations = rt.store.read_log(project="n", kind=MUTATION_KIND)
-    assert mutations, "no mutation record for 'n'"
+    # the posts each actor made to cite are mutation records for 'n' too; only the creates are judged
+    mutations = [record for record in rt.store.read_log(project="n", kind=MUTATION_KIND)
+                 if record.doc["facts"].get("route") == CREATE_ROUTE]
+    assert mutations, "no create_project mutation record for 'n'"
     assert mutations[0].doc["facts"]["actor"] == "a"
     for record in mutations:
         facts = record.doc["facts"]
         assert not (facts.get("actor") == "b" and admitted(int(facts.get("status", 0)))), record.doc
 
-    # 3. a directory without a manifest counts as free; afterwards it holds the manifest only
+    # 3. a directory without a manifest counts as free; afterwards it is laid out as 'n' is
     outcome = dispatch(rt, "create_project", create_args("left", posted(rt, "left", "a"), "a"))
     assert admitted(outcome.status), outcome
-    assert sorted(p.name for p in left.iterdir()) == [record_path(root, "left").name]
+    assert not (R / "left" / "stray.txt").exists()
+    assert record_path(R, "left").is_file()
+    assert listing(R / "left") == listing(R / "n")
 
     # 4. one writer per project, none for a name with no record
     assert rt.registry.writer("n") is rt.registry.writer("n")
