@@ -79,10 +79,6 @@ def test_line_endings_held():
     from pagebuild.manifest import read_manifest
 
     root = REPO_ROOT
-    lines = [line.removesuffix(b"\r") for line in (root / ".gitattributes").read_bytes().split(b"\n")]
-    assert b"dashboard/** -text" in lines
-    assert b"mu_spec/dashboard.html -text" in lines
-
     dashboard = root / "dashboard"
     held = [
         p for p in dashboard.rglob("*")
@@ -95,6 +91,8 @@ def test_line_endings_held():
     entries = read_manifest(dashboard)
     assert "manifest.txt" in entries
     assert "bun-version" in entries
+    for entry in entries:
+        assert (dashboard / entry).is_file(), entry
 
 
 def test_gitattributes_content():
