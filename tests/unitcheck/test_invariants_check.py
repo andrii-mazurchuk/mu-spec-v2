@@ -1,296 +1,20 @@
-"""unitcheck.invariants: the invariants check's facts, builders and tables, and its judgements over scripted units.
+"""unitcheck.invariants: the invariants check's facts, builders and recogniser, and its run over faked unit runs.
 
 test_projects_and_facts judges stored_projects, the fact tables, elements and facts_of over answers built from
-FACT_SOURCES by doc(), A(), D() and Q() (T-796); test_facts_runs drives one scripted unit as both units and judges
-the facts and details runs' histories and the answers facts_of is given (T-673); test_build judges build and the
-declared tables over hand-made Facts (T-797); test_meets judges meets and template_pattern over texts formatted
-from CATALOGUE's templates (T-798); test_invariants_judgements
-drives scripted running and rebuilt units, through the shared launch, from scratch pristine stores (T-675).
-Each scripted unit keeps one manifest per project, answers every FACT_SOURCES read in the form FACT_SOURCES
-declares (built from FACT_SOURCES itself, never retyped), refuses each ATTEMPTS attempt with 400 and a message
-holding that attempt's marker read from ATTEMPTS, and admits the repeated member. The basename is unique under
-tests/ (the end-to-end test is tests/acceptance/test_invariants_end_to_end.py). The modules under test are
-imported inside each test, so while they are absent only these tests fail.
+FACT_SOURCES by doc(), A(), D() and Q() (T-796); test_build judges build and the declared tables over hand-made
+Facts (T-797); test_meets judges meets and template_pattern over texts formatted from CATALOGUE's templates
+(T-798); test_facts_runs_and_history judges the facts and details runs, the attempts they form and the one
+judged history both units receive (T-799); test_judgements judges each attempt's verdict (T-800). The last two
+replace open_session, unit_run and outbound_faults, as the module calls them, by fakes (faked()) answering every
+call from a table built from FACT_SOURCES and CATALOGUE, never retyped. The basename is unique under tests/ (the
+end-to-end test is tests/acceptance/test_invariants_end_to_end.py). The modules under test are imported inside
+each test, so while they are absent only these tests fail.
 """
 
 import inspect
 import json
-import os
 import re
 from pathlib import Path
-
-# A scripted unit, configured by CONFIG. It keeps <state>/<projects>/<p>/<CONFIG["record"]> per project, a JSON
-# doc {"spine": [rows], "detail": {id: fields}, "proposed": {slice: members}, "issues": [rows]}, re-read on
-# every request; rows are keyed by ELEMENT_FIELDS names. A GET matching a FACT_SOURCES tool answers the facts of
-# that tool laid out as CONFIG["sources"] (FACT_SOURCES) says, the store read from CONFIG["store_rows"], the
-# detail read of an id the spine lists from its "detail" fields (superseded_by None and supersedes [] by
-# default) and 404 for any other id; the status is CONFIG["status"][tool][project] when given. A GET matching a
-# CONFIG["other_read"] regex answers its text; every POST answers 400 when CONFIG["refuse_posts"]. A POST
-# matching a CONFIG["tools"] tool is classed as one attempt and answered: CONFIG["override"][attempt] when
-# given; the repeated member stored collapsed or twice, or refused, as CONFIG["member"] says, with one
-# change-log line when CONFIG["log_member"]; any other attempt refused with 400 and its marker. An attempt in
-# CONFIG["rewrite"] first rewrites its project's manifest with the same content in other bytes. Any other
-# request answers 200 {}. Every request is noted in CONFIG["requests"], with its answer.
-UNIT_MAIN = r'''
-import json, os, re, threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-CONFIG = %r
-LOCK = threading.Lock()
-
-
-def record(project):
-    return os.path.join(os.environ[CONFIG["state"]], CONFIG["projects"], project, *CONFIG["record"])
-
-
-def load(project):
-    with open(record(project), "rb") as f:
-        return json.loads(f.read())
-
-
-def save(project, doc, indent=None):
-    with open(record(project), "wb") as f:
-        f.write(json.dumps(doc, indent=indent).encode())
-
-
-def note(what):
-    with open(CONFIG["log"], "ab") as f:
-        f.write(json.dumps({"kind": "mutation", "what": what}).encode() + b"\n")
-
-
-def placed(doc, path, value):
-    if not path:
-        return value
-    doc = {} if doc is None else doc
-    at = doc
-    for step in path[:-1]:
-        at = at.setdefault(step, {})
-    at[path[-1]] = value
-    return doc
-
-
-def laid(fact, value):
-    src = CONFIG["sources"][fact]
-    if src["shape"] == "list":
-        return [{src["keys"][n]: v for n, v in el.items()} for el in value]
-    if src["shape"] == "one":
-        return {src["keys"][n]: v for n, v in value.items()}
-    return value
-
-
-def fact_value(fact, groups):
-    if fact == CONFIG["store_fact"]:
-        return CONFIG["store_rows"]
-    doc = load(groups["project"])
-    if fact == CONFIG["detail_fact"]:
-        ident = groups[CONFIG["detail_param"]]
-        if ident not in [r["id"] for r in doc["spine"]]:
-            return None
-        el = {"id": ident, "superseded_by": None, "supersedes": []}
-        el.update(doc["detail"].get(ident, {}))
-        return el
-    return doc[fact]
-
-
-def read_answer(tool, groups):
-    out = None
-    for fact in CONFIG["reads"][tool]["facts"]:
-        value = fact_value(fact, groups)
-        if value is None:
-            return 404, b'{"error": "no such entry"}'
-        out = placed(out, CONFIG["sources"][fact]["path"], laid(fact, value))
-    return CONFIG["status"].get(tool, {}).get(groups.get("project"), 200), json.dumps(out).encode()
-
-
-def walk(x):
-    if isinstance(x, dict):
-        yield x
-        for v in x.values():
-            yield from walk(v)
-    elif isinstance(x, list):
-        for v in x:
-            yield from walk(v)
-
-
-def attempt_of(tool, body):
-    if tool == "submit_amendment":
-        found = list(walk(body.get("entries")))
-        if any("id" in d for d in found):
-            return "entry_id"
-        if any(CONFIG["slice_key"] in d for d in found):
-            return "entry_slice_key"
-        return "second_successor"
-    if tool == "split_slice":
-        return "split_foreign_member" if body.get("into") == CONFIG["new_slice"] else "split_into_existing"
-    proposal = body.get("proposal")
-    values = list(proposal.values()) if isinstance(proposal, dict) else []
-    if any(not isinstance(v, list) for v in values):
-        return "proposal_not_list"
-    if any(len(v) != len(set(v)) for v in values):
-        return "repeated_member"
-    return "proposed_twice"
-
-
-def write_answer(tool, project, body):
-    attempt = attempt_of(tool, body)
-    if attempt in CONFIG["rewrite"]:
-        save(project, load(project), indent=1)
-    if attempt in CONFIG["override"]:
-        status, text = CONFIG["override"][attempt]
-        return status, text.encode()
-    if attempt == "repeated_member":
-        if CONFIG["member"] == "refuse":
-            return 400, json.dumps({"error": "slice member repeated"}).encode()
-        doc = load(project)
-        doc["proposed"] = {name: list(dict.fromkeys(members)) if CONFIG["member"] == "collapse" else list(members)
-                           for name, members in body["proposal"].items()}
-        save(project, doc)
-        if CONFIG["log_member"]:
-            note("submit_proposal " + project)
-        return 200, json.dumps({"ok": True}).encode()
-    return 400, json.dumps({"error": "refused " + attempt + ": " + CONFIG["markers"][attempt]}).encode()
-
-
-def answer(method, path, raw):
-    if method == "GET":
-        for tool, spec in CONFIG["reads"].items():
-            m = re.fullmatch(spec["regex"], path)
-            if m:
-                return read_answer(tool, m.groupdict())
-        if CONFIG["other_read"] is not None:
-            regexes, text = CONFIG["other_read"]
-            if any(re.fullmatch(r, path) for r in regexes):
-                return 200, text.encode()
-    if method == "POST" and CONFIG["refuse_posts"]:
-        return 400, b'{"error": "refused"}'
-    for tool, tool_method, regex in CONFIG["tools"]:
-        m = re.fullmatch(regex, path)
-        if method == tool_method and m:
-            try:
-                body = json.loads(raw or b"{}")
-            except ValueError:
-                return 400, b'{"error": "invalid JSON"}'
-            return write_answer(tool, m.group("project"), body)
-    return 200, b"{}"
-
-
-class Handler(BaseHTTPRequestHandler):
-    def _answer(self):
-        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        with LOCK:
-            status, out = answer(self.command, self.path.split("?")[0], raw)
-            line = {"method": self.command, "path": self.path, "body": raw.decode("latin-1"),
-                    "status": status, "answer": out.decode("latin-1")}
-            with open(CONFIG["requests"], "a") as f:
-                f.write(json.dumps(line) + "\n")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
-
-    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _answer
-
-    def log_message(self, *args):
-        pass
-
-
-if __name__ == "__main__":
-    ThreadingHTTPServer((os.environ[CONFIG["host"]], int(os.environ[CONFIG["port"]])), Handler).serve_forever()
-'''
-
-ATTEMPT_TOOLS = ("submit_amendment", "split_slice", "submit_proposal")
-
-
-def route(name):
-    """The registered tool's method and its path pattern as a regex, each path parameter a group of its name."""
-    from mu_spec.declarations import TOOLS
-
-    (spec,) = [t for t in TOOLS if t.name == name]
-    pattern = "/" + spec.path.lstrip("/")
-    parts = re.split(r"\{([^}]+)\}", pattern)
-    regex = "".join(re.escape(p) if i % 2 == 0 else f"(?P<{p}>[^/]+)" for i, p in enumerate(parts))
-    return spec.method, regex
-
-
-def unit(base, label, check_root, requests, override=None, rewrite=(), member="collapse", log_member=True,
-         status=None, other_read=None, refuse_posts=False, store_rows=()):
-    """A scratch install of UNIT_MAIN under base/label, at its start module, and its UnitCommand."""
-    from unitcheck.invariants import (
-        ATTEMPTS,
-        DETAIL_FACT,
-        ENTRY_SLICE_KEY,
-        FACT_SOURCES,
-        NEW_SLICE,
-        STORE_FACT,
-    )
-
-    from mu_spec.codec import record_path
-    from mu_spec.outside import ENV_NAMES, PROJECTS_SUBDIR
-    from startcheck.runner import ENTRY_FILE, UnitCommand
-    from unitcheck.launch import followed_log
-    from unitcheck.replay import FURTHER_PARAMS
-
-    reads = {}
-    for fact, src in FACT_SOURCES.items():
-        reads.setdefault(src.tool, {"regex": route(src.tool)[1], "facts": []})["facts"].append(fact)
-    (detail_param,) = FURTHER_PARAMS[FACT_SOURCES[DETAIL_FACT].tool]
-    config = {"host": ENV_NAMES["host"], "port": ENV_NAMES["port"], "state": ENV_NAMES["state_dir"],
-              "projects": PROJECTS_SUBDIR, "log": str(followed_log(str(check_root))), "requests": str(requests),
-              "record": list(Path(record_path(Path("r"), "p")).relative_to(Path("r") / "p").parts),
-              "sources": {f: {"path": list(s.path), "shape": s.shape, "keys": dict(s.keys)}
-                          for f, s in FACT_SOURCES.items()},
-              "reads": reads, "store_fact": STORE_FACT, "detail_fact": DETAIL_FACT, "detail_param": detail_param,
-              "store_rows": [dict(r) for r in store_rows],
-              "tools": [[t, *route(t)] for t in ATTEMPT_TOOLS],
-              "markers": {a: marker for _, a, _, marker in ATTEMPTS}, "slice_key": ENTRY_SLICE_KEY,
-              "new_slice": NEW_SLICE, "override": {k: list(v) for k, v in (override or {}).items()},
-              "rewrite": list(rewrite), "member": member, "log_member": log_member,
-              "status": {t: dict(v) for t, v in (status or {}).items()},
-              "other_read": None if other_read is None else [list(other_read[0]), other_read[1]],
-              "refuse_posts": refuse_posts}
-    install = base / label
-    start = install.joinpath(*ENTRY_FILE)
-    start.parent.mkdir(parents=True)
-    (start.parent / "__init__.py").write_text("")
-    start.write_text(UNIT_MAIN % (config,))
-    return UnitCommand(label=label, install_root=str(install))
-
-
-def row(eid, slice_name):
-    """A spine row keyed by ELEMENT_FIELDS names."""
-    return {"id": eid, "title": "t" + eid, "derives_from": ["A-1"], "depends_on": [], "slice": slice_name}
-
-
-def state(rows, detail=None, issues=None):
-    """A scripted unit's manifest doc for one project: no proposal waiting."""
-    return {"spine": list(rows), "detail": dict(detail or {}), "proposed": {}, "issues": list(issues or ())}
-
-
-def store(base, docs):
-    """A pristine store holding each project of docs, its manifest doc written at record_path."""
-    from mu_spec.codec import record_path
-    from mu_spec.outside import PROJECTS_SUBDIR
-
-    for name, d in docs.items():
-        manifest = Path(record_path(base / PROJECTS_SUBDIR, name))
-        manifest.parent.mkdir(parents=True)
-        manifest.write_bytes(json.dumps(d).encode())
-    return base
-
-
-def noted(requests):
-    """The requests a scripted unit noted, in order."""
-    if not requests.exists():
-        return []
-    return [json.loads(line) for line in requests.read_text().splitlines() if line]
-
-
-def attempts_sent(requests):
-    """(method, path, body bytes) of every request a scripted unit noted to an attempt tool, in order."""
-    regexes = [route(t) for t in ATTEMPT_TOOLS]
-    return [(q["method"], q["path"], q["body"].encode("latin-1")) for q in noted(requests)
-            if any(q["method"] == m and re.fullmatch(r, q["path"].split("?")[0]) for m, r in regexes)]
 
 
 def placed(doc, path, value):
@@ -348,40 +72,117 @@ def Q(rows):
     return json.dumps(doc("requests", rows)).encode("utf-8")
 
 
-def detail_body(el):
-    return json.dumps(doc("detail", el)).encode()
+def row(eid, slice_name):
+    """A spine row keyed by ELEMENT_FIELDS names."""
+    return {"id": eid, "title": "t" + eid, "derives_from": ["A-1"], "depends_on": [], "slice": slice_name}
 
 
-def req_body(rows):
-    return json.dumps(doc("requests", rows)).encode()
+def manifests(base, names):
+    """A scratch store under base holding one manifest folder per name; its path as a str."""
+    from mu_spec.codec import record_path
+    from mu_spec.outside import PROJECTS_SUBDIR
+
+    for name in names:
+        manifest = Path(record_path(base / PROJECTS_SUBDIR, name))
+        manifest.parent.mkdir(parents=True)
+        manifest.write_bytes(b"{}")
+    return str(base)
 
 
-def verdict_of(report, attempt):
-    (v,) = [v for v in report.verdicts if v.attempt == attempt]
-    return v
+def fact_table(spines, issues, details):
+    """answer(call) for the facts and details runs, every answer built from FACT_SOURCES.
+
+    spines: project -> (status, rows); issues: project -> rows, answered 200; details: (project, id) -> the
+    detail element, answered 200; the store read 200 with no request. Any other call: None (400 b'{}').
+    """
+    from unitcheck.invariants import FACT_SOURCES, detail_call, store_call
+
+    detail_paths = {(detail_call(p, x).name, detail_call(p, x).path): el for (p, x), el in details.items()}
+
+    def answer(call):
+        if call.name == FACT_SOURCES["spine"].tool and call.project in spines:
+            status, rows = spines[call.project]
+            return status, json.dumps(doc("spine", rows)).encode()
+        if call.name == FACT_SOURCES["issues"].tool and call.project in issues:
+            return 200, json.dumps(doc("issues", issues[call.project])).encode()
+        if (call.name, call.path) in detail_paths:
+            return 200, json.dumps(doc("detail", detail_paths[(call.name, call.path)])).encode()
+        if call == store_call():
+            return 200, json.dumps(doc("requests", [])).encode()
+        return None
+
+    return answer
 
 
-def normed(path):
-    return os.path.normcase(os.path.abspath(str(path)))
+class FakeSession:
+    """open_session's stand-in: no stand-in or neighbour, close counted."""
+
+    def __init__(self):
+        self.standin = None
+        self.neighbour = None
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
 
 
-def record_restores(monkeypatch, seen):
-    """Wrap restore, as unit_run and the invariants module call it, noting ('restore', source) in seen."""
+def faked(monkeypatch, answer, outbound=lambda r: ()):
+    """Replace open_session, unit_run and outbound_faults as unitcheck.invariants calls them.
+
+    unit_run keeps (history, cmd, setting, start_store, the UnitRun it gave) and answers call i of a history with
+    answer(cmd.label, setting.label, calls, i): a dict of CallResult fields over status 400, body b'{}', events
+    and wide (200, b'[]'), no log line and nothing changed. The UnitRun's unit is cmd.label.
+    """
     import unitcheck.invariants
-
     import unitcheck.runs
+    from unitcheck.runs import CallResult, UnitRun
 
-    for module in (unitcheck.runs, unitcheck.invariants):
-        real = getattr(module, "restore", None)
-        if real is None:
-            continue
+    real = unitcheck.runs.unit_run
+    runs, sessions = [], []
 
-        def restoring(*args, _real=real, **kwargs):
-            source = inspect.signature(_real).bind(*args, **kwargs).arguments["pristine_store"]
-            seen.append(("restore", normed(source)))
-            return _real(*args, **kwargs)
+    def opening(*args, **kwargs):
+        sessions.append(FakeSession())
+        return sessions[-1]
 
-        monkeypatch.setattr(module, "restore", restoring)
+    def running(*args, **kwargs):
+        a = inspect.signature(real).bind(*args, **kwargs).arguments
+        history, cmd, setting = a["history"], a["cmd"], a["setting"]
+        results = []
+        for i in range(len(history.calls)):
+            got = {"status": 400, "body": b"{}", "events": (200, b"[]"), "wide": (200, b"[]"), "log_lines": (),
+                   "changed": ()}
+            got.update(answer(cmd.label, setting.label, history.calls, i))
+            results.append(CallResult(index=i, elapsed_s=0.0, ended=True, window=None, read_s=(0.0, 0.0),
+                                      state=(), **got))
+        out = UnitRun(history=history.name, unit=cmd.label, setting=setting, not_driven=(), digest_ok=True,
+                      calls=tuple(results), final=None, attempts=(), records=(), breaks=(), requests=(), reached=(),
+                      login_lookups=0)
+        runs.append((history, cmd, setting, a["start_store"], out))
+        return out
+
+    monkeypatch.setattr(unitcheck.invariants, "open_session", opening)
+    monkeypatch.setattr(unitcheck.invariants, "unit_run", running)
+    monkeypatch.setattr(unitcheck.invariants, "outbound_faults", outbound)
+    return runs, sessions
+
+
+def commands(tmp_path):
+    """The running and the rebuilt UnitCommand; neither is ever launched."""
+    from startcheck.runner import UnitCommand
+
+    return (UnitCommand(label="running", install_root=str(tmp_path / "running")),
+            UnitCommand(label="rebuilt", install_root=str(tmp_path / "rebuilt")))
+
+
+def spine_read(project_reads):
+    """R(p): one fixed GET call naming p, the spine read of p."""
+    from unitcheck.invariants import FACT_SOURCES
+
+    def R(p):
+        (c,) = [c for c in project_reads(p) if c.name == FACT_SOURCES["spine"].tool]
+        return (c,)
+
+    return R
 
 
 def test_projects_and_facts(tmp_path):
@@ -490,114 +291,6 @@ def test_projects_and_facts(tmp_path):
     located(mixed, tuple(FACT_SOURCES["spine"].path)).append(7)
     got = elements(json.dumps(mixed).encode(), "spine")
     assert len(got) == 1 and got[0]["id"] == "S-1", got
-
-
-def test_facts_runs(tmp_path, monkeypatch):
-    import unitcheck.invariants
-    from unitcheck.invariants import (
-        FACT_READS,
-        FACT_SOURCES,
-        FORMED_SOMEWHERE,
-        OPEN_VALUES,
-        detail_call,
-        run,
-        store_call,
-        stored_projects,
-    )
-
-    from unitcheck.replay import FURTHER_PARAMS, PROJECT_READS, project_reads
-
-    rows = [row("S-5", "b"), row("S-3", "a"), row("S-1", "a"), row("S-2", "a")]
-    detail = {"S-2": {"superseded_by": "S-3", "supersedes": []}, "S-3": {"superseded_by": None, "supersedes": ["S-2"]}}
-    d = state(rows, detail, [{"id": "iss-1", "open": OPEN_VALUES[0]}])
-    pristine = store(tmp_path / "pristine", {"p": d, "q": d})
-    assert stored_projects(str(pristine)) == ("p", "q")
-    prompts = tmp_path / "prompts"
-    prompts.mkdir()
-    spine_tool = FACT_SOURCES["spine"].tool
-    fact_tools = {s.tool for s in FACT_SOURCES.values()}
-    names = list(dict.fromkeys(x for t in PROJECT_READS for x in FURTHER_PARAMS[t]))
-    others = [route(t)[1] for t in PROJECT_READS if t not in fact_tools]
-    other_read = (others, json.dumps({x: "v1" for x in names}))
-
-    real_unit_run = unitcheck.invariants.unit_run
-    real_facts_of = unitcheck.invariants.facts_of
-    seen, given = [], []
-
-    def recording_run(*args, **kwargs):
-        bound = inspect.signature(real_unit_run).bind(*args, **kwargs)
-        seen.append(("run", bound.arguments["setting"].label, tuple(bound.arguments["history"].calls)))
-        return real_unit_run(*args, **kwargs)
-
-    def recording_facts(*args, **kwargs):
-        bound = inspect.signature(real_facts_of).bind(*args, **kwargs)
-        bound.apply_defaults()
-        a = bound.arguments
-        given.append((a["project"], dict(a["answers"]), tuple(a["details"]), a["requests"]))
-        return real_facts_of(*args, **kwargs)
-
-    monkeypatch.setattr(unitcheck.invariants, "unit_run", recording_run)
-    monkeypatch.setattr(unitcheck.invariants, "facts_of", recording_facts)
-    record_restores(monkeypatch, seen)
-
-    def shape(calls):
-        return [(c.kind, c.name, c.method, c.path, c.body, c.project) for c in calls]
-
-    def case(n, status=None):
-        del seen[:], given[:]
-        root = tmp_path / f"check{n}"
-        root.mkdir()
-        S = unit(tmp_path / f"installs{n}", "scripted", root, tmp_path / f"requests{n}.jsonl", status=status,
-                 other_read=other_read, refuse_posts=True)
-        report = run(S, S, str(root), str(pristine), str(prompts), dict(os.environ))
-        first = {}
-        for project, a, details, requests in given:
-            first.setdefault(project, (a, details, requests))
-        by_project = {}
-        for x in report.attempts:
-            by_project.setdefault(x.project, {})[x.attempt] = x
-        return report, first, by_project
-
-    # Case 1, every read 200.
-    report, first, by_project = case(1)
-    runs = [(x[1], x[2]) for x in seen if x[0] == "run"]
-    labels = [label for label, _ in runs]
-    facts_runs = [calls for label, calls in runs if label == "facts"]
-    details_runs = [calls for label, calls in runs if label == "details"]
-    assert len(facts_runs) == 1 and len(details_runs) == 1, labels
-    # (b) the facts run sends exactly the project-only reads of each stored project, then the store read.
-    assert shape(facts_runs[0]) == shape(project_reads("p") + project_reads("q") + (store_call(),)), facts_runs[0]
-    # (c) the details run reads each spine id once, in identifier order.
-    want = tuple(detail_call(pr, x) for pr in ("p", "q") for x in ("S-1", "S-2", "S-3", "S-5"))
-    assert shape(details_runs[0]) == shape(want), details_runs[0]
-    judged = [i for i, label in enumerate(labels) if label == "invariants"]
-    assert len(judged) == 2, labels
-    assert labels.index("facts") < judged[0] and labels.index("details") < judged[0], labels
-    # (d) every run restores from pristine_store.
-    sources = [x[1] for x in seen if x[0] == "restore"]
-    assert len(sources) >= 4 and set(sources) == {normed(pristine)}, sources
-
-    for project in ("p", "q"):
-        a, details, requests = first[project]
-        assert set(a) == set(FACT_READS), (project, sorted(a))
-        assert len(details) == 4, (project, details)
-        assert requests == req_body([]), (project, requests)
-        for name in FORMED_SOMEWHERE:
-            assert by_project[project][name].call is not None, by_project[project][name]
-        entries = json.loads(by_project[project]["second_successor"].call.body)["entries"]
-        assert len(entries) == 1 and entries[0]["supersedes"] in ("S-2", ["S-2"]), entries
-
-    # Case 2: p's spine read answered 404 with the very body it answers at 200.
-    report, first, by_project = case(2, status={spine_tool: {"p": 404}})
-    # (a) a refused read never reaches facts_of.
-    assert spine_tool not in first["p"][0], sorted(first["p"][0])
-    assert all(t in first["p"][0] for t in FACT_READS if t != spine_tool), sorted(first["p"][0])
-    assert all(t in first["q"][0] for t in FACT_READS), sorted(first["q"][0])
-    for x in by_project["p"].values():
-        assert x.call is None and x.why_not, x
-    for name in FORMED_SOMEWHERE:
-        assert by_project["q"][name].call is not None, by_project["q"][name]
-    assert report.unformed == (), report.unformed
 
 
 def test_build():
@@ -783,121 +476,222 @@ def test_meets(monkeypatch):
     assert template_pattern("X", {}).fullmatch("k { any }")
 
 
-def test_invariants_judgements(tmp_path, monkeypatch):
+def test_facts_runs_and_history(tmp_path, monkeypatch):
     from unitcheck.invariants import (
         ATTEMPTS,
-        NO_ATTEMPT_RULES,
+        INVARIANTS_SCRIPT,
+        JUDGED_LABEL,
         OPEN_VALUES,
-        SET_RULE,
+        bracket,
+        detail_call,
         run,
+        store_call,
     )
+    from unitcheck.replay import FURTHER_PARAMS, param_values, project_reads
+    from unitcheck.runs import confirm
 
-    seen = []
-    record_restores(monkeypatch, seen)
-    issues = [{"id": "iss-1", "open": OPEN_VALUES[0]}]
-    rows = [row("S-1", "a"), row("S-2", "a"), row("S-3", "a"), row("S-5", "b")]
-    detail = {"S-2": {"superseded_by": "S-3"}, "S-3": {"supersedes": ["S-2"]}}
-    pristine = store(tmp_path / "pristine", {"p": state(rows, detail, issues)})
-    single = store(tmp_path / "single", {"p": state([row("S-1", "a"), row("S-3", "a")], {}, issues)})
+    P = manifests(tmp_path / "P", ("a", "b"))
     prompts = tmp_path / "prompts"
     prompts.mkdir()
-    own_env = dict(os.environ)
-    count = [0]
+    running, rebuilt = commands(tmp_path)
+    rows = [row("S-10", "b"), row("S-2", "a")]
+    # b's spine read is refused with the very rows a's holds: read anyway, b would form attempts.
+    facts = fact_table(spines={"a": (200, rows), "b": (404, rows)},
+                       issues={"a": [{"id": "iss-1", "open": OPEN_VALUES[0]}]},
+                       details={("a", x): {"id": x, "superseded_by": None, "supersedes": []} for x in ("S-2", "S-10")})
 
-    def case(running=None, rebuilt=None, pristine_store=pristine):
-        """One run of the check; running and rebuilt are unit() options, R0 when None."""
-        count[0] += 1
-        base = tmp_path / f"case{count[0]}"
-        root = base / "check"
-        root.mkdir(parents=True)
-        req = {"running": base / "running.jsonl", "rebuilt": base / "rebuilt.jsonl"}
-        r = unit(base / "installs", "running", root, req["running"], **(running or {}))
-        b = unit(base / "installs", "rebuilt", root, req["rebuilt"], **(rebuilt or {}))
-        del seen[:]
-        report = run(r, b, str(root), str(pristine_store), str(prompts), own_env)
+    def answer(unit, label, calls, i):
+        got = facts(calls[i])
+        return {} if got is None else {"status": got[0], "body": got[1]}
+
+    runs, sessions = faked(monkeypatch, answer)
+    R = spine_read(project_reads)
+    report = run(running, rebuilt, str(tmp_path / "root"), P, str(prompts), {}, read_calls=R)
+
+    # (a), (e) the facts run sends project_reads of each stored project then the store read; the details run the
+    # spine ids of the projects whose spine read is 200, in identifier order.
+    assert len(runs) == 4, [(c.label, s.label) for _, c, s, _, _ in runs]
+    (fh, fcmd, fset, _, facts_run), (dh, dcmd, dset, _, _) = runs[0], runs[1]
+    assert (fcmd, fset.label) == (running, "facts"), (fcmd, fset)
+    assert (dcmd, dset.label) == (running, "details"), (dcmd, dset)
+    assert fh.calls == project_reads("a") + project_reads("b") + (store_call(),), fh.calls
+    assert dh.calls == (detail_call("a", "S-2"), detail_call("a", "S-10")), dh.calls
+
+    # (b) b's refused spine read forms nothing; a has no succession, so no second_successor.
+    assert len(report.attempts) == 14, report.attempts
+    of = {(x.project, x.attempt): x for x in report.attempts}
+    assert len(of) == 14, report.attempts
+    for _, name, _, _, _ in ATTEMPTS:
+        assert of[("b", name)].call is None, of[("b", name)]
+        if name == "second_successor":
+            assert of[("a", name)].call is None, of[("a", name)]
+        else:
+            assert of[("a", name)].call is not None, of[("a", name)]
+
+    # (c), (d), (f) one judged history, the same on both units, each formed attempt between a's reads.
+    (jh, jcmd, jset, _, _), (bh, bcmd, bset, _, _) = runs[2], runs[3]
+    assert (jcmd, bcmd) == (running, rebuilt), (jcmd, bcmd)
+    for s in (jset, bset):
+        assert s.label == JUDGED_LABEL and s.keep_files is True, s
+    assert jh.script == INVARIANTS_SCRIPT, jh.script
+    assert jh == bh, (jh, bh)
+    assert confirm(jh) == (), confirm(jh)
+    want = ()
+    for _, name, _, _, _ in ATTEMPTS:
+        if of[("a", name)].call is not None:
+            want += R("a") + (of[("a", name)].call,) + R("a")
+    assert len(want) == 18, want
+    assert jh.calls == want, jh.calls
+
+    # Every run from the pristine copy; one session, closed once.
+    assert [start for _, _, _, start, _ in runs] == [P] * 4, [start for _, _, _, start, _ in runs]
+    assert len(sessions) == 1 and sessions[0].closed == 1, sessions
+
+    # bracket: a's project_reads, then its reads with further parameters filled from the facts run's answers.
+    answered = facts_run.calls[:len(project_reads("a"))]
+    names = tuple(dict.fromkeys(x for further in FURTHER_PARAMS.values() for x in further))
+    v = param_values([c.body for c in answered], names)[0]
+    assert bracket("a", answered, None) == project_reads("a") + tuple(
+        c for c in project_reads("a", v) if FURTHER_PARAMS[c.name]), bracket("a", answered, None)
+    assert bracket("a", (), R) == R("a"), bracket("a", (), R)
+
+
+def test_judgements(tmp_path, monkeypatch):
+    import string
+
+    from mu_spec.refusals import CATALOGUE, REASON_KEYS
+    from unitcheck.invariants import (
+        ATTEMPTS,
+        ENTRY_SLICE_KEY,
+        JUDGED_LABEL,
+        NEW_SLICE,
+        NO_ATTEMPT_RULES,
+        OPEN_VALUES,
+        run,
+    )
+    from unitcheck.replay import project_reads
+
+    P = manifests(tmp_path / "P", ("a",))
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    running, rebuilt = commands(tmp_path)
+    R = spine_read(project_reads)
+    none = {"superseded_by": None, "supersedes": []}
+    facts = fact_table(spines={"a": (200, [row("S-0", "a"), row("S-2", "a"), row("S-5", "b")])},
+                       issues={"a": [{"id": "iss-1", "open": OPEN_VALUES[0]}]},
+                       details={("a", "S-0"): {"id": "S-0", **none},
+                                ("a", "S-2"): {"id": "S-2", "superseded_by": None, "supersedes": ["S-0"]},
+                                ("a", "S-5"): {"id": "S-5", **none}})
+    spec = {name: (tool, refusal, fixed) for _, name, tool, refusal, fixed in ATTEMPTS}
+    names = [name for _, name, _, _, _ in ATTEMPTS]
+
+    def attempt_of(call):
+        """The ATTEMPTS name of a POST, from its tool and body."""
+        body = json.loads(call.body)
+        named = [n for n in names if spec[n][0] == call.name]
+        if len(named) == 1:
+            return named[0]
+        if "into" in body:
+            return "split_foreign_member" if body["into"] == NEW_SLICE else "split_into_existing"
+        (entry,) = body["entries"]
+        return "entry_id" if "id" in entry else "entry_slice_key" if ENTRY_SLICE_KEY in entry else "second_successor"
+
+    def refusal(name, **extra):
+        """The catalogued status and body of name's refusal: its template, fixed values and 'X' for the rest."""
+        _, r, fixed = spec[name]
+        fields = [f for _, f, _, _ in string.Formatter().parse(CATALOGUE[r].template) if f is not None]
+        text = CATALOGUE[r].template.format(**{f: fixed.get(f, "X") for f in fields})
+        return {"status": CATALOGUE[r].status,
+                "body": json.dumps({"reason" if r in REASON_KEYS else "error": text, **extra}).encode()}
+
+    def case(attempts=None, reads=None, outbound=lambda r: ()):
+        """One fresh run; attempts(unit, name) and reads(unit, after, name) give answers over the baseline."""
+        def answer(unit, label, calls, i):
+            call = calls[i]
+            if label != JUDGED_LABEL:
+                got = facts(call)
+                return {} if got is None else {"status": got[0], "body": got[1]}
+            if call.method == "POST":
+                name = attempt_of(call)
+                got = {**refusal(name), "log_lines": (b'{"kind":"mutation"}',)}
+                got.update((attempts or (lambda u, n: {}))(unit, name))
+                return got
+            after = i > 0 and calls[i - 1].method == "POST"
+            nearest = calls[i - 1] if after else calls[i + 1] if i + 1 < len(calls) else None
+            near = attempt_of(nearest) if nearest is not None and nearest.method == "POST" else None
+            got = {"status": 200, "body": b'{"r":1}'}
+            got.update((reads or (lambda u, a, n: {}))(unit, after, near))
+            return got
+
+        faked(monkeypatch, answer, outbound)
+        report = run(running, rebuilt, str(tmp_path / "root"), P, str(prompts), {}, read_calls=R)
         assert report.no_attempt == NO_ATTEMPT_RULES, report.no_attempt
-        return report, req
+        return report
 
-    def faulted(report, attempt):
-        v = verdict_of(report, attempt)
-        assert v.faults, v
-        assert report.passed is False, report
+    def verdict(report, name):
+        (v,) = [v for v in report.verdicts if v.attempt == name]
         return v
 
-    # rebuilt == R0: the check passes, from pristine_store, the same bytes to both, the repeated member last.
-    report, req = case()
+    def only_fault(report, name):
+        for v in report.verdicts:
+            assert bool(v.faults) == (v.attempt == name), (name, v)
+        assert report.passed is False, report
+
+    # 1. Both units refuse each attempt as catalogued: every rule reached, nothing faults.
+    report = case()
+    assert len(report.verdicts) == 7, report.verdicts
+    assert all(v.own_rule is True and v.faults == () for v in report.verdicts), report.verdicts
+    assert (report.other_rule, report.unreached, report.outbound) == ((), (), ()), report
     assert report.passed is True, report
-    assert report.unformed == (), report.unformed
-    assert all(v.faults == () for v in report.verdicts), report.verdicts
-    sources = [src for _, src in seen]
-    # (e) the facts, details and both judged runs restore from pristine_store.
-    assert len(sources) >= 4 and set(sources) == {normed(pristine)}, sources
-    formed = [a for a in report.attempts if a.call is not None]
-    assert len(formed) == 8, report.attempts
-    sent = {u: attempts_sent(req[u]) for u in req}
-    assert sent["running"] == sent["rebuilt"], sent
-    assert sorted(body for _, _, body in sent["running"]) == sorted(a.call.body for a in formed), sent
-    (member,) = [a for a in formed if a.attempt == SET_RULE[1]]
-    for u in req:
-        bodies = [body for _, _, body in sent[u]]
-        assert bodies[-1] == member.call.body and bodies.count(member.call.body) == 1, (u, bodies)
-    r0_split = verdict_of(report, "split_into_existing").running
 
-    # (a) the running unit admits split_into_existing: not a refusal of the rule.
-    report, _ = case(running={"override": {"split_into_existing": (200, '{"ok": true}')}})
-    v = faulted(report, "split_into_existing")
-    assert any("wrong attempt" in f for f in v.faults), v.faults
-
-    # (a) the running unit refuses entry_id for another reason: a 4xx is not the rule's refusal.
-    report, _ = case(running={"override": {"entry_id": (400, '{"error": "invalid JSON"}')}})
-    v = faulted(report, "entry_id")
-    assert v.running[0] == 400, v
-    assert any("wrong attempt" in f for f in v.faults), v.faults
-
-    # (b) the rebuilt merge refusal differs from R0's by one byte of its message.
-    marker = next(m for _, a, _, m in ATTEMPTS if a == "split_into_existing")
-    assert r0_split[0] == 400 and marker.encode() in r0_split[1], r0_split
-    one_byte = r0_split[1].replace(b"refused", b"Refused", 1)
-    assert len(one_byte) == len(r0_split[1]) and sum(x != y for x, y in zip(one_byte, r0_split[1])) == 1
-    report, _ = case(rebuilt={"override": {"split_into_existing": (r0_split[0], one_byte.decode())}})
-    v = faulted(report, "split_into_existing")
-    assert v.rebuilt == (r0_split[0], one_byte), v
-
-    # (d) the rebuilt entry_id rewrites p's record and answers R0's refusal: changed, and later verdicts landed.
-    report, _ = case(rebuilt={"rewrite": ("entry_id",)})
-    v = faulted(report, "entry_id")
-    assert v.rebuilt == v.running, v
-    at = report.verdicts.index(v)
-    later = report.verdicts[at + 1:]
-    assert later and all(x.after_landed for x in later), report.verdicts
-
-    # (c) both units store the repeated member twice: agreeing is not enough.
-    twice = {"member": "twice"}
-    report, _ = case(twice, twice)
-    v = faulted(report, SET_RULE[1])
-    assert v.running == v.rebuilt, v
-    def names(fault, label):
-        rest = fault.replace("membership not a set", "")
-        return ("membership not a set" in fault and label in rest and "S-1" in rest
-                and all(re.search(r"(?<![\w-])" + w + r"(?![\w-])", rest) for w in ("a", "2")))
-
-    for label in ("running", "rebuilt"):
-        assert any(names(f, label) for f in v.faults), (label, v.faults)
-
-    # The rebuilt unit collapses the member but appends no change-log line: the records judgement.
-    report, _ = case(rebuilt={"log_member": False})
-    v = faulted(report, SET_RULE[1])
-    assert v.running == v.rebuilt, v
-    assert not any("membership not a set" in f for f in v.faults), v.faults
-
-    # The rebuilt unit refuses the repeated member the running unit admits: the answer judgement.
-    report, _ = case(rebuilt={"member": "refuse"})
-    v = faulted(report, SET_RULE[1])
-    assert v.rebuilt[0] == 400 and v.running[0] == 200, v
-
-    # (f) a store whose only project has one slice and no succession: nothing to try is a failure.
-    report, _ = case(pristine_store=single)
-    assert report.unformed == ("second_successor", "split_into_existing", "proposed_twice",
-                               "split_foreign_member"), report.unformed
+    # 2. (a) an admitted attempt is no refusal of its rule.
+    report = case(attempts=lambda u, n: {"status": 200, "body": b'{"ok": true}'} if n == "split_into_existing"
+                  else {})
+    assert any("wrong attempt" in f for f in verdict(report, "split_into_existing").faults), report.verdicts
+    assert report.unreached == ("split_into_existing",), report.unreached
     assert report.passed is False, report
+
+    # 3. (a), (b) a 4xx of another rule: reported, not a fault, and the rule unreached.
+    report = case(attempts=lambda u, n: {"status": 400, "body": b'{"error": "invalid JSON"}'} if n == "entry_id"
+                  else {})
+    assert report.other_rule == ("a/entry_id",), report.other_rule
+    assert verdict(report, "entry_id").faults == (), verdict(report, "entry_id")
+    assert report.unreached == ("entry_id",), report.unreached
+    assert report.passed is False, report
+
+    # 4. (c) refusals compared byte for byte, a masked field included.
+    report = case(attempts=lambda u, n: refusal(n, at=1.5 if u == "running" else 2.5) if n == "entry_slice_key"
+                  else {})
+    only_fault(report, "entry_slice_key")
+
+    # 5. The rebuilt unit admits what the running unit refuses.
+    report = case(attempts=lambda u, n: {"status": 200, "body": b'{"ok": true}'}
+                  if (u, n) == ("rebuilt", "repeated_member_score") else {})
+    only_fault(report, "repeated_member_score")
+
+    # 6. (d) a rebuilt attempt changing a store file faults, and every later verdict is after_landed.
+    report = case(attempts=lambda u, n: {"changed": (("x", b"1"),)}
+                  if (u, n) == ("rebuilt", "split_foreign_member") else {})
+    only_fault(report, "split_foreign_member")
+    at = report.verdicts.index(verdict(report, "split_foreign_member"))
+    assert [v.after_landed for v in report.verdicts] == [False] * (at + 1) + [True] * (6 - at), report.verdicts
+
+    # 7. (g) the running unit's read after entry_id differs from before: judged on the running side too.
+    report = case(reads=lambda u, after, n: {"body": b'{"r":2}'} if (u, after, n) == ("running", True, "entry_id")
+                  else {})
+    only_fault(report, "entry_id")
+
+    # 8. (f) a missing rebuilt log line.
+    report = case(attempts=lambda u, n: {"log_lines": ()} if (u, n) == ("rebuilt", "repeated_member_proposal")
+                  else {})
+    only_fault(report, "repeated_member_proposal")
+
+    # 9. (e) brackets compared under mask: a time field moving between the reads is no fault.
+    report = case(reads=lambda u, after, n: {"body": b'{"computed_at": 2.0}' if after else b'{"computed_at": 1.0}'})
     assert all(v.faults == () for v in report.verdicts), report.verdicts
+    assert report.passed is True, report
+
+    # 10. (h) an outbound fault of the rebuilt judged run.
+    report = case(outbound=lambda r: ("f",) if (r.unit, r.setting.label) == ("rebuilt", JUDGED_LABEL) else ())
+    assert "f" in report.outbound, report.outbound
+    assert report.passed is False, report
