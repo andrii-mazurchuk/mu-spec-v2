@@ -134,7 +134,7 @@ with open({dump!r}, 'w') as f:
     f.write(json.dumps({{'name': __name__, 'env': dict(os.environ),
                         'isolated': sys.flags.isolated,
                         'no_user_site': sys.flags.no_user_site,
-                        'hash_randomization': sys.flags.hash_randomization,
+                        'hr': sys.flags.hash_randomization,
                         'flags': sys.orig_argv[1:3], 'path0': sys.path[0], 'cwd': os.getcwd()}}))
 """
 
@@ -203,17 +203,43 @@ def _env_of(env, expected):
     }
 
 
-def test_runner_outcomes(tmp_path, monkeypatch):
+@pytest.fixture
+def launched():
+    """go(cmd, variant, root, own[, launcher]) starts a unit and records it; teardown stops every
+    recorded unit still listening and alive, so none outlives its test, failing assertions included.
+    Every start in this module goes through go."""
+    from startcheck.runner import alive, start, stop
+
+    started = []
+
+    def go(cmd, variant, root, own, launcher=None):
+        s = start(cmd, variant, root, own, launcher)
+        started.append(s)
+        return s
+
+    yield go
+    for s in started:
+        if s.outcome == "listening" and alive(s):
+            stop(s)
+
+
+def _fakes(tmp_path, dump):
+    """The serve, fail, zero and sleep fake installs, each writing its dump to dump first."""
+    return {
+        name: _fake_install(tmp_path / "fakes" / name, _FAKE_PREAMBLE.format(dump=str(dump)) + body)
+        for name, body in _FAKE_BODIES.items()
+    }
+
+
+def test_runner_outcomes(tmp_path, monkeypatch, launched):
     from startcheck.runner import (
         BOOTSTRAP,
         ENTRY_FILE,
         ENTRY_MODULE,
         START_ALLOWANCE_S,
-        RunnerError,
         UnitCommand,
         alive,
         restore,
-        start,
         start_env,
         stop,
     )
@@ -224,13 +250,7 @@ def test_runner_outcomes(tmp_path, monkeypatch):
     assert "run_module('mu_spec'," not in BOOTSTRAP
 
     dump = tmp_path / "dump.json"
-    fakes = {
-        name: _fake_install(tmp_path / "fakes" / name, _FAKE_PREAMBLE.format(dump=str(dump)) + body)
-        for name, body in _FAKE_BODIES.items()
-    }
-    fakes["pkgonly"] = _fake_install(
-        tmp_path / "fakes" / "pkgonly", package_main="import sys; sys.exit(3)\n"
-    )
+    fakes = _fakes(tmp_path, dump)
     root, ps, pp = _pristine(tmp_path)
     monkeypatch.setenv("X_STRAY", "1")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
@@ -241,31 +261,29 @@ def test_runner_outcomes(tmp_path, monkeypatch):
 
     def launch(name, variant):
         restore(root, ps, pp)
-        return start(cmd(fakes[name]), variant, root, own)
+        return launched(cmd(fakes[name]), variant, root, own)
 
     s = launch("serve", "hhhhhh")
-    try:
-        assert s.outcome == "listening"
-        assert s.port == 19406
-        assert s.exit_code is None
-        assert s.prepared is None
-        assert alive(s)
-        d = json.loads(dump.read_text())
-        assert d["name"] == "__main__"
-        expected = start_env(cmd(fakes["serve"]), "hhhhhh", root, own)
-        assert expected["PYTHONHASHSEED"] == "0"
-        if sys.platform == "win32":
-            assert expected["SYSTEMROOT"] == os.environ["SYSTEMROOT"]
-        assert "X_STRAY" not in expected and "PYTHONPATH" not in expected
-        assert _env_of(d["env"], expected) == expected
-        assert d["isolated"] == 0
-        assert d["no_user_site"] == 1
-        assert d["hash_randomization"] == 0
-        assert d["flags"] == ["-s", "-c"]
-        assert d["path0"] == str(fakes["serve"])
-        assert d["cwd"] == os.path.join(root, "work")
-    finally:
-        stop(s)
+    assert s.outcome == "listening"
+    assert s.port == 19406
+    assert s.exit_code is None
+    assert s.prepared is None
+    assert alive(s)
+    d = json.loads(dump.read_text())
+    assert d["name"] == "__main__"
+    expected = start_env(cmd(fakes["serve"]), "hhhhhh", root, own)
+    assert expected["PYTHONHASHSEED"] == "0"
+    if sys.platform == "win32":
+        assert expected["SYSTEMROOT"] == os.environ["SYSTEMROOT"]
+    assert "X_STRAY" not in expected and "PYTHONPATH" not in expected
+    assert _env_of(d["env"], expected) == expected
+    assert d["isolated"] == 0
+    assert d["no_user_site"] == 1
+    assert d["hr"] == 0
+    assert d["flags"] == ["-s", "-c"]
+    assert d["path0"] == str(fakes["serve"])
+    assert d["cwd"] == os.path.join(root, "work")
+    stop(s)
     assert _refused(19406)
     assert not alive(s)
 
@@ -279,13 +297,6 @@ def test_runner_outcomes(tmp_path, monkeypatch):
     assert s.exit_code == 0
     assert s.stdout == b"bye\n"
 
-    dump.unlink(missing_ok=True)
-    s = launch("pkgonly", "hhhhhh")
-    assert s.outcome == "exited"
-    assert s.exit_code is not None and s.exit_code != 3, s.exit_code
-    assert b"mu_spec.main" in s.stderr, s.stderr
-    assert not dump.exists()
-
     assert START_ALLOWANCE_S == 15.0
     began = time.monotonic()
     s = launch("sleep", "hhehhh")
@@ -296,18 +307,63 @@ def test_runner_outcomes(tmp_path, monkeypatch):
     assert START_ALLOWANCE_S <= took <= START_ALLOWANCE_S + 5, took
     assert not alive(s)
 
+
+# The pkgonly install's mu_spec/__init__.py: a finder first on sys.meta_path that refuses
+# mu_spec.main, so the missing start module is this install's own doing and no other installed
+# mu_spec (an editable install's finder looks modules up by full name) can supply it.
+_BLOCK_MAIN = """\
+import sys
+
+
+class _BlockMain:
+    def find_spec(self, name, path=None, target=None):
+        if name == 'mu_spec.main':
+            raise ModuleNotFoundError("No module named 'mu_spec.main'", name='mu_spec.main')
+        return None
+
+
+sys.meta_path.insert(0, _BlockMain())
+"""
+
+
+def test_runner_package_only_install(tmp_path, launched):
+    from startcheck.runner import UnitCommand, restore
+
+    pkgonly = _fake_install(tmp_path / "pkgonly", package_main="import sys; sys.exit(3)\n")
+    (pkgonly / "mu_spec" / "__init__.py").write_text(_BLOCK_MAIN)
+    root, ps, pp = _pristine(tmp_path)
+    own = os.environ
+
+    restore(root, ps, pp)
+    s = launched(UnitCommand("rebuilt", str(pkgonly)), "hhhhhh", root, own)
+    assert s.outcome == "exited", s.outcome
+    assert s.exit_code is not None and s.exit_code != 3, s.exit_code
+    assert b"mu_spec.main" in s.stderr, s.stderr
+
+
+def test_runner_port_guard(tmp_path, launched):
+    from startcheck.runner import RunnerError, UnitCommand, restore
+
+    dump = tmp_path / "dump.json"
+    serve = _fakes(tmp_path, dump)["serve"]
+    root, ps, pp = _pristine(tmp_path)
+    own = os.environ
+
     for taken in (9006, 19406):
-        dump.unlink(missing_ok=True)
-        with socket.socket() as listener:
+        listener = socket.socket()
+        try:
             if sys.platform != "win32":
-                # 19406 may sit in TIME_WAIT after serve; on Windows SO_REUSEADDR would let a
-                # second socket bind over a live one, so it is set off Windows only.
+                # The port may sit in TIME_WAIT after an earlier test's unit stopped; on Windows
+                # SO_REUSEADDR would let a second socket bind over a live one, so it is set off
+                # Windows only.
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", taken))
             listener.listen()
             restore(root, ps, pp)
             with pytest.raises(RunnerError, match=str(taken)):
-                start(cmd(fakes["serve"]), "hhhhhh", root, own)
+                launched(UnitCommand("rebuilt", str(serve)), "hhhhhh", root, own)
+        finally:
+            listener.close()
         assert not dump.exists(), taken
 
 
@@ -322,7 +378,7 @@ sys.exit(3)
 """
 
 
-def test_runner_hash_seed(tmp_path):
+def test_runner_hash_seed(tmp_path, launched):
     from startcheck.runner import (
         BOOTSTRAP,
         RunnerError,
@@ -331,7 +387,6 @@ def test_runner_hash_seed(tmp_path):
         interpreter_flags,
         restore,
         seed_env,
-        start,
         start_env,
         unit_argv,
     )
@@ -360,7 +415,7 @@ def test_runner_hash_seed(tmp_path):
 
     def out(seed):
         restore(root, ps, pp)
-        s = start(UnitCommand("rebuilt", str(h), seed), "hhhhhh", root, own)
+        s = launched(UnitCommand("rebuilt", str(h), seed), "hhhhhh", root, own)
         assert (s.outcome, s.exit_code) == ("exited", 3), (seed, s)
         return json.loads(s.stdout)
 
@@ -383,11 +438,11 @@ def test_runner_hash_seed(tmp_path):
         for bad in (-1, 4294967296, True, "5"):
             restore(root, ps, pp)
             with pytest.raises(ValueError) as caught:
-                start(UnitCommand("rebuilt", str(h), bad), "hhhhhh", root, own)
+                launched(UnitCommand("rebuilt", str(h), bad), "hhhhhh", root, own)
             assert not isinstance(caught.value, RunnerError), bad
         restore(root, ps, pp)
         with pytest.raises(RunnerError, match="9006"):
-            start(UnitCommand("rebuilt", str(h), 5), "hhhhhh", root, own)
+            launched(UnitCommand("rebuilt", str(h), 5), "hhhhhh", root, own)
 
 
 def test_restore_and_reach_port(tmp_path):
@@ -488,12 +543,11 @@ class Rec:
         return prepared
 
 
-def test_runner_launcher(tmp_path):
+def test_runner_launcher(tmp_path, launched):
     from startcheck.runner import (
         RunnerError,
         UnitCommand,
         restore,
-        start,
         start_env,
         stop,
     )
@@ -510,7 +564,7 @@ def test_runner_launcher(tmp_path):
     def launch(rec):
         dump.unlink(missing_ok=True)
         restore(root, ps, pp)
-        return start(cmd, "hhhhhh", root, own, rec)
+        return launched(cmd, "hhhhhh", root, own, rec)
 
     rec = Rec(p_fail)
     s = launch(rec)
@@ -530,11 +584,9 @@ def test_runner_launcher(tmp_path):
 
     rec = Rec(p_serve)
     s = launch(rec)
-    try:
-        assert s.outcome == "listening", s
-        assert rec.done_calls == 0
-    finally:
-        stop(s)
+    assert s.outcome == "listening", s
+    assert rec.done_calls == 0
+    stop(s)
     assert rec.done_calls == 1
 
     refused = [
