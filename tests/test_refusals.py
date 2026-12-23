@@ -1,8 +1,8 @@
-"""The refusal catalogue's own rules, mu_spec.refusals (S-523), as a plain unit test (T-357).
+"""The refusal catalogue's own rules, mu_spec.refusals (S-723), as a plain unit test (T-783).
 
 No running unit and no acceptance store are used. run_checks stops at the first failing check, in the
 order given; every template names only identifier fields and formats with them; the listed names
-carry their statuses; INVARIANT_RULES is exactly the five refused invariants. Modules under test are
+carry their statuses; INVARIANT_RULES is exactly the six refused invariants. Modules under test are
 imported inside the test, so a module not yet written fails only the tests that need it.
 """
 
@@ -77,22 +77,23 @@ def test_run_checks_templates_and_invariant_names():
         expected[name] = 400
     assert {name: CATALOGUE[name].status for name in expected} == expected
 
-    # 5. exactly the five refused invariants, two sharing ENTRY_UNKNOWN_FIELDS
+    # 5. exactly the six refused invariants, two sharing ENTRY_UNKNOWN_FIELDS, a repeated slice member among them
     assert dict(INVARIANT_RULES) == {
         "id_never_reused": "ENTRY_UNKNOWN_FIELDS",
         "amendment_append_only": "IDEMPOTENCY_CONFLICT",
         "slice_split_never_merge": "SLICE_EXISTS",
         "no_cross_slice_write": "SPLIT_NOT_MEMBERS",
         "slice_dependency_projected": "ENTRY_UNKNOWN_FIELDS",
+        "membership_is_set": "TWO_OWNERS",
     }
     assert {k: tuple(v) for k, v in INVARIANT_ALSO.items()} == {
         "amendment_append_only": ("AMENDMENT_BROKEN_EDGE",),
         "no_cross_slice_write": ("TWO_OWNERS",),
+        "membership_is_set": ("SCORE_TWO_SLICES",),
     }
     assert all(v in CATALOGUE for v in INVARIANT_RULES.values())
     assert all(m in CATALOGUE for members in INVARIANT_ALSO.values() for m in members)
-    assert set(UNREFUSED_INVARIANTS) == {"membership_is_set", "no_renumbering", "no_amendment_removal",
-                                         "no_metric_gates"}
+    assert set(UNREFUSED_INVARIANTS) == {"no_renumbering", "no_amendment_removal", "no_metric_gates"}
     assert not [m for m in UNREFUSED_INVARIANTS if m in INVARIANT_RULES]
 
     # 6. the R members
