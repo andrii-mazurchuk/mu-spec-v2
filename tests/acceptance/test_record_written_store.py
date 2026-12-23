@@ -1,9 +1,11 @@
-"""The written-store capture: its refusals before starting, and the store it captures on POSIX (T-744).
+"""The written-store capture: its refusals before starting, and its capture into a scratch target on POSIX (T-780).
 
 record_written_store is a build script, not a test module; this test judges it without ever running a
 capture on Windows. The reference install comes from the acceptance fixture's acceptance_inputs.
 Modules under test are imported inside the test, so a module not yet written fails only the tests
 that need it. The test never skips: on win32 it judges the platform refusal, elsewhere the capture.
+The committed written store is never read here: its owner's test judges it. The repository's
+.gitattributes is read only to choose which POSIX outcome is due, never asserted.
 """
 
 import ast
@@ -23,6 +25,13 @@ def _one_line(err: str) -> bool:
     return err.endswith("\n") and err.count("\n") == 1
 
 
+def _has_line(attributes: Path, line: str) -> bool:
+    if not attributes.is_file():
+        return False
+    text = attributes.read_bytes().decode("utf-8")
+    return line in [each.removesuffix("\r") for each in text.split("\n")]
+
+
 def test_record_written_store(acceptance_inputs, tmp_path, monkeypatch, capsys):
     import importlib
 
@@ -34,7 +43,7 @@ def test_record_written_store(acceptance_inputs, tmp_path, monkeypatch, capsys):
     install = acceptance_inputs.running_install
     tgt = tmp_path / "t"
     source = Path(rws.__file__).resolve()
-    committed = source.parent / "inprocess" / rws.WRITTEN_SUBDIR
+    has_line = _has_line(source.parents[2] / ".gitattributes", rws.WRITTEN_ATTRIBUTES_LINE)
     real_start = rws.start
     calls = []
 
@@ -42,23 +51,21 @@ def test_record_written_store(acceptance_inputs, tmp_path, monkeypatch, capsys):
         calls.append((args, kwargs))
         raise AssertionError("record_written_store started a unit it should have refused before")
 
-    # argument counts other than one or two refuse before anything starts
+    # bad argument counts and a missing install refuse before anything starts
     monkeypatch.setattr(rws, "start", rec)
     capsys.readouterr()
-    for argv in ([], ["a", "b", "c"]):
+    for argv in ([], ["a", "b", "c"], [str(tmp_path / "none"), str(tgt)]):
         assert rws.main(argv) == 2, argv
         err = capsys.readouterr().err
         assert _one_line(err), (argv, err)
     assert calls == []
+    assert not tgt.exists()
 
-    # the variant, the calls and the attributes line
+    # the variant and the calls
     assert rws.CAPTURE_VARIANT == "hhhhhhh"
     assert rws.CAPTURE_VARIANT in OVERRIDE_VARIANTS
     assert reach_port(rws.CAPTURE_VARIANT) == HEALTHY_PORT
     assert rws.CAPTURE_CALLS == ("post_request", "create_project", "submit_amendment")
-    attributes = (source.parents[2] / ".gitattributes").read_bytes().decode("utf-8")
-    lines = [line.removesuffix("\r") for line in attributes.split("\n")]
-    assert rws.WRITTEN_ATTRIBUTES_LINE in lines
 
     # import and environment hygiene, by AST of the module's source
     tree = ast.parse(source.read_text(encoding="utf-8"))
@@ -87,13 +94,17 @@ def test_record_written_store(acceptance_inputs, tmp_path, monkeypatch, capsys):
         assert not tgt.exists()
     else:
         monkeypatch.setattr(rws, "start", real_start)
-        status = rws.main([install, str(tgt)])
+        rc = rws.main([install, str(tgt)])
         err = capsys.readouterr().err
-        assert status == 0, err
-        assert (tgt / rws.WRITTEN_PROJECT).is_dir()
-        assert (tgt / "inbox.jsonl").is_file()
-        with_cr = [name for name in _files(tgt) if b"\r" in (tgt / name).read_bytes()]
-        assert with_cr == []
-        assert _files(tgt) == _files(committed)
+        if has_line:
+            assert rc == 0, err
+            assert (tgt / rws.WRITTEN_PROJECT).is_dir()
+            assert (tgt / "inbox.jsonl").is_file()
+            with_cr = [name for name in _files(tgt) if b"\r" in (tgt / name).read_bytes()]
+            assert with_cr == []
+        else:
+            assert rc == 2, err
+            assert _one_line(err), err
+            assert not tgt.exists()
         with pytest.raises(ConnectionRefusedError):
             socket.create_connection(("127.0.0.1", HEALTHY_PORT), timeout=5).close()
