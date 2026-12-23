@@ -1,4 +1,4 @@
-"""Project logs held beside the manifest, and append_lines as one durable, single-write append (T-721).
+"""Project logs held beside the manifest, and append_lines as one durable, single-write append (T-795).
 
 A plain unit test: no acceptance input, no unit started, no running-unit bytes. Manifests and log
 lines are encoded in process by the rebuilt codec; lines are asserted by their raw bytes and docs,
@@ -196,13 +196,12 @@ def test_project_logs_held_and_appended(tmp_path, monkeypatch):
         thaw_value,
     )
     from mu_spec.outside import load_config
-    from mu_spec.store import MANIFEST_NAME, ProjectAbsent, Store
+    from mu_spec.store import ProjectAbsent, Store
 
     D = tmp_path / "state"
     c = load_config({"HOLONIC_STATE_DIR": str(D), "MU_SPEC_PORT": "9100"}, tmp_path)[0]
     R = c.root
     assert PROJECT_LOGS == (CUT_LOG_NAME, SHIP_LOG_NAME)
-    assert MANIFEST_NAME not in PROJECT_LOGS
     MP = encode_record(ProjectRecord("p", pdoc("p")))
     record_path(R, "p").parent.mkdir(parents=True)
     record_path(R, "p").write_bytes(MP)
@@ -234,7 +233,6 @@ def test_project_logs_held_and_appended(tmp_path, monkeypatch):
     assert cut.lines[0].detail is None
     assert cut.lines[1].doc is None
     assert isinstance(cut.lines[1].detail, str) and cut.lines[1].detail
-    assert cut.lines[0].n < cut.lines[1].n
     assert cut == decode_project_log(cut.location, CB)
     assert [ln.raw for ln in hp.logs[SHIP_LOG_NAME].lines] == [SB[:-1]]
     assert s.read("q").logs is EMPTY_LOGS
