@@ -1,8 +1,8 @@
-"""submit_amendment dry runs carry would_ship as the running unit's preview does (T-638).
+"""submit_amendment dry runs carry would_ship as the running unit's preview does (T-808).
 
 A differential test: neither unit is imported by this process. The harness is that of
 test_corrupt_store_refusals_differential, imported from tests/acceptance/test_refusal_catalogue.py: the
-inputs from S-519's acceptance_inputs fixture; each unit started alone by S-491's start through the
+inputs from S-655's acceptance_inputs fixture; each unit started alone by S-692's start through the
 shared launch, the same healthy variant and the build G on both, over its own copy restored from the
 staged store; tools at the method and path GET /tools lists, person-only actions at the route the
 dashboard's route table declares (rollback_tickets at the running unit's declared route); the GitHub
@@ -32,7 +32,7 @@ from tests.acceptance.test_refusal_catalogue import (
     strings,
     under,
 )
-from tests.acceptance.test_rules_units_differential import text_differs
+from tests.acceptance.test_replay_identical import text_differs
 
 ACTOR = "contracts-diff"
 PROBE = "cd-probe"
@@ -41,7 +41,7 @@ NONE = "cd-none"
 SHIP = "cd-ship"
 MODULE = "cd/m.py"
 REPO = "o/r"
-WOULD_SHIP_FIELDS = ["key", "number", "ship"]  # S-653's, mirrored: this process imports no mu_spec module
+WOULD_SHIP_FIELDS = ["key", "number", "ship"]  # S-753's, mirrored: this process imports no mu_spec module
 SHIP_KINDS = ("edit", "follow_up")
 S_ID = re.compile(r"^S-\d+$")
 A_ID = re.compile(r"^A-\d+$")
@@ -197,13 +197,14 @@ def run_unit(harness: Harness, label: str, routes, root: Path, source: str, chos
 
     PL = root / STORE / "projects"
     out: dict = {}
-    w0 = time.time()
     unit = started(harness, label, routes)
+    w0 = harness.restored_at
     try:
         # 1. a fork with no Ship log
         fork(unit, source, NONE)
         none = Fork(unit, NONE)
         out["none_b"] = none.preview(none.b())
+        out["none_c"] = none.c(chosen)
 
         # 2. a fork with a shipped unit
         fork(unit, source, SHIP)
@@ -218,17 +219,18 @@ def run_unit(harness: Harness, label: str, routes, root: Path, source: str, chos
         unit.ok("set_repo", {"project": SHIP, "repo": REPO})
         unit.ok("emit_tickets", {"project": SHIP, "build": G})
 
-        def wait(count: int, within: float = 60.0) -> None:
+        def wait(count: int, only: str | None = None, within: float = 60.0) -> str:
             deadline = time.monotonic() + within
             while time.monotonic() < deadline:
                 for rel, data in files_under(PL / SHIP).items():
-                    if rel not in plain and rel != cut_log and data.endswith(b"\n") \
-                            and len(lines_of(data)) == count:
-                        return
+                    if rel in plain or rel == cut_log or (only is not None and rel != only):
+                        continue
+                    if data.endswith(b"\n") and len(lines_of(data)) == count:
+                        return rel
                 time.sleep(0.2)
-            raise Precondition(f"{SHIP}: no Ship log with {count} line(s) appeared")
+            raise Precondition(f"{SHIP}: no Ship log with {count} line(s) appeared" + (f" at {only}" if only else ""))
 
-        wait(1)
+        emitted = wait(1)
         n0 = len(harness.standin.log())
         out["ship_a"] = ship.a(chosen)
         out["ship_b"] = ship.preview(ship.b())
@@ -245,7 +247,7 @@ def run_unit(harness: Harness, label: str, routes, root: Path, source: str, chos
         unit.answers.append(("rollback_tickets", status, raw))
         if not 200 <= status < 300:
             raise Precondition(f"{SHIP}: rollback_tickets answered {status}: {raw!r}")
-        wait(2)
+        wait(2, emitted)
         n2 = len(harness.standin.log())
         out["rolled_a"] = ship.a(chosen)
         n3 = len(harness.standin.log())
@@ -279,10 +281,12 @@ def test_would_ship_matches_running_unit(acceptance_inputs, tmp_path, record_pro
     run, reb = runs["running"], runs["rebuilt"]
 
     # 3. preconditions on the running unit
-    for name in ("none_b", "ship_a", "ship_b", "ship_c", "rolled_a"):
+    for name in ("none_b", "none_c", "ship_a", "ship_b", "ship_c", "rolled_a"):
         assert run[name][0] == 200, f"running unit: preview {name} answered {run[name][0]}: {run[name][1]!r}"
-    none_b = decode(run["none_b"][1])
-    assert isinstance(none_b, dict) and "would_ship" not in none_b, f"{NONE}: (b) carries would_ship: {none_b!r}"
+    for name in ("none_b", "none_c"):
+        doc = decode(run[name][1])
+        assert isinstance(doc, dict) and "would_ship" in doc and doc["would_ship"] == [], \
+            f"{NONE}: {name}'s would_ship is not []: {doc!r}"
     ship_a = decode(run["ship_a"][1])["would_ship"]
     assert isinstance(ship_a, list) and ship_a, f"{SHIP}: (a)'s would_ship is not a non-empty list: {ship_a!r}"
     for item in ship_a:
@@ -296,8 +300,9 @@ def test_would_ship_matches_running_unit(acceptance_inputs, tmp_path, record_pro
 
     # 4. reported: the running unit's (a) after the rollback
     rolled = decode(run["rolled_a"][1]).get("would_ship")
-    print(f"running unit, (a) after the rollback: would_ship "
-          f"{'empty' if not rolled else [i.get('ship') for i in rolled]!r}")
+    report = "empty" if not rolled else [i.get("ship") for i in rolled]
+    record_property("rolled_back_would_ship", report)
+    print(f"running unit, (a) after the rollback: would_ship {report!r}")
 
     # 1. every recorded answer agrees, call for call, under the clock rule
     wr, wb = run["window"], reb["window"]
