@@ -189,7 +189,7 @@ _LISTED = (
        "unit contains"),
     _r("ENTRY_IN_NO_UNIT", 400,
        "{id} belongs to no work unit. Either it is not a spec or test entry, or no module implements it -- "
-       "an entry nothing implements is in no unit and so is in no piece of work."),
+       "an entry nothing implements is in no unit and so is in no piece of work"),
     # declare_module
     _r("MODULE_PATH_REQUIRED", 400, "'path' is required"),
     _r("MODULE_IMPLEMENTS_BAD", 400, "'implements' must be a list of spec identifiers"),
@@ -235,7 +235,7 @@ _LISTED = (
     _r("NOT_AN_ENTRY", 400, "{id} is not an entry in {project!r}"),
     _r("TWO_OWNERS", 400,
        "{id} is proposed for both {first!r} and {second!r}. One entry belongs to exactly one slice -- two "
-       "owners means two sessions may edit it and neither knows."),
+       "owners means two sessions may edit it and neither knows"),
     # get_doc
     _r("NO_DOCUMENT", 404, "no document named {name!r}"),
     # Ship and delegated Ship, before any run starts
@@ -340,14 +340,15 @@ INVARIANT_RULES: Mapping[str, str] = MappingProxyType({
     "slice_split_never_merge": "SLICE_EXISTS",  # a split into a slice that exists; there is no merge
     "no_cross_slice_write": "SPLIT_NOT_MEMBERS",  # a split moving members its source does not hold
     "slice_dependency_projected": "ENTRY_UNKNOWN_FIELDS",  # no tool has a field for it
+    "membership_is_set": "TWO_OWNERS",  # a proposal listing one entry twice, even in one slice
 })
 INVARIANT_ALSO: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "amendment_append_only": ("AMENDMENT_BROKEN_EDGE",),  # superseding an entry already superseded
     "no_cross_slice_write": ("TWO_OWNERS",),  # a proposal giving one entry two slices
+    "membership_is_set": ("SCORE_TWO_SLICES",),  # scoring a proposal listing one entry twice
 })
-# held without a refusal: a repeated member collapses in the writer's commit; the rest have no attempt
-UNREFUSED_INVARIANTS: tuple[str, ...] = ("membership_is_set", "no_renumbering", "no_amendment_removal",
-                                         "no_metric_gates")
+# held without a refusal: no tool offers the attempt
+UNREFUSED_INVARIANTS: tuple[str, ...] = ("no_renumbering", "no_amendment_removal", "no_metric_gates")
 
 # the sites where the running unit closes the connection with no HTTP answer; not refusals
 NO_ANSWER: tuple[str, ...] = (
