@@ -1,4 +1,4 @@
-"""Lossless decode and encode of every stored record, in the running unit's exact form (S-600).
+"""Lossless decode and encode of every stored record, in the running unit's exact form (S-758).
 
 A project's manifest, its cut log, Ship log and key log, its further stored files (the proposal state
 and the entry files), the request inbox, the issue log and the one lifecycle log are decoded into a deeply immutable
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import pathlib
 import types
 from collections.abc import Callable, Mapping, Sequence
@@ -80,6 +81,13 @@ def thaw_value(value: object) -> object:
 def _dumps(doc: object, **form: Any) -> bytes:
     """doc, frozen or thawed, through the json module's encoder in the given form, as UTF-8."""
     return json.dumps(thaw_value(doc), **form).encode("utf-8")
+
+
+def _host(text: bytes) -> bytes:
+    """text as the running unit's text-mode write puts it on disk: each b'\\n' the host newline.
+
+    The json encoder escapes every newline inside a string, so each b'\\n' here is one it laid out."""
+    return text.replace(b"\n", os.linesep.encode("ascii"))
 
 
 # -- line files -----------------------------------------------------------------------------------
@@ -300,10 +308,10 @@ def decode_stored_file(relpath: str, location: str, data: bytes) -> StoredFile:
 
 def encode_stored_file(relpath: str, content: object) -> bytes:
     if _form_of(relpath) == FILE_DOC:
-        # the running unit's service._save_proposal: indent 2, raw UTF-8, no trailing newline
-        return _dumps(content, indent=2, ensure_ascii=False)
-    # the running unit's storage.render_entries: one line per entry, each ended by '\n'
-    return b"".join(_dumps(d, ensure_ascii=False) + b"\n" for d in content)  # type: ignore[attr-defined]
+        # the running unit's service._save_proposal: indent 2, raw UTF-8, no trailing newline, text mode
+        return _host(_dumps(content, indent=2, ensure_ascii=False))
+    # the running unit's storage.render_entries: one line per entry, each ended by '\n', text mode
+    return b"".join(_host(_dumps(d, ensure_ascii=False) + b"\n") for d in content)  # type: ignore[attr-defined]
 
 
 # -- the project record ---------------------------------------------------------------------------
@@ -366,8 +374,8 @@ def decode_record(project: str, data: bytes) -> ProjectRecord:
 
 
 def encode_record(record: ProjectRecord) -> bytes:
-    # the running unit's Manifest.to_json: indent 2, non-ASCII escaped, no trailing newline
-    return _dumps(record.doc, indent=2)
+    # the running unit's Manifest.to_json: indent 2, non-ASCII escaped, no trailing newline, text mode
+    return _host(_dumps(record.doc, indent=2, separators=(",", ": ")))
 
 
 # -- the time of a call ---------------------------------------------------------------------------
