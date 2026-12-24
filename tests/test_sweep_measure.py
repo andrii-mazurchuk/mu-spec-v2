@@ -1,11 +1,11 @@
-"""The measurement rules and floor, run through the source sweep's own entry (T-616).
+"""The measurement rules and floor, run through the source sweep's own entry (T-819).
 
 The sweep under test is sweeps.source.sweep (S-627), inside which S-624's measurement rules 1 to 4
 and its floor run; it is never re-implemented here. Each case copies the repository's mu_spec package
 into tmp_path, writes fixture modules into the copy or removes one floor member from it, and runs the
-sweep on the directory holding the copy. S-627 fixes each failure's subject: the shortest import chain
-from the admission module to mu_spec.measure for rule 1, the module the breach sits in for the other
-rules, the missing module or package for the floor. Modules under test are imported inside the test,
+sweep on the directory holding the copy. S-627 fixes each failure's subject: for rule 1 the module
+alone for a direct import, else the shortest import chain from the admission module to mu_spec.measure;
+the module the breach sits in for the other rules; the missing module or package for the floor. Modules under test are imported inside the test,
 so a module not yet written fails only the tests that need it.
 """
 
@@ -28,9 +28,8 @@ FIXTURES = {
     "F5a": {},
     "F5b": {"mu_spec.measure.f5": "import mu_spec.store"},
 }
-# name -> the (rule, subject) the sweep must report for it
+# name -> the (rule, subject) the sweep must report for it; F1 is checked by its whole measure list
 EXPECTED = {
-    "F1": ("measure-1", "mu_spec.writes.f1 -> mu_spec.measure"),
     "F2": ("measure-1", "mu_spec.writes.f2w -> mu_spec.reads.f2 -> mu_spec.measure"),
     "F3": ("measure-3", "mu_spec.reads.f3"),
     "F4": ("measure-2", "mu_spec.util.f4"),
@@ -92,7 +91,14 @@ def test_measure_dependency_rules(tmp_path, name):
     failures = sweep(root)
 
     # 2. the fixture fails its own rule, naming S-627's subject
-    assert Failure(*EXPECTED[name]) in failures, failures
+    if name == "F1":
+        # a direct import: rule 1 names the module alone, and a writes module breaks rule 2 too
+        assert measure(failures) == [
+            Failure("measure-1", "mu_spec.writes.f1"),
+            Failure("measure-2", "mu_spec.writes.f1"),
+        ], failures
+    else:
+        assert Failure(*EXPECTED[name]) in failures, failures
     if name == "F2":
         # a reads module may import measurement
         assert [f for f in failures if f.rule == "measure-2" and "mu_spec.reads.f2" in f.subject] == [], failures
