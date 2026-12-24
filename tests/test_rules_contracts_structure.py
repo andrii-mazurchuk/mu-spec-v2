@@ -1,4 +1,4 @@
-"""mu_spec/rules/contracts.py is the one owner of the amendment preview's contract check, by AST (T-650).
+"""mu_spec/rules/contracts.py is the one owner of the amendment preview's contract check, by AST (T-815).
 
 Its names never collide with the Ship part's own (SHIP_PART_NAMES): defined_elsewhere, a helper of this
 test that parses and never imports, finds a CONTRACTS_NAMES name defined in any other module, the Ship
@@ -7,30 +7,22 @@ part's included, and is checked on fixture copies of the package in tmp_path.
 A plain unit test: it parses the package's source with ast and imports from the package only
 mu_spec.rules.contracts, for its declared tuples, mu_spec.rules.units, for UNITS_NAMES, and
 mu_spec.rules.graph, for GRAPH_NAMES; no acceptance input, no unit launched. The helpers top_defs,
-top_classes, top_assigned, imports and public are those of test_rules_graph_one_owner, imported from its
-file, which self-checks them on snippets. The modules are the .py files under the package directory, each
-named by its dotted name (a package's __init__.py by the package's name). The source sweep is the
-repository's own entry, sweeps.source.sweep (S-627), never re-implemented here. Modules under test are
-imported inside the test, so a module not yet written fails only the tests that need it.
+top_classes, top_assigned, imports and public are those of test_rules_graph_one_owner, taken from
+tests.ast_support (the AST test-support module, which self-checks them), never from another test module.
+The modules are the .py files under the package directory, each named by its dotted name (a package's
+__init__.py by the package's name). The source sweep is the repository's own entry, sweeps.source.sweep
+(S-627), never re-implemented here. Modules under test are imported inside the test, so a module not yet
+written fails only the tests that need it.
 """
 
 import ast
+import importlib.util
 import shutil
 import sys
 from collections import Counter
 from pathlib import Path
 
-from tests.test_rules_graph_structure import (
-    imports,
-    package_dir,
-    package_modules,
-    parse,
-    public,
-    top_assigned,
-    top_classes,
-    top_defs,
-    under,
-)
+from tests.ast_support import imports, public, top_assigned, top_classes, top_defs
 
 ENGINE = "mu_spec.rules.contracts"
 ALLOWED = ("mu_spec.codec", "mu_spec.order", "mu_spec.rules.graph", "mu_spec.rules.units")
@@ -41,12 +33,38 @@ CALLERS = ('mu_spec.writes.amendments',)
 DECLARED = {"SHIP_KINDS", "WOULD_SHIP_FIELDS", "SHIP_PART_NAMES", "CONTRACTS_NAMES", "CONTRACTS_CALLERS"}
 
 
+def _under(name: str, module: str) -> bool:
+    return name == module or name.startswith(module + ".")
+
+
+def _package_dir() -> Path:
+    spec = importlib.util.find_spec("mu_spec")
+    assert spec is not None and spec.submodule_search_locations, "mu_spec is not a package"
+    return Path(next(iter(spec.submodule_search_locations)))
+
+
+def _package_modules(top: Path) -> dict[str, Path]:
+    """Dotted name -> file for every .py file under the mu_spec package directory top."""
+    out = {}
+    for path in sorted(top.rglob("*.py")):
+        rel = path.relative_to(top).with_suffix("").parts
+        dotted = ["mu_spec", *rel]
+        if dotted[-1] == "__init__":
+            dotted = dotted[:-1]
+        out[".".join(dotted)] = path
+    return out
+
+
+def _parse(path: Path) -> ast.Module:
+    return ast.parse(path.read_bytes(), filename=str(path))
+
+
 def defined_elsewhere(pkg_dir: Path, names) -> list[tuple[str, str]]:
     """Sorted (m, n) for every module m under pkg_dir but the engine and every n among names that m
     defines at top level; parsing only, never importing."""
     wanted = set(names)
-    return sorted((m, n) for m, path in package_modules(pkg_dir).items() if m != ENGINE
-                  for n in top_defs(parse(path)) & wanted)
+    return sorted((m, n) for m, path in _package_modules(pkg_dir).items() if m != ENGINE
+                  for n in top_defs(_parse(path)) & wanted)
 
 
 def _give(copy: Path, rel: str, text: str) -> None:
@@ -140,7 +158,6 @@ def test_rules_contracts_one_owner(tmp_path):
         SHIP_PART_NAMES,
         WOULD_SHIP_FIELDS,
     )
-
     from mu_spec.rules.graph import GRAPH_NAMES
     from mu_spec.rules.units import UNITS_NAMES
     from sweeps.source import sweep
@@ -158,10 +175,10 @@ def test_rules_contracts_one_owner(tmp_path):
     assert sorted(set(CONTRACTS_NAMES) & set(GRAPH_NAMES)) == []
 
     # 2. contracts.py's public defs are exactly CONTRACTS_NAMES, each once; no public class; the five assignments
-    top = package_dir()
-    modules = package_modules(top)
+    top = _package_dir()
+    modules = _package_modules(top)
     assert ENGINE in modules and modules[ENGINE].name == "contracts.py", sorted(modules)
-    C = parse(modules[ENGINE])
+    C = _parse(modules[ENGINE])
     defs = public(top_defs(C))
     assert defs == set(CONTRACTS_NAMES), (sorted(defs - set(CONTRACTS_NAMES)), sorted(set(CONTRACTS_NAMES) - defs))
     counts = Counter(n.name for n in C.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
@@ -172,10 +189,10 @@ def test_rules_contracts_one_owner(tmp_path):
     # 3. the engine imports only the standard library and its four mu_spec modules
     named = imports(C, ENGINE)
     bad = sorted(n for n in named
-                 if not any(under(n, a) for a in ALLOWED) and n.split(".")[0] not in sys.stdlib_module_names)
+                 if not any(_under(n, a) for a in ALLOWED) and n.split(".")[0] not in sys.stdlib_module_names)
     assert bad == [], f"{ENGINE} imports {bad!r}"
     assert sorted(n for n in named if n == "mu_spec.ship" or n.startswith("mu_spec.ship.")) == []
-    assert sorted(n for n in named if any(under(n, m) for m in NEVER)) == []
+    assert sorted(n for n in named if any(_under(n, m) for m in NEVER)) == []
 
     # 4. the engine defines no units or graph name, and no other module defines a CONTRACTS_NAMES name
     assert sorted(top_defs(C) & (set(UNITS_NAMES) | set(GRAPH_NAMES))) == []
@@ -196,9 +213,10 @@ def test_rules_contracts_one_owner(tmp_path):
     for c in CONTRACTS_CALLERS:
         assert c in modules, f"{c} is not a module of the package"
         package = modules[c].name == "__init__.py"
-        tree = parse(modules[c])
-        found = imports(tree, c, package=package)
-        assert any(under(n, ENGINE) for n in found), f"{c} never imports {ENGINE}"
+        tree = _parse(modules[c])
+        # a package's __init__.py resolves its relative imports against the package itself
+        found = imports(tree, c + ".__init__" if package else c)
+        assert any(_under(n, ENGINE) for n in found), f"{c} never imports {ENGINE}"
         assert _would_ship_calls(tree, c, package=package), f"{c} never calls {ENGINE}.would_ship"
 
     # 7. the source sweep passes
