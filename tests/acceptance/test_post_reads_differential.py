@@ -1,8 +1,9 @@
-"""score_slicing and audit_diff, the two reads declared POST, answer as on the running unit and write nothing (T-623).
+"""score_slicing and audit_diff, the two reads declared POST, answer as on the running unit and write
+nothing but the request server's one change-log line per POST (T-810).
 
-A differential test: neither unit is imported by this process. The inputs come from S-519's
-acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
-its own copy restored from the staged store, and reached only through S-519's call at the method and
+A differential test: neither unit is imported by this process. The inputs come from S-655's
+acceptance_inputs fixture; each unit is started alone by S-692's start through the shared launch, on
+its own copy restored from the staged store, and reached only through S-655's call at the method and
 path GET /tools lists (a POST tool's further arguments as the JSON body, a GET tool's as the query
 string). The proposals and touched paths are taken on the running unit from each project's own
 answers; then each unit in turn answers them, its store's files snapshotted before and after.
@@ -171,12 +172,28 @@ def test_post_reads_match_and_write_nothing(request, tmp_path):
         assert (s_reb, b_reb) == (s_run, b_run), (
             f"{tool} on {p}: {s_run} {b_run!r} (running) vs {s_reb} {b_reb!r} (rebuilt)")
 
-    # 2. on each unit the reads wrote nothing
-    for label, s0, s1 in (("running", r0, r1), ("rebuilt", b0, b1)):
-        assert sorted(s1) == sorted(s0), (
-            f"{label}: paths on one side only: after {sorted(set(s1) - set(s0))!r}, before {sorted(set(s0) - set(s1))!r}")
-        changed = [path for path in sorted(s0) if s1[path] != s0[path]]
-        assert changed == [], f"{label}: the reads changed {changed!r}"
+    # 2. on each unit the reads wrote nothing but one change-log line per POST sent, in one file
+    # directly under the projects folder
+    for label, answers, s0, s1 in (("running", run, r0, r1), ("rebuilt", reb, b0, b1)):
+        n_u = len(answers)
+        gone = sorted(set(s0) - set(s1))
+        assert gone == [], f"{label}: the reads removed {gone!r}"
+        changed = [path for path in sorted(s1) if s1[path] != s0.get(path)]
+        assert len(changed) == 1, f"{label}: {len(changed)} files changed, not the one log: {changed!r}"
+        lg = changed[0]
+        assert re.fullmatch(re.escape(conftest.STAGED_PROJECTS) + r"/[^/]+", lg), f"{label}: {lg!r} is not directly under the projects folder"
+        before = s0.get(lg, b"")
+        after = s1[lg]
+        assert after.startswith(before), f"{label}: {lg} was rewritten, not appended to"
+        grown = after[len(before):]
+        assert before == b"" or before.endswith(b"\n"), f"{label}: {lg} held a partial line before the calls"
+        assert grown.endswith(b"\n"), f"{label}: {lg} grew by a partial line: {grown!r}"
+        lines = grown.split(b"\n")[:-1]
+        assert len(lines) == n_u, f"{label}: {lg} grew by {len(lines)} lines for {n_u} POST calls: {grown!r}"
+        for line in lines:
+            doc = decode(line)
+            assert isinstance(doc, dict) and doc.get("kind") == "mutation", (
+                f"{label}: {lg} grew by a line that is no mutation record: {line!r}")
 
     # 3. on the running unit each POST read answered 200 on some project
     for name in POST_READS:
