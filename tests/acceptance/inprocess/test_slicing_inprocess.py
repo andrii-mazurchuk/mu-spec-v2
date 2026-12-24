@@ -1,5 +1,5 @@
 """StoreSlicingFacts reads the stored proposal state and behaviour files, and lays given slices over the
-existing slicing, over a restored acceptance copy (T-684).
+existing slicing, over a restored acceptance copy (T-827).
 
 An in-process check over the stored copy (S-519's second kind): it runs only the rebuilt package, in
 the test process, which the subtree's rebuilt_package fixture checks is imported from the rebuilt
@@ -57,10 +57,9 @@ def ov(findings) -> list:
 
 
 def test_store_slicing_facts(acceptance_inputs, tmp_path):
-    from mu_spec.slicing import EMPTY_STATE, HELD_FILE, bind_slicing
-
     from mu_spec.codec import PROPOSAL_NAME, ProjectRecord, decode_stored_file
     from mu_spec.rules.graph import live_ids, view_of
+    from mu_spec.slicing import EMPTY_STATE, HELD_FILE, bind_slicing
     from mu_spec.store import Store
 
     # Arrange: the copy, the store over its projects location, the facts

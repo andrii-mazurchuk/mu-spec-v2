@@ -1,18 +1,20 @@
-"""Ratify and reject of proposals that overlap a slice, form a slice cycle, replace a slice or file held
-behaviour answer as on the running unit, and every read after them agrees (T-685).
+"""Ratify and reject on forks answer, read and file as the running unit, moved behaviour in canonical-id
+str order (T-825).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
-acceptance_inputs fixture; each unit in turn is started alone by S-491's start through the shared
+acceptance_inputs fixture; each unit in turn is started alone by S-692's start through the shared
 launch, on its own copy restored from the staged store, and reached only through S-519's call: tools
 at the routes GET /tools lists, ratify and reject at the routes the dashboard's route table declares
 for them, with the bodies the running unit's page sends. Both units are driven by the same script on a
-new project, each with the identifiers it allocated; the two never run at once. Answers and reads are
-compared call by call under the clock rule of test_replay_identical. Modules under test are imported
-inside the test, so a module not yet written fails only the tests that need it.
+new project, each with the identifiers it allocated; the two never run at once. Answers, reads and the
+files left under the project's folder are compared under the clock rule of test_replay_identical.
+Modules under test are imported inside the test, so a module not yet written fails only the tests that
+need it.
 """
 
 import http.client
 import json
+import os
 import re
 import time
 import urllib.parse
@@ -28,6 +30,8 @@ REJECT_BODY = {"note": "n1"}  # what the running unit's page sends for its rejec
 CYCLE_TEXT = "ratifying would break the slice structure: dependency_cycle in P: P -> Q -> P"
 OVERLAP_TEXT = "overlapping_membership in P: {a} is a member of P, Q"
 NO_ANSWER = ("no answer",)
+B_COUNT = 10  # e0..e9; B-a..B-d are e0..e3, Q at step 4 is e2..e9
+BEHAVIOUR_FILE = "behaviour/{name}.jsonl"
 
 
 def decode(raw: bytes) -> object:
@@ -35,19 +39,6 @@ def decode(raw: bytes) -> object:
         return json.loads(raw)
     except ValueError:
         return None
-
-
-def strings(doc: object):
-    """Every string in a decoded answer, keys included, in document order."""
-    if isinstance(doc, str):
-        yield doc
-    elif isinstance(doc, dict):
-        for k, v in doc.items():
-            yield from strings(k)
-            yield from strings(v)
-    elif isinstance(doc, list):
-        for v in doc:
-            yield from strings(v)
 
 
 def ok(answer: tuple) -> bool:
@@ -123,6 +114,36 @@ def text_differs(ta: bytes, tb: bytes, wa, wb, at: str = "$") -> str | None:
     return walk(a, b, wa, wb, at)
 
 
+def file_differs(ta: bytes, tb: bytes, wa, wb, at: str) -> str | None:
+    """A stored file under the clock rule: one JSON document, or JSON lines compared line by line."""
+    if ta == tb:
+        return None
+    try:
+        return walk(tree(ta), tree(tb), wa, wb, at)
+    except ValueError:
+        pass
+    la, lb = ta.splitlines(keepends=True), tb.splitlines(keepends=True)
+    if len(la) != len(lb):
+        return f"{at}: {len(la)} lines vs {len(lb)}"
+    for i, (a, b) in enumerate(zip(la, lb)):
+        if a.endswith(b"\n") != b.endswith(b"\n"):
+            return f"{at}:{i + 1}: line endings differ"
+        found = text_differs(a, b, wa, wb, f"{at}:{i + 1}")
+        if found is not None:
+            return found
+    return None
+
+
+def project_files(folder: str) -> dict[str, bytes]:
+    """Every file under folder, by relative path, to its bytes."""
+    out = {}
+    for dirpath, _, files in os.walk(folder):
+        for name in files:
+            path = os.path.join(dirpath, name)
+            out[os.path.relpath(path, folder).replace(os.sep, "/")] = Path(path).read_bytes()
+    return out
+
+
 # ---- the script ----
 
 def answered(call, port: int, method: str, path: str, body: object) -> tuple:
@@ -176,27 +197,37 @@ class Unit:
             self.tool(f"{step} read {name}", name, project=F)
 
 
-def run_script(unit: Unit) -> dict[str, str]:
+def message_id(raw: bytes) -> str:
+    """The request id a post_request answer names, read under 'message_id'."""
+    doc = decode(raw)
+    mid = doc.get("message_id") if isinstance(doc, dict) else None
+    assert isinstance(mid, str), f"post_request answers no 'message_id': {raw!r}"
+    return mid
+
+
+def run_script(unit: Unit) -> dict[str, object]:
     """The script on one unit; the ids it allocated at step 1."""
     status, raw = unit.tool("list_projects", "list_projects")
     assert status == 200, f"list_projects answered {status}: {raw!r}"
     projects = [p if isinstance(p, str) else p["name"] for p in listing(raw)]
     assert F not in projects, f"{F} is already in the acceptance store"
     _, raw = unit.built("request", "post_request", type="initiate", title="slicing diff", project=F)
-    mid = next((s for s in strings(decode(raw)) if s.startswith("msg-")), None)
-    assert mid is not None, f"post_request names no request: {raw!r}"
+    mid = message_id(raw)
     unit.built("create", "create_project", project=F, in_response_to=mid)
 
-    # 1. I, then B-a..B-d held unassigned: B-a depends on B-b, B-c on B-d
+    # 1. I, then e0..e9 held unassigned in one amendment: e0 depends on e1, e2 on e3
     _, raw = unit.built("step 1 I", "submit_amendment", project=F, in_response_to=mid,
                         entries=[{"layer": "I", "title": "i"}])
     (I1,) = decode(raw)["created"]
-    _, raw = unit.built("step 1 B", "submit_amendment", project=F, in_response_to=mid, entries=[
-        {"layer": "B", "title": "a", "derives_from": [I1], "depends_on": ["#1"]},
-        {"layer": "B", "title": "b", "derives_from": [I1]},
-        {"layer": "B", "title": "c", "derives_from": [I1], "depends_on": ["#3"]},
-        {"layer": "B", "title": "d", "derives_from": [I1]}])
-    Ba, Bb, Bc, Bd = decode(raw)["created"]
+    bs: list[dict] = [{"layer": "B", "title": f"e{k}", "derives_from": [I1]} for k in range(B_COUNT)]
+    bs[0]["depends_on"] = ["#1"]
+    bs[2]["depends_on"] = ["#3"]
+    _, raw = unit.built("step 1 B", "submit_amendment", project=F, in_response_to=mid, entries=bs)
+    e = list(decode(raw)["created"])
+    assert len(e) == B_COUNT, f"step 1 B created {e!r}"
+    Ba, Bb, Bc, Bd = e[:4]
+    assert e[2:] != sorted(e[2:]), (
+        f"fixture fault: e2..e9's ids {e[2:]!r} are allocated in their str order, so filing order is not tested")
     unit.reads("step 1")
 
     # 2. a slice cycle P -> Q -> P
@@ -208,8 +239,8 @@ def run_script(unit: Unit) -> dict[str, str]:
     unit.action("step 3 reject", "reject", REJECT_BODY)
     unit.reads("step 3")
 
-    # 4. admitted: the held behaviour filed into both slices
-    unit.tool("step 4 submit", "submit_proposal", project=F, proposal={"P": [Ba, Bb], "Q": [Bc, Bd]})
+    # 4. admitted: the held behaviour filed into both slices, Q's in canonical-id str order
+    unit.tool("step 4 submit", "submit_proposal", project=F, proposal={"P": [Ba, Bb], "Q": e[2:]})
     unit.action("step 4 ratify", "ratify", RATIFY_BODY)
     unit.reads("step 4")
 
@@ -222,7 +253,7 @@ def run_script(unit: Unit) -> dict[str, str]:
     unit.tool("step 6 submit", "submit_proposal", project=F, proposal={"P": [Bb], "R": [Ba]})
     unit.action("step 6 ratify", "ratify", RATIFY_BODY)
     unit.reads("step 6")
-    return {"B-a": Ba, "B-b": Bb, "B-c": Bc, "B-d": Bd}
+    return {"B-a": Ba, "B-b": Bb, "B-c": Bc, "B-d": Bd, "Q": e[2:]}
 
 
 def error_text(answer: tuple) -> str:
@@ -239,11 +270,13 @@ def test_ratify_reject_equal_running_unit(request, tmp_path):
 
     from startcheck.ownenv import own_env
     from startcheck.runner import UnitCommand, restore, start, stop
+    from startcheck.variants import STORE
     from unitcheck.session import open_session
 
     routes = {name: action_route(inputs.rebuilt_install, name) for name in ("ratify", "reject")}
     root = tmp_path / "check"
     root.mkdir()
+    folder = os.path.join(str(root), STORE, "projects", F)
     env = own_env()
     session = open_session(env)
     seen = {}
@@ -259,7 +292,8 @@ def test_ratify_reject_equal_running_unit(request, tmp_path):
                 ids = run_script(driven)
             finally:
                 stop(unit)
-            seen[label] = {"answers": driven.answers, "ids": ids, "window": (w0, time.time())}
+            seen[label] = {"answers": driven.answers, "ids": ids, "window": (w0, time.time()),
+                           "files": project_files(folder)}
     finally:
         session.close()
 
@@ -292,3 +326,18 @@ def test_ratify_reject_equal_running_unit(request, tmp_path):
         assert error_text(answers["step 2 ratify"]).startswith(CYCLE_TEXT), answers["step 2 ratify"]
         overlap = OVERLAP_TEXT.format(a=side["ids"]["B-a"])
         assert overlap in error_text(answers["step 5 ratify"]), answers["step 5 ratify"]
+
+    # 3. every file under f's project folder agrees across the two copies under the clock rule
+    files_run, files_reb = run["files"], reb["files"]
+    assert files_run, f"the running unit left no file under {F}'s project folder"
+    assert sorted(files_reb) == sorted(files_run), sorted(set(files_run) ^ set(files_reb))
+    for rel in sorted(files_run):
+        found = file_differs(files_run[rel], files_reb[rel], wr, wb, rel)
+        assert found is None, f"{F}/{rel}: first difference at {found}"
+
+    # 3. Q's behaviour file lists e2..e9 in str order of id
+    q_file = BEHAVIOUR_FILE.format(name="Q")
+    for label, side in (("running", run), ("rebuilt", reb)):
+        assert q_file in side["files"], f"{label}: no {q_file} under {F}'s project folder"
+        listed = [decode(line)["id"] for line in side["files"][q_file].splitlines() if line.strip()]
+        assert listed == sorted(side["ids"]["Q"]), f"{label}: {q_file} lists {listed!r}"
