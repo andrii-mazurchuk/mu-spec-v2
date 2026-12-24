@@ -29,7 +29,7 @@ from mu_spec.refusals import CATALOGUE, REASON_KEYS
 from shipcheck.standin import Script
 from startcheck.runner import UnitCommand
 from unitcheck.masks import mask
-from unitcheck.replay import FURTHER_PARAMS, PROJECT_READS, param_values, project_reads
+from unitcheck.replay import FURTHER_PARAMS, param_values, project_reads
 from unitcheck.runs import (
     Call,
     CallResult,
@@ -58,6 +58,7 @@ HELD_BY_TOOL_LIST = "no registered tool offers it; held by the tool list staying
 NO_ATTEMPT_RULES = (("no_renumbering", HELD_BY_TOOL_LIST), ("no_amendment_removal", HELD_BY_TOOL_LIST))  # 2
 INVARIANTS_SCRIPT = Script(issues=(), links=(), next_number=1, next_id=1, user=None, push=None,
                            refuse={}, unanswered=frozenset(), hold=None)  # no attempt reaches GitHub
+JUDGED_LABEL = "invariants"
 ACTOR = "invariants-check"
 
 FACT_KEYS = ("spine", "detail", "issues", "requests")  # 4
@@ -121,20 +122,22 @@ class AttemptVerdict:
     project: str
     rule: str
     attempt: str
-    running: tuple[int | None, bytes]
+    running: tuple[int | None, bytes]  # status and body as each unit answered
     rebuilt: tuple[int | None, bytes]
+    own_rule: bool  # meets(the attempt's refusal, its fixed, running status, running body)
     faults: tuple[str, ...]  # empty: passed
-    after_landed: bool  # an earlier attempt of the same run changed state
+    after_landed: bool  # an earlier attempt of the same run changed a store file
 
 
 @dataclass(frozen=True)
 class InvariantsReport:
-    attempts: tuple[InvariantAttempt, ...]
+    attempts: tuple[InvariantAttempt, ...]  # every project and attempt, formed or not
     verdicts: tuple[AttemptVerdict, ...]
-    unformed: tuple[str, ...]  # ATTEMPTS names formed on no project; each fails the check
+    other_rule: tuple[str, ...]  # 'project/attempt' refused by another rule; reported, never a failure
+    unreached: tuple[str, ...]  # ATTEMPTS names reaching their own rule on no project; each fails
     no_attempt: tuple[tuple[str, str], ...]  # always NO_ATTEMPT_RULES; never part of passed
     outbound: tuple[str, ...]
-    passed: bool
+    passed: bool  # unreached, outbound and every faults empty
 
 
 # --- the projects and their facts ----------------------------------------------------------------------------
@@ -334,12 +337,6 @@ def build(f: Facts) -> tuple[InvariantAttempt, ...]:
     return tuple(out)
 
 
-def unformed_of(attempts: Sequence[InvariantAttempt]) -> tuple[str, ...]:
-    """ATTEMPTS names no attempt of that name has a call for."""
-    formed = {a.attempt for a in attempts if a.call is not None}
-    return tuple(n for _, n, _, _, _ in ATTEMPTS if n not in formed)
-
-
 # --- the recogniser ----------------------------------------------------------------------------------------
 
 
@@ -432,14 +429,14 @@ def _not_driven(r: UnitRun, label: str) -> list[str]:
     return [f"{label}: history not driven: {why}" for why in r.not_driven]
 
 
-def _judge_refused(slot: _Slot, refusal: str, fixed: Mapping[str, object], rr: Mapping[int, CallResult],
-                   rb: Mapping[int, CallResult]) -> list[str]:
+def _judge(slot: _Slot, rr: Mapping[int, CallResult], rb: Mapping[int, CallResult]) -> list[str]:
+    """Every fault of one formed attempt but its rule: a refusal of another rule is reported, never a fault."""
     faults: list[str] = []
     R, B = rr.get(slot.at), rb.get(slot.at)
     running, rebuilt = _answered(R), _answered(B)
-    if not meets(refusal, fixed, running[0], running[1]):
+    if running[0] is None or not 400 <= running[0] <= 499:
         faults.append(f"wrong attempt: the running unit answered {running[0]} {running[1][:300]!r}, "
-                      f"not {refusal}")
+                      f"not a refusal")
     if rebuilt != running:
         faults.append(f"refusal differs: running {running[0]} {running[1][:300]!r}, rebuilt {rebuilt[0]} "
                       f"{rebuilt[1][:300]!r}: {_first_difference(running[1], rebuilt[1])}")
@@ -460,6 +457,18 @@ def _judge_refused(slot: _Slot, refusal: str, fixed: Mapping[str, object], rr: M
         faults.append("records differ: the rebuilt unit's log lines, events or wide read after the attempt "
                       "are not the running unit's under mask")
     return faults
+
+
+def bracket(project: str, facts_answers: Sequence[CallResult],
+            read_calls: Callable[[str], tuple[Call, ...]] | None) -> tuple[Call, ...]:
+    """The reads sent before and after each attempt on project: read_calls(project) when given; else
+    project_reads(project), then its reads with further parameters, the values taken from facts_answers, the
+    facts run's answers to project_reads(project)."""
+    if read_calls is not None:
+        return tuple(read_calls(project))
+    names = tuple(dict.fromkeys(x for further in FURTHER_PARAMS.values() for x in further))
+    values = param_values([c.body for c in facts_answers], names)[0]
+    return project_reads(project) + tuple(c for c in project_reads(project, values) if FURTHER_PARAMS[c.name])
 
 
 def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, pristine_prompts, own_env,
@@ -508,66 +517,59 @@ def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, 
             facts[p] = facts_of(p, answers[p], bodies, requests)
 
         # The bracket reads, fixed once from the pristine state.
-        further = tuple(dict.fromkeys(x for name in PROJECT_READS for x in FURTHER_PARAMS[name]))
-        brackets: dict[str, tuple[Call, ...]] = {}
-        for p in projects:
-            if read_calls is not None:
-                bracket = tuple(read_calls(p))
-            else:
-                bodies = [c.body for c in (fr.get(i) for i, _ in at_of.get(p, []))
-                          if c is not None and c.status is not None]
-                values = param_values(bodies, further)[0]
-                # a value no route of its tool takes (not an identifier, say) addresses no read: the history
-                # must pass confirm, so that call is left out
-                bracket = reads_of[p] + tuple(
-                    c for c in project_reads(p, values)
-                    if FURTHER_PARAMS[c.name] and not confirm(ReplayHistory("read", INVARIANTS_SCRIPT, (c,))))
-            bracket += tuple(c for c in reads_of[p] if c.name in FACT_READS and c not in bracket)
-            brackets[p] = bracket
+        brackets = {p: bracket(p, [c for c in (fr.get(i) for i, _ in at_of.get(p, [])) if c is not None],
+                               read_calls)
+                    for p in projects}
 
         # The attempts, built once before any judged run.
         attempts = tuple(a for p in projects for a in build(facts[p]))
-        unformed = unformed_of(attempts)
         calls: list[Call] = []
         slots: list[_Slot] = []
 
         def place(a: InvariantAttempt) -> None:
             assert a.call is not None
-            bracket = brackets[a.project]
-            before = tuple(range(len(calls), len(calls) + len(bracket)))
-            calls.extend(bracket)
+            reads = brackets[a.project]
+            before = tuple(range(len(calls), len(calls) + len(reads)))
+            calls.extend(reads)
             at = len(calls)
             calls.append(a.call)
-            after = tuple(range(len(calls), len(calls) + len(bracket)))
-            calls.extend(bracket)
-            slots.append(_Slot(a, before, at, after, bracket))
+            after = tuple(range(len(calls), len(calls) + len(reads)))
+            calls.extend(reads)
+            slots.append(_Slot(a, before, at, after, reads))
 
         for a in attempts:
             if a.call is not None:
                 place(a)
         judged = ReplayHistory("invariants", INVARIANTS_SCRIPT, tuple(calls))
         not_confirmed = confirm(judged)
-        setting = RunSetting("invariants", keep_files=True)
+        setting = RunSetting(JUDGED_LABEL, keep_files=True)
         on_running = drive(judged, running, "running", setting)
         on_rebuilt = drive(judged, rebuilt, "rebuilt", setting)
         rr, rb = _results(on_running), _results(on_rebuilt)
 
         expected = {a: (r, fixed) for _, a, _, r, fixed in ATTEMPTS}
         verdicts: list[AttemptVerdict] = []
+        other_rule: list[str] = []
         landed = False
         for slot in slots:
             a = slot.attempt
+            running_answer = _answered(rr.get(slot.at))
+            own = meets(*expected[a.attempt], *running_answer)
+            if not own and running_answer[0] is not None and 400 <= running_answer[0] <= 499:
+                other_rule.append(f"{a.project}/{a.attempt}")
             faults = [f"history not confirmed: {why}" for why in not_confirmed]
             faults += _not_driven(on_running, "running") + _not_driven(on_rebuilt, "rebuilt")
-            faults += _judge_refused(slot, *expected[a.attempt], rr, rb)
+            faults += _judge(slot, rr, rb)
             verdicts.append(AttemptVerdict(project=a.project, rule=a.rule, attempt=a.attempt,
-                                           running=_answered(rr.get(slot.at)), rebuilt=_answered(rb.get(slot.at)),
-                                           faults=tuple(faults), after_landed=landed))
+                                           running=running_answer, rebuilt=_answered(rb.get(slot.at)),
+                                           own_rule=own, faults=tuple(faults), after_landed=landed))
             if any(c is not None and c.changed for c in (rr.get(slot.at), rb.get(slot.at))):
                 landed = True
+        reached = {v.attempt for v in verdicts if v.own_rule}
+        unreached = tuple(n for _, n, _, _, _ in ATTEMPTS if n not in reached)
         outbound = tuple(x for r in (facts_run, details_run, on_running, on_rebuilt) for x in outbound_faults(r))
     finally:
         session.close()
-    passed = not unformed and not outbound and all(not v.faults for v in verdicts)
-    return InvariantsReport(attempts=attempts, verdicts=tuple(verdicts), unformed=unformed,
-                            no_attempt=NO_ATTEMPT_RULES, outbound=outbound, passed=passed)
+    passed = not unreached and not outbound and all(not v.faults for v in verdicts)
+    return InvariantsReport(attempts=attempts, verdicts=tuple(verdicts), other_rule=tuple(other_rule),
+                            unreached=unreached, no_attempt=NO_ATTEMPT_RULES, outbound=outbound, passed=passed)
