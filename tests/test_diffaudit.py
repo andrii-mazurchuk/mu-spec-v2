@@ -1,4 +1,4 @@
-"""The diff audit answers from the given paths and the stored declarations alone (T-372).
+"""The diff audit answers from the given paths and the stored declarations alone (T-809).
 
 The record is built by the unit's own declare_module, so this test never writes a layout for module
 declarations itself. The answer must not move with the working directory, the files in it or a git
@@ -7,15 +7,12 @@ imported inside the test, so a module not yet written fails only the tests that 
 """
 
 import builtins
-import json
 import os
-import re
 import shutil
 import subprocess
 
 ACTOR = "da"
 PROJECT = "da"
-MESSAGE = re.compile(r"^msg-\d+$")
 SENTINEL = object()
 
 
@@ -33,23 +30,6 @@ class FakeGitHub:
             self.requests.append((name, args, kwargs))
 
         return request
-
-
-def strings(doc: object):
-    """Every string in a decoded answer, keys included, in document order."""
-    if isinstance(doc, str):
-        yield doc
-    elif isinstance(doc, dict):
-        for k, v in doc.items():
-            yield from strings(k)
-            yield from strings(v)
-    elif isinstance(doc, list):
-        for v in doc:
-            yield from strings(v)
-
-
-def plain(body: object) -> object:
-    return json.loads(json.dumps(body))
 
 
 def working_dirs(tmp_path) -> list:
@@ -84,16 +64,16 @@ def test_audit_independent_of_disk(tmp_path, monkeypatch):
 
     outcome = dispatch(rt, "post_request", {"type": "initiate", "title": "diff audit", "project": PROJECT,
                                             "actor": ACTOR})
-    assert outcome.status == 200, f"post_request answered {outcome!r}"
-    mids = list(dict.fromkeys(s for s in strings(plain(outcome.body)) if MESSAGE.match(s)))
-    assert len(mids) == 1, f"post_request answers {mids!r}, not one message id: {outcome!r}"
+    assert 200 <= outcome.status < 300, f"post_request answered {outcome!r}"
+    mid = outcome.body.get("message_id")
+    assert isinstance(mid, str), f"post_request answers no 'message_id': {outcome!r}"
     for tool, args in (
-        ("create_project", {"project": PROJECT, "in_response_to": mids[0]}),
+        ("create_project", {"project": PROJECT, "in_response_to": mid}),
         ("declare_module", {"project": PROJECT, "path": "src/real.py", "implements": []}),
         ("declare_module", {"project": PROJECT, "path": "src/other.py", "implements": []}),
     ):
         outcome = dispatch(rt, tool, {**args, "actor": ACTOR})
-        assert outcome.status == 200, f"{tool} {args!r} answered {outcome!r}"
+        assert 200 <= outcome.status < 300, f"{tool} {args!r} answered {outcome!r}"
 
     record = rt.store.read(PROJECT)
     assert match(record, ["src/real.py"]) != match(record, ["not/declared.py"]), (

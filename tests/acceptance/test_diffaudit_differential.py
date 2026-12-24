@@ -1,8 +1,8 @@
-"""Path forms get the running unit's diff audit answer on every acceptance project (T-371).
+"""Path forms get the running unit's diff audit answer on every acceptance project (T-548).
 
-A differential test: neither unit is imported by this process. The inputs come from S-519's
-acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
-its own copy restored from the staged store, and reached only through S-508's call at the method and
+A differential test: neither unit is imported by this process. The inputs come from S-655's
+acceptance_inputs fixture; each unit is started alone by S-692's start through the shared launch, on
+its own copy restored from the staged store, and reached only through S-655's call at the method and
 path GET /tools lists for each tool. The running unit answers first, every audit request it is sent
 recorded; it is stopped, the copy restored, and the same requests, the same bytes, are sent in the
 same order to the rebuilt unit. Modules under test are imported inside the test, so a module not yet
@@ -71,16 +71,15 @@ class Tools:
 
 
 def test_path_forms_match_running_unit(request, tmp_path):
-    # S-519's session fixture, looked up in the test; its helpers are taken from the conftest module
+    # S-655's session fixture, looked up in the test; its helpers are taken from the conftest module
     # that defined it, whatever name pytest imported that module under
     inputs = request.getfixturevalue("acceptance_inputs")
     conftest = sys.modules[type(inputs).__module__]
     call, fill = conftest.call, conftest.fill
 
     from startcheck.ownenv import own_env
-    from unitcheck.session import open_session
-
     from startcheck.runner import UnitCommand, restore, start, stop
+    from unitcheck.session import open_session
 
     root = tmp_path / "check"
     root.mkdir()
