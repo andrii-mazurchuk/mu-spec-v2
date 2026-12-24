@@ -1,12 +1,16 @@
-"""The counts reads, mu_spec.counts: stats_metrics, structure_metrics and their binding (T-723).
+"""The counts reads, mu_spec.counts: stats_metrics, structure_metrics and their binding (T-826).
 
 A plain unit test over a fake store: the graph engine names mu_spec.counts imports are patched on
-it, so no stored layout is needed, and the configuration refuses every path holder the module must
-never read. Modules under test are imported inside the test, so a module not yet written fails only
-the tests that need it.
+it, so no stored layout is needed. store_root is the resolved projects location, never its text;
+that the module itself reads no path holder is checked over its source. Modules under test are
+imported inside the test, so a module not yet written fails only the tests that need it.
 """
 
+import ast
+import dataclasses
 import json
+import os
+import pathlib
 from types import SimpleNamespace
 
 import pytest
@@ -43,25 +47,10 @@ class FakeStore:
         self.calls.append("read_issues")
 
 
-def config_refusing(holders):
-    """A configuration carrying root_text and git_sha whose every path holder in holders fails the test
-    when read."""
-
-    class Cfg:
-        root_text = "R:/projects-text"
-        git_sha = "abc123"
-
-        def __getattr__(self, name):
-            if name in holders:
-                raise AssertionError(f"mu_spec.counts read the path holder config.{name}")
-            raise AttributeError(name)
-
-    return Cfg()
-
-
-def test_stats_metrics_over_fake_store(monkeypatch):
+def test_stats_metrics_over_fake_store(monkeypatch, tmp_path):
     from mu_spec import contract, counts
     from mu_spec.codec import RecordUnreadable
+    from mu_spec.config import ROOT_NAME, VALUE_FIELDS, VALUE_NAMES
     from mu_spec.counts import (
         PATH_HOLDERS_UNREAD,
         STATS_KEYS,
@@ -74,6 +63,7 @@ def test_stats_metrics_over_fake_store(monkeypatch):
         stats_metrics,
         structure_metrics,
     )
+    from mu_spec.outside import load_config
 
     rec_p, rec_q = object(), object()
     V_p = SimpleNamespace(entries=[object() for _ in range(6)], slices={"x": ["B-1"], "y": ["B-2"]}, modules={})
@@ -90,7 +80,13 @@ def test_stats_metrics_over_fake_store(monkeypatch):
     monkeypatch.setattr(counts, "waves", lambda V: {"waves": [], "wave_of": {}, "unschedulable": [],
                                                    "chain": False})
 
-    config = config_refusing(PATH_HOLDERS_UNREAD)
+    # a real Config whose root is the unresolved text 'a/../r' under the working directory, its
+    # root_text something else entirely: store_root must be the resolved root, never either text
+    monkeypatch.chdir(tmp_path)
+    loaded, _ = load_config({ROOT_NAME: "a/../r"}, pathlib.Path("."))
+    config = dataclasses.replace(loaded, root=pathlib.Path("a/../r"), root_text="R:/projects-text",
+                                 git_sha="abc123")
+    want = os.path.realpath(tmp_path / "r")
 
     def store_of(names, records=None):
         store = FakeStore()
@@ -114,7 +110,7 @@ def test_stats_metrics_over_fake_store(monkeypatch):
     assert m["semantic_issues"] == 0
     assert m["change_locality_mean"] is None
     assert m["corrections_by_layer"] == {}
-    assert m["store_root"] == "R:/projects-text"
+    assert m["store_root"] == want
     assert m["git_sha"] == "abc123"
 
     # 2. no project: zeros and null, and JSON-encodable
@@ -172,3 +168,35 @@ def test_stats_metrics_over_fake_store(monkeypatch):
     assert store.calls == []
     assert r() == stats_metrics(store, config)
     assert t() == structure_metrics(store)
+
+    # 9. the module's own source reads no path holder and resolves nothing itself
+    from sweeps.source import sweep
+
+    source_path = pathlib.Path(counts.__file__)
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    holders = sorted({node.attr for node in ast.walk(tree)
+                      if isinstance(node, ast.Attribute) and node.attr in PATH_HOLDERS_UNREAD})
+    assert holders == [], holders
+    realpath_calls = [node.lineno for node in ast.walk(tree) if isinstance(node, ast.Call) and (
+        (isinstance(node.func, ast.Name) and node.func.id == "realpath")
+        or (isinstance(node.func, ast.Attribute) and node.func.attr == "realpath"))]
+    assert realpath_calls == [], realpath_calls
+    on_counts = [f for f in sweep(source_path.parent.parent)
+                 if f.subject == "mu_spec.counts" or f.subject.startswith("mu_spec.counts ->")]
+    assert on_counts == [], on_counts
+
+    # 10. every combination of the root override and the state directory: the resolved root
+    state_name = VALUE_NAMES[VALUE_FIELDS.index("state_dir")]
+    roots = {"absent": None, "absolute": str(tmp_path / "abs" / ".." / "abs-root"), "relative": "rel/../root"}
+    states = {"absent": None, "relative": "st"}
+    cwd = pathlib.Path(os.getcwd())
+    for root_case, root_value in roots.items():
+        for state_case, state_value in states.items():
+            environ = {}
+            if root_value is not None:
+                environ[ROOT_NAME] = root_value
+            if state_value is not None:
+                environ[state_name] = state_value
+            cfg, _ = load_config(environ, cwd)
+            got = stats_metrics(store_of([]), cfg)["store_root"]
+            assert got == os.path.realpath(cfg.root), (root_case, state_case, got)
