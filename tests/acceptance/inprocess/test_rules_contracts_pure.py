@@ -1,25 +1,37 @@
 """The contract-check engine's functions are pure over every project of a restored acceptance copy,
-gated on soundness and keyed by the live units, each mapped to its preview ticket's contract (T-651).
+gated on soundness and keyed by the live units, each mapped to its preview ticket's contract, and
+would_ship of a record against itself is [] unless something has shipped and the record is unsound
+(T-836).
 
-An in-process check over the stored copy (S-519's second kind): it runs only the rebuilt package, in
+An in-process check over the stored copy (S-655's second kind): it runs only the rebuilt package, in
 the test process, which the subtree's rebuilt_package fixture checks is imported from the rebuilt
 install. It launches no unit, never calls call or compare_reads and imports nothing of the start
 check: the working copy is made with shutil.copytree. Each project's record is read through the
 rebuilt Store; from then until its steps end every way of opening, listing or statting a file is
 patched to raise, so an engine function that reads anything but its arguments fails. Every function is
 called twice on the same arguments, and must answer alike, or refuse alike with a catalogue refusal,
-and leave the record and every log's data as they were. Modules under test are imported inside the
-test, so a module not yet written fails only the tests that need it.
+and leave the record and every log's data as they were. The acceptance store holds no unsound record,
+so the test then builds two, unpatched, by pointing one live entry's derives_from at an id that does
+not exist: one with its Ship log removed, one with shipped units, to judge the soundness gate. Modules
+under test are imported inside the test, so a module not yet written fails only the tests that need it.
 """
 
 import builtins
 import io
 import os
+import re
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
 PATCHED = ((builtins, "open"), (io, "open"), (os, "open"), (os, "listdir"), (os, "scandir"), (os, "stat"))
+IDENT = re.compile(r"^([IBAST])[-·](\d+)$")
+
+
+def ident(s: object) -> tuple[str, int] | None:
+    """(letter, number) of an entry id, or None for anything that is not one."""
+    m = IDENT.match(s) if isinstance(s, str) else None
+    return (m.group(1), int(m.group(2))) if m else None
 
 
 def plain(value: object) -> object:
@@ -52,6 +64,16 @@ class FakeGitHub:
 
 
 def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monkeypatch):
+    from mu_spec.codec import (
+        FILE_LINES,
+        SHIP_LOG_NAME,
+        ProjectRecord,
+        decode_stored_file,
+        encode_stored_file,
+        thaw_value,
+    )
+    from mu_spec.refusals import CATALOGUE, Refused
+    from mu_spec.registry import build_runtime
     from mu_spec.rules.contracts import (
         contracts,
         keyed_by_lineage,
@@ -60,11 +82,7 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
         shipped_units,
         would_ship,
     )
-
-    from mu_spec.codec import SHIP_LOG_NAME, ProjectRecord
-    from mu_spec.refusals import CATALOGUE, Refused
-    from mu_spec.registry import build_runtime
-    from mu_spec.rules.graph import gate_report, view_of
+    from mu_spec.rules.graph import gate_report, live_ids, view_of
     from mu_spec.rules.units import live_units, resolved_cut, work_unit_answer
 
     def twice(f, *args):
@@ -115,6 +133,7 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
         return raised
 
     sound_projects, sound_with_live, unsound, shipped, no_cut = [], [], [], [], []
+    held: dict[str, tuple] = {}  # project -> (record, su) of each whose steps ran, for Part 2
     for p in projects:
         record = rt.store.read(p)
         with monkeypatch.context() as m:
@@ -139,7 +158,8 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
                 su = twice(shipped_units, record)
                 if su:
                     shipped.append(p)
-                kl = twice(keyed_by_lineage, record, su)
+                held[p] = (record, su)
+                kl =twice(keyed_by_lineage, record, su)
                 assert set(kl) <= live, (p, sorted(set(kl) - live))
 
                 # 3. contracts: None exactly when unsound, otherwise keyed by exactly the live units
@@ -149,10 +169,11 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
                     assert set(c) == live, (p, sorted(set(c) ^ live))
                     assert all(isinstance(v, str) for v in c.values()), p
 
-                # 4. a record against itself moves no contract
+                # 4. a record against itself moves no contract: [] with nothing shipped or when sound, None
+                # only when something has shipped and the record is unsound
                 ws = twice(would_ship, record, record)
-                if sound:
-                    assert ws is not None and plain(ws) == [], (p, plain(ws))
+                if not su or sound:
+                    assert ws is not None and plain(ws) == [], (p, bool(su), sound, plain(ws))
                 else:
                     assert ws is None, (p, plain(ws))
 
@@ -170,7 +191,7 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
                 # 6. with its Ship log removed, nothing has shipped
                 r0 = ProjectRecord.from_doc(p, d0, {n: lg for n, lg in record.logs.items() if n != SHIP_LOG_NAME},
                                             record.keys, record.files)
-                assert shipped_units(r0) == (),(p, plain(shipped_units(r0)))
+                assert shipped_units(r0) == (), (p, plain(shipped_units(r0)))
 
         # 7. the record held and unchanged, nothing opened
         assert rt.store.read(p) is record, p
@@ -185,3 +206,56 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
     assert sound_with_live, f"no sound project has a live unit; sound {sound_projects!r}"
     assert fake.requests == [], fake.requests
     assert tree_bytes(W) == tree_bytes(Path(acceptance_inputs.staged_store)), "a file under the copy changed"
+
+    # Part 2: unsound records built here, unpatched, from (a) the first sound project and (b) the first
+    # sound one with shipped units, by pointing one live entry's derives_from at an id that does not exist
+    first_sound = sound_projects[0]
+    first_shipped = next((p for p in sound_projects if p in held and held[p][1]), None)
+    assert first_shipped is not None, f"no sound project has shipped units; shipped {shipped!r}"
+
+    def unsound_files(rec):
+        """rec.files with its first live entry line that has parents re-pointed at a missing parent."""
+        view = view_of(rec)
+        live = {}
+        for rel in sorted(rec.files):
+            sf = rec.files[rel]
+            if sf.form != FILE_LINES:
+                continue
+            for i, line in enumerate(sf.lines):
+                doc = line.doc
+                if not isinstance(doc, Mapping):
+                    continue
+                me = ident(doc.get("id"))
+                parents = doc.get("derives_from")
+                if me is None or not isinstance(parents, (list, tuple)) or not parents:
+                    continue
+                if me[0] not in live:
+                    live[me[0]] = {ident(x) for x in live_ids(view, me[0])}
+                if me not in live[me[0]]:
+                    continue
+                parent = ident(parents[0])
+                assert parent is not None, (rec.name, rel, doc.get("id"), parents[0])
+                docs = [thaw_value(ln.doc) for ln in sf.lines]
+                docs[i]["derives_from"] = [parent[0] + "-999999"]
+                files = dict(rec.files)
+                files[rel] = decode_stored_file(rel, sf.location, encode_stored_file(rel, docs))
+                return files
+        raise AssertionError(f"{rec.name}: no live entry line with a non-empty derives_from")
+
+    # (a) no Ship log: nothing has shipped, so would_ship is [] although the record is unsound
+    rec = rt.store.read(first_sound)
+    logs = {n: lg for n, lg in rec.logs.items() if n != SHIP_LOG_NAME}
+    ru = ProjectRecord.from_doc(first_sound, rec.thaw(), logs, rec.keys, unsound_files(rec))
+    assert gate_report(view_of(ru))["sound"] is False, first_sound
+    assert contracts(ru) is None, first_sound
+    assert shipped_units(ru) == (), (first_sound, plain(shipped_units(ru)))
+    assert plain(would_ship(ru, ru)) == [], (first_sound, plain(would_ship(ru, ru)))
+
+    # (b) shipped units and unsound: would_ship is None, from itself and from the sound record
+    rec, su = held[first_shipped]
+    ru = ProjectRecord.from_doc(first_shipped, rec.thaw(), rec.logs, rec.keys, unsound_files(rec))
+    assert gate_report(view_of(ru))["sound"] is False, first_shipped
+    assert contracts(ru) is None, first_shipped
+    assert plain(shipped_units(ru)) == plain(su), first_shipped
+    assert would_ship(ru, ru) is None, (first_shipped, plain(would_ship(ru, ru)))
+    assert would_ship(rec, ru) is None, (first_shipped, plain(would_ship(rec, ru)))
