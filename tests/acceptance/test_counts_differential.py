@@ -1,4 +1,4 @@
-"""/stats and /stats/structure answer the running unit's metrics, store_root and git_sha excepted (T-724).
+"""/stats and /stats/structure answer the running unit's metrics, store_root and git_sha excepted (T-828).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by the start check's runner through the shared
