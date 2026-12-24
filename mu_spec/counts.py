@@ -1,4 +1,4 @@
-"""The counts reads: stats_metrics for /stats and structure_metrics for /stats/structure (S-683).
+"""The counts reads: stats_metrics for /stats and structure_metrics for /stats/structure (S-763).
 
 Store-wide totals over what the store holds, computed as the running unit's unit_metrics and
 unit_structure compute them. Nothing here reads the disk, a clock or the environment: whether a file
@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from mu_spec.codec import ISSUE_ID_KEY, Inbox, IssueLog, ProjectRecord, RecordUnreadable
 from mu_spec.contract import CountsRead, CountsRefused, CountsUnavailable
 from mu_spec.order import names_sorted
-from mu_spec.outside import Config
+from mu_spec.outside import Config, resolved_root
 from mu_spec.registry import Runtime
 from mu_spec.rules.graph import gate_report, live_ids, view_of, waves
 from mu_spec.store import Store
@@ -186,7 +186,7 @@ def _stats(store: Store, config: Config) -> dict:
         "semantic_issues": sum(1 for s in states if s.get("kind") == _SEMANTIC),
         "change_locality_mean": round(sum(locality) / len(locality), MEAN_PLACES) if locality else None,
         "corrections_by_layer": {k: corrections[k] for k in sorted(corrections)},
-        "store_root": config.root_text,
+        "store_root": resolved_root(config),   # resolved afresh on each call, as the running unit does
         "git_sha": config.git_sha,
     }
 
