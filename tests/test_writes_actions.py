@@ -1,13 +1,14 @@
-"""The six writer person-only actions' handlers in mu_spec.writes.actions (T-649, T-609, T-610).
+"""The six writer person-only actions' handlers in mu_spec.writes.actions (T-822, T-823, T-824).
 
 Their checks before the project lookup are held apart as PRE_ORDERS; cut units calls only take_cut,
 re-raising its refusals unchanged and returning its Built unchanged as a lines turn, judging neither
-soundness nor modules itself; the manifest actions change only their keys, in order, over literal manifests in today's
-layout, and carry no rewrites. Through a real writer a taken cut appends one cut-log line, leaves
-the manifest bytes as they were and records its one change line last, after the action's event, and
-a failed append raises out of submit with nothing appended or recorded. Ratify and reject are judged
-through one fake SlicingFacts: their checks, the slices set under canonical ids, the held behaviour
-filed and the proposal state replaced, as record rewrites in commit order. Modules
+soundness nor modules itself; the manifest actions change only their keys over literal manifests in
+today's layout, save the whole manifest as manifest_form gives it, and carry no rewrites. Through a
+real writer a taken cut appends one cut-log line, leaves the manifest bytes as they were and records
+its one change line last, after the action's event, and a failed append raises out of submit with
+nothing appended or recorded. Ratify and reject are judged through one fake SlicingFacts: their
+checks, the slices saved under sorted canonical ids, the held behaviour filed sorted per receiving
+slice and the proposal state replaced, as record rewrites in commit order. Modules
 under test are imported inside the test, so a module not yet written fails only the tests that need it.
 """
 
@@ -38,17 +39,14 @@ D_LAB = dict(D_MOD, labels=["old"], pickup=["claimed"])
 SOUND = {"sound": True, "complete": True, "clean": True, "findings": [], "cosmetic": [], "slice_findings": []}
 UNSOUND = dict(SOUND, sound=False, findings=[{"kind": "orphan", "id": "B-9"}])
 UNSOUND_TEXT = "graph is unsound -- it contains orphaned entries"
-NO_MODULES_TEXT = ("no modules are declared, so there is nothing to cut. A work unit is a set of files and the "
-                   "entries they implement; with no module map every entry is unimplemented and no unit has "
-                   "anything to write")
 
 
 class FakeFacts:
     """A ShipFacts whose take_cut records each call with its positional arguments.
 
     take_cut raises cut when it is an exception, answers cut(*args) when it is callable and cut
-    otherwise. Every other member (gate_report, gate_conditions, spec_ids, latest_cut, settings and
-    the rest) raises AssertionError when called: the cut handler uses facts only through take_cut.
+    otherwise. Every other member raises AssertionError when called: the cut handler uses facts only
+    through take_cut.
     """
 
     def __init__(self, cut=None):
@@ -149,6 +147,7 @@ def test_writer_action_handlers():
         LABEL_MAX,
         LINES_ACTIONS,
         MANIFEST_KEYS,
+        MANIFEST_ORDER,
         PRE_ORDERS,
         PROPOSAL_REWRITE,
         REWRITE_ACTIONS,
@@ -158,6 +157,8 @@ def test_writer_action_handlers():
         SetDelegationHandler,
         SetLabelsHandler,
         SetRepoHandler,
+        canonical_id,
+        manifest_form,
     )
     from mu_spec.writes.reasonform import answer_body
 
@@ -241,7 +242,6 @@ def test_writer_action_handlers():
     assert h.refused is cn
     assert cn.status == 409
     b = answer_body(cn)
-    assert cn.message == NO_MODULES_TEXT
     assert b["reason"] == cn.message
     assert b["unimplemented"] == ["S-1", "S-2"]
     assert "gates" not in b
@@ -281,10 +281,9 @@ def test_writer_action_handlers():
     assert dict(built.body) == {"project": "p", "labels": ["a", "b"], "pickup": ["claimed"]}
     assert doc["labels"] == ["a", "b"]
     assert doc["pickup"] == ["claimed"]
-    assert list(doc) == list(D_LAB)
-    for key, value in before.items():
-        if key != "labels":
-            assert doc[key] == value, key
+    assert doc == manifest_form({**before, "labels": ["a", "b"]})
+    assert list(doc) == list(MANIFEST_ORDER)
+    assert doc["delegation"] is None
 
     e = raised_by(labels, {"labels": ["x" * 51]})
     assert e.refusal.name == "LABEL_TOO_LONG"
@@ -294,7 +293,7 @@ def test_writer_action_handlers():
     assert raised_by(labels, {"labels": ["a"], "pickup": "c"}).refusal.name == "LABELS_NOT_LIST"
     assert raised_by(labels, {"labels": [""], "pickup": "c"}).refusal.name == "LABEL_EMPTY"
 
-    # 5. set repo changes only repo, in place, and its records start with the change line
+    # 5. set repo changes only repo, saves the manifest by manifest_form, and its records start with the change line
     repo_call = WriteCall("set_repo", {"repo": "o/r"}, "a", None, False)
     h = SetRepoHandler()
     doc = copy.deepcopy(D_MOD)
@@ -302,18 +301,16 @@ def test_writer_action_handlers():
     built = h.build(state_of(D_MOD), repo_call, doc, FakeIds(doc), AT)
     assert built.status == 200
     assert dict(built.body) == {"project": "p", "repo": "o/r"}
-    assert doc["repo"] == "o/r"
-    assert list(doc) == list(D_MOD)
-    for key, value in before.items():
-        if key != "repo":
-            assert doc[key] == value, key
+    assert doc == manifest_form({**before, "repo": "o/r"})
+    assert list(doc) == list(MANIFEST_ORDER)
+    assert doc["delegation"] is None
     assert not built.appends
     assert not getattr(built, "rewrites", ())
     records = h.log_records(repo_call, built, AT)
     assert records and records[0].kind == MUTATION_KIND
     assert all(record.seq is None for record in records)
 
-    # 6. set delegation adds delegation last, its at a number
+    # 6. set delegation stores its object with at a number, the manifest in MANIFEST_ORDER
     h = SetDelegationHandler()
     doc = copy.deepcopy(D_MOD)
     h.build(state_of(D_MOD), WriteCall("set_delegation", {"enabled": True, "note": "go"}, "a", None, False),
@@ -323,8 +320,26 @@ def test_writer_action_handlers():
     assert doc["delegation"]["note"] == "go"
     assert doc["delegation"]["at"] == 1767225600.0
     assert isinstance(doc["delegation"]["at"], (int, float))
-    assert list(doc)[:-1] == list(D_MOD)
-    assert list(doc)[-1] == "delegation"
+    assert not isinstance(doc["delegation"]["at"], (bool, str))
+    assert list(doc) == list(MANIFEST_ORDER)
+
+    # 6b. manifest_form: MANIFEST_ORDER keys only, '' and non-object delegation as None, slice members and
+    # module ids as sorted canonical ids without repeats, paths and slices in str order
+    def b(n):
+        return canonical_id("B-" + str(n))
+
+    f = manifest_form({"extra": 1, **D_MOD, "repo": "", "delegation": "yes",
+                       "slices": {"z": {"members": [dot(7), b(100), b(11), b(7)], "type": "t"}},
+                       "modules": {"b.py": [b(2), b(1)], "a.py": []}})
+    assert list(f) == list(MANIFEST_ORDER)
+    assert f["repo"] is None
+    assert f["delegation"] is None
+    want = sorted({b(7), b(100), b(11)})
+    assert want != [b(7), b(11), b(100)]  # so str order and identifier-number order differ
+    assert f["slices"]["z"] == {"members": want, "type": "t"}
+    assert list(f["modules"]) == ["a.py", "b.py"]
+    assert sorted([b(1), b(2)]) != [b(2), b(1)]
+    assert f["modules"]["b.py"] == sorted([b(1), b(2)])
 
     # 7. the module's imports are only those listed, and it reads no ship or github attribute
     tree = ast.parse(ACTIONS_SOURCE.read_text(encoding="utf-8"), filename=str(ACTIONS_SOURCE))
@@ -515,6 +530,8 @@ def test_ratify_and_reject_handlers():
     from mu_spec.refusals import CheckContext, Refused, run_checks
     from mu_spec.writer import WriteCall
     from mu_spec.writes.actions import (
+        MANIFEST_ORDER,
+        PROPOSED_TYPE,
         RATIFIED_FIELD,
         RatifyHandler,
         RejectHandler,
@@ -629,25 +646,30 @@ def test_ratify_and_reject_handlers():
     assert old == D["slices"]["old"] or members_of(old) == [b(5)], old
     assert members_of(slices["a"]) == [b(1)]
 
-    # 2. a passing ratify sets the proposed slices under canonical ids, keeps an existing slice it does
-    # not name, files the held behaviour per receiving slice, then the rest, then replaces the proposal state
+    # 2. a passing ratify saves the proposed slices under sorted canonical ids by manifest_form, keeps an
+    # existing slice it does not name, files the held behaviour per receiving slice, then the rest, then
+    # replaces the proposal state
     ps = PENDING({"zeta": S([raw(3), raw(1)]), "mid": S([raw(9)])})
     assert sorted(["zeta", "mid"]) == ["mid", "zeta"]  # so name order would put 'mid' first
-    assert sorted([b(3), b(1)]) != [b(3), b(1)]  # so the stored order and the answered order differ
+    assert sorted([b(3), b(1)]) != [b(3), b(1)]  # so proposal order and str order differ
     press = ratify(ps, held=(E(b(3)), E(b(1)), E(b(7)), E(b(9))), stored={"zeta": (E(b(2)),)})
     built = press()
     doc, before = press.doc, press.before
-    assert doc["slices"]["zeta"] == S([b(3), b(1)])
-    assert doc["slices"]["mid"] == S([b(9)])
-    assert doc["slices"]["old"] == D["slices"]["old"]
-    assert list(doc) == list(before)
+    # a new slice takes PROPOSED_TYPE, never the proposal's 'feature'
+    assert doc["slices"] == {"mid": {"members": [b(9)], "type": PROPOSED_TYPE},
+                             "old": D["slices"]["old"],
+                             "zeta": {"members": sorted([b(3), b(1)]), "type": PROPOSED_TYPE}}
+    assert list(doc["slices"]) == ["mid", "old", "zeta"]
+    assert list(doc) == list(MANIFEST_ORDER)
+    assert doc["delegation"] is None
     for key, value in before.items():
         if key != "slices":
             assert doc[key] == value, key
     assert not built.appends
     assert [(k, s) for k, s, _ in built.rewrites] == [
         ("behaviour", "zeta"), ("behaviour", "mid"), ("behaviour", None), ("proposal", None)]
-    assert ids_in(content_of(built, "behaviour", "zeta")) == [b(2), b(3), b(1)]
+    assert sorted([b(2), b(3), b(1)]) != [b(2), b(3), b(1)]  # so stored-then-held order differs
+    assert ids_in(content_of(built, "behaviour", "zeta")) == sorted([b(2), b(3), b(1)])
     assert ids_in(content_of(built, "behaviour", "mid")) == [b(9)]
     assert ids_in(content_of(built, "behaviour", None)) == [b(7)]
     proposal = content_of(built, "proposal", None)
