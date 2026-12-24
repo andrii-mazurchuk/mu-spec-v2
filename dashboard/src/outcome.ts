@@ -1,4 +1,4 @@
-// The classification of a person-only action's answer (S-217): confirmed only on the unit's own
+// The classification of a person-only action's answer (S-765): confirmed only on the unit's own
 // success form for that action, refused only on one of its own catalogue refusals for that action,
 // the text kept exactly as given, and unknown for everything else: the node giving up, a dropped
 // connection, the page's own deadline and any answer not in the unit's form. No Outcome claims what
@@ -65,7 +65,8 @@ function patternOf(template: string): string {
   return `^${out}$`;
 }
 
-// S-523 CATALOGUE members (name, status, template) and the names S-585 REASON_FORM answers under 'reason'
+// S-723 CATALOGUE members (name, status, template) as the templates read now, and the names S-739
+// REASON_FORM answers under 'reason'; a changed template rebuilds every pattern built from it
 const REASON_FORM: readonly string[] = [
   "SHIP_BUILD_MISMATCH", "SHIP_DEAD_END", "SHIP_UNIT_CYCLE", "DELEGATED_REFUSED", "DELEGATED_CUT_REFUSED",
   "CUT_UNSOUND", "CUT_NO_MODULES", "PLAN_UNSOUND", "AMENDMENT_BROKEN_EDGE", "AMENDMENT_BREAKS_SLICES",
@@ -84,7 +85,7 @@ const CATALOGUE: { [name: string]: [number, string] } = {
   NOT_AN_ENTRY: [400, "{id} is not an entry in {project!r}"],
   TWO_OWNERS: [400,
     "{id} is proposed for both {first!r} and {second!r}. One entry belongs to exactly one slice -- two " +
-    "owners means two sessions may edit it and neither knows."],
+    "owners means two sessions may edit it and neither knows"],
   BREAKS_STRUCTURE: [400, "ratifying would break the slice structure: {findings}"],
   REPO_REQUIRED: [400, "'repo' is required: 'owner/name', a github.com URL to take one from, or null to clear it"],
   REPO_NOT_STRING: [400, "'repo' must be a string, or null to clear it"],
@@ -113,7 +114,7 @@ function forms(...names: string[]): readonly RefusalForm[] {
   });
 }
 
-/** Per action, every catalogue refusal its handler (S-569) can answer, in the running unit's check order. */
+/** Per action, every catalogue refusal its handler (S-756) can answer, in the running unit's check order. */
 export const REFUSAL_FORMS: { [A in ActionName]: readonly RefusalForm[] } = {
   ratify: forms("UNKNOWN_PROJECT", "NO_PROPOSAL_WAITING", "MEMBERS_NOT_LIST", "UNREADABLE_ID", "NOT_AN_ENTRY",
     "TWO_OWNERS", "BREAKS_STRUCTURE"),
