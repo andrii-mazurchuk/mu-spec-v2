@@ -1,14 +1,15 @@
-"""The codec round trip in process: stored bytes decoded and re-encoded give the same bytes (S-524, S-519).
+"""The codec round trip in process: stored bytes decoded and re-encoded give the same bytes (S-758, S-655).
 
 In-process checks over the stored copy: the rebuilt mu_spec.codec runs directly over a working copy
 of the staged acceptance store, and over written_store, the store the running unit wrote for the
-captured calls. Every record, inbox line and log line is encoded from the frozen form as decoded and
-from the thawed form, so
-a defect in handling either form is told apart from a codec defect. Nothing here launches a unit,
-reads the environment or writes a stored file; a file that fails is named, never rewritten. The
-codec is imported inside each test, so its absence fails only these tests.
+captured calls. Every record, stored file, inbox line and log line is encoded from the frozen form as
+decoded and from the thawed form, so a defect in handling either form is told apart from a codec
+defect. Records and stored files carry the host newline (S-758); inbox and log lines keep b'\\n'.
+Nothing here launches a unit, reads the environment or writes a stored file; a file that fails is
+named, never rewritten. The codec is imported inside each test, so its absence fails only these tests.
 """
 
+import os
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
@@ -21,9 +22,16 @@ E_FORMS = {
     "e5": "encode_log_line(LogRecord(thaw_value(d.doc)))",
     "e6": "encode_inbox_line(l.doc)",
     "e7": "encode_inbox_line(thaw_value(l.doc))",
+    "e8": "encode_stored_file(r, the frozen content)",
+    "e9": "encode_stored_file(r, the thawed content)",
 }
 E_ACUTE_RAW = "é".encode()
 E_ACUTE_ESCAPED = b"\\u00e9"
+
+
+def host(data: bytes) -> bytes:
+    """data with each b'\\n' written as the host newline, as records and stored files are written."""
+    return data.replace(b"\n", os.linesep.encode("ascii"))
 
 
 def snapshot(root: Path) -> dict[str, bytes]:
@@ -59,9 +67,34 @@ def unsorted_count(value: object) -> int:
     return sum(1 for o in objects(value) if list(o) != sorted(o))
 
 
+def first_difference(got: bytes, want: bytes) -> int:
+    """The 1-based number of the first b'\\n'-separated line where got and want differ."""
+    for i, (g, w) in enumerate(zip(got.split(b"\n"), want.split(b"\n")), 1):
+        if g != w:
+            return i
+    return min(got.count(b"\n"), want.count(b"\n")) + 1
+
+
 def project_names(codec, store: Path) -> list[str]:
     """Every directory directly under store holding a file at record_path(store, its name)."""
     return sorted(p.name for p in store.iterdir() if p.is_dir() and codec.record_path(store, p.name).is_file())
+
+
+def stored_files(codec, project_dir: Path) -> list:
+    """Each file under project_dir whose '/'-relpath stored_form holds, decoded by decode_stored_file."""
+    held = []
+    for p in sorted(project_dir.rglob("*")):
+        rel = p.relative_to(project_dir).as_posix()
+        if p.is_file() and codec.stored_form(rel) is not None:
+            held.append(codec.decode_stored_file(rel, str(p), p.read_bytes()))
+    return held
+
+
+def stored_docs(codec, sf) -> list:
+    """The thawed documents a stored file holds: its lines' docs (FILE_LINES) or its one doc (FILE_DOC)."""
+    if sf.form == codec.FILE_LINES:
+        return [codec.thaw_value(line.doc) for line in sf.lines]
+    return [codec.thaw_value(sf.doc)]
 
 
 def round_trip(codec, store: Path) -> tuple[list[str], int, int, int]:
@@ -78,13 +111,13 @@ def round_trip(codec, store: Path) -> tuple[list[str], int, int, int]:
         path = codec.record_path(store, name)
         b = path.read_bytes()
         r = codec.decode_record(name, b)
-        check("e1", codec.encode_record(r), b, str(path))
-        check("e2", codec.encode_record(codec.ProjectRecord.from_doc(name, r.thaw())), b, str(path))
+        check("e1", codec.encode_record(r), host(b), str(path))
+        check("e2", codec.encode_record(codec.ProjectRecord.from_doc(name, r.thaw())), host(b), str(path))
         t = r.thaw()
         direct = codec.ProjectRecord(name, t)
         assert direct.doc is t, f"{path}: ProjectRecord(name, t).doc is not the thawed dict passed in"
         assert is_plain(t), f"{path}: r.thaw() is not a plain dict holding lists"
-        check("e4", codec.encode_record(direct), b, str(path))
+        check("e4", codec.encode_record(direct), host(b), str(path))
         decoded.append(t)
 
     inbox = codec.inbox_path(store)
@@ -129,16 +162,46 @@ def round_trip(codec, store: Path) -> tuple[list[str], int, int, int]:
     return failures, len(decoded), sum(unsorted_count(v) for v in decoded), unparsed
 
 
+def stored_round_trip(codec, files: list) -> list[str]:
+    """Failures of e8 and e9 over each stored file, naming the file, the first differing line and the check."""
+    failures: list[str] = []
+    for sf in files:
+        if sf.form == codec.FILE_LINES:
+            broken = [line.n for line in sf.lines if line.doc is None]
+            if broken:
+                failures.append(f"{sf.location}: lines {broken} do not parse, so its content cannot be re-encoded")
+                continue
+            frozen: object = [line.doc for line in sf.lines]
+            thawed: object = [codec.thaw_value(line.doc) for line in sf.lines]
+        else:
+            if sf.doc is None:
+                failures.append(f"{sf.location}: its document does not parse ({sf.detail})")
+                continue
+            frozen, thawed = sf.doc, codec.thaw_value(sf.doc)
+        want = host(sf.data)
+        for form, content in (("e8", frozen), ("e9", thawed)):
+            got = codec.encode_stored_file(sf.relpath, content)
+            if got != want:
+                failures.append(
+                    f"{sf.location} line {first_difference(got, want)}: {form} = {E_FORMS[form]} differs from the stored bytes"
+                )
+    return failures
+
+
 def test_staged_store_round_trips(acceptance_inputs, tmp_path):
     from mu_spec import codec
 
     work = tmp_path / "work"
     shutil.copytree(acceptance_inputs.staged_store, work)
     store = work / "projects"
-    assert project_names(codec, store), f"{store} holds no project: the staged acceptance store is empty"
+    names = project_names(codec, store)
+    assert names, f"{store} holds no project: the staged acceptance store is empty"
     log = codec.log_path(store)
     if log.is_file():
         assert b"\r" not in log.read_bytes(), f"{log} holds a CR byte: the live store's log is LF-ended"
+    for name in names:
+        path = codec.record_path(store, name)
+        assert b"\r" not in path.read_bytes(), f"{path} holds a CR byte: the acceptance copy is POSIX-written"
     snap0 = snapshot(work)
 
     failures, count, unsorted, unparsed = round_trip(codec, store)
@@ -162,20 +225,32 @@ def test_written_store_round_trips(written_store):
     capture = f"the capture of the running unit's store for {WRITTEN_PROJECT!r}"
     x_path = codec.record_path(store, WRITTEN_PROJECT)
 
-    # 1. the fixture project's record holds the body as the running unit stored it
+    # 1. the fixture project's record, its stored files, and the body in an entry file
     assert x_path.is_file(), f"{x_path} is not a file: {capture} holds no record"
-    b_x = x_path.read_bytes()
-    x_doc = codec.decode_record(WRITTEN_PROJECT, b_x).thaw()
-    assert WRITTEN_BODY in strings(x_doc), f"{x_path}: {capture} holds no string equal to WRITTEN_BODY"
-    # 2. a stored key order that is not sorted
-    assert any(list(o) != sorted(o) for o in objects(x_doc)), f"{x_path}: {capture} holds no object with unsorted keys"
-    # 3. one form for the e-acute
-    if E_ACUTE_ESCAPED in b_x and E_ACUTE_RAW not in b_x:
-        print(f"written store: the running unit escapes non-ASCII text ({E_ACUTE_ESCAPED!r})")
-    elif E_ACUTE_RAW in b_x and E_ACUTE_ESCAPED not in b_x:
-        print(f"written store: the running unit writes non-ASCII text raw ({E_ACUTE_RAW!r})")
+    x_doc = codec.decode_record(WRITTEN_PROJECT, x_path.read_bytes()).thaw()
+    files = stored_files(codec, store / WRITTEN_PROJECT)
+    entry = next(
+        (
+            sf
+            for sf in files
+            if sf.form == codec.FILE_LINES and any(WRITTEN_BODY in strings(codec.thaw_value(line.doc)) for line in sf.lines)
+        ),
+        None,
+    )
+    assert entry is not None, f"{capture}: no entry file under {store / WRITTEN_PROJECT} holds a string equal to WRITTEN_BODY"
+    # 2. a stored key order that is not sorted, in the manifest or a stored file
+    docs = [x_doc] + [d for sf in files for d in stored_docs(codec, sf)]
+    assert any(list(o) != sorted(o) for d in docs for o in objects(d)), (
+        f"{capture}: neither {x_path} nor its stored files hold an object with unsorted keys"
+    )
+    # 3. one form for the e-acute in the entry file
+    b_e = entry.data
+    if E_ACUTE_ESCAPED in b_e and E_ACUTE_RAW not in b_e:
+        print(f"written store: the running unit escapes non-ASCII text in {entry.relpath} ({E_ACUTE_ESCAPED!r})")
+    elif E_ACUTE_RAW in b_e and E_ACUTE_ESCAPED not in b_e:
+        print(f"written store: the running unit writes non-ASCII text raw in {entry.relpath} ({E_ACUTE_RAW!r})")
     else:
-        raise AssertionError(f"{x_path}: {capture} holds the e-acute in neither form alone, or in both")
+        raise AssertionError(f"{entry.location}: {capture} holds the e-acute in neither form alone, or in both")
     # 4. the inbox and a log with a whole line
     inbox, log = codec.inbox_path(store), codec.log_path(store)
     assert inbox.is_file(), f"{inbox} is not a file: {capture} holds no inbox"
@@ -193,6 +268,7 @@ def test_written_store_round_trips(written_store):
     assert WRITTEN_PROJECT in project_names(codec, store), f"{capture}: {WRITTEN_PROJECT!r} is not listed as a project"
 
     failures, _count, _unsorted, _unparsed = round_trip(codec, store)
+    failures += stored_round_trip(codec, files)
 
     assert not failures, "\n".join(failures)
     assert snapshot(store) == snap0, "the codec wrote under the written store"
