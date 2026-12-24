@@ -677,9 +677,13 @@ def _code_facts_of(body: str) -> _CodeFacts:
 
 
 # Bodies are append-only, so a body's facts never change; kept per text as the running unit keeps them.
-_spec_facts = functools.lru_cache(maxsize=8192)(lambda text: _body_facts(text, _SPEC))
-_test_facts = functools.lru_cache(maxsize=8192)(lambda text: _body_facts(text, _TEST))
-_code = functools.lru_cache(maxsize=8192)(_code_facts_of)
+# Unbounded: a bound below the store's entry count evicts every body before a pass over all projects
+# comes back to it.
+_spec_facts = functools.cache(lambda text: _body_facts(text, _SPEC))
+_test_facts = functools.cache(lambda text: _body_facts(text, _TEST))
+_code = functools.cache(_code_facts_of)
+# the identifiers a body names, its provenance line left out
+_mentions = functools.cache(lambda text, layer: _body_facts(_strip_provenance(text), layer).id_mentions)
 
 
 # -- the admission gates (the running unit's gates module) ------------------------------------------
@@ -884,7 +888,7 @@ def _unlinked_mentions(graph: Graph) -> list[_Finding]:
         linked = {str(entry.id), *map(str, entry.derives_from), *map(str, entry.depends_on)}
         if entry.supersedes is not None:
             linked.add(str(entry.supersedes))
-        named = _body_facts(_strip_provenance(entry.body), entry.id.layer).id_mentions
+        named = _mentions(entry.body, entry.id.layer)
         loose = [i for i in named if i.startswith(_SPEC) and i not in linked]
         if loose:
             findings.append(_Finding(_UNLINKED_MENTION, entry.id,
@@ -896,7 +900,7 @@ def _unlinked_mentions(graph: Graph) -> list[_Finding]:
 def _retired_mentions(graph: Graph) -> list[_Finding]:
     findings: list[_Finding] = []
     for entry in graph._entries():
-        named = _body_facts(_strip_provenance(entry.body), entry.id.layer).id_mentions
+        named = _mentions(entry.body, entry.id.layer)
         stale = []
         for cited in named:
             old = _parse(cited)
