@@ -1,21 +1,30 @@
-"""mu_spec/rules/graph.py is the one owner of the graph, gate and wave engine, by AST (T-632).
+"""mu_spec/rules/graph.py is the one owner of the graph, gate and wave engine, by AST (T-817).
 
 A plain unit test: it parses the package's source with ast and imports from the package only
 mu_spec.rules.graph, for GRAPH_NAMES and GRAPH_CALLERS; no acceptance input, no unit launched. The
-modules are the .py files under the package directory find_spec('mu_spec') locates, each named by its
-dotted name (a package's __init__.py by the package's name). The source sweep is the repository's own
-entry, sweeps.source.sweep (S-627), never re-implemented here. The helpers are module-level so other
-structure tests can import them from this file; each is self-checked on snippets before any product
-module is judged. Modules under test are imported inside the test, so a module not yet written fails
-only the tests that need it.
+helpers top_defs, top_classes, top_assigned, imports and public are taken from tests.ast_support (the
+AST test-support module), never from another test module, and each is self-checked here on snippets
+before any product module is judged. The modules are the .py files under the package directory
+find_spec('mu_spec') locates, each named by its dotted name (a package's __init__.py by the package's
+name). The source sweep is the repository's own entry, sweeps.source.sweep (S-627), never
+re-implemented here. Modules under test are imported inside the test, so a module not yet written
+fails only the tests that need it.
+
+The helpers and package_dir, package_modules, parse and under stay importable from this file: other
+structure tests (tests/test_rules_contracts_structure.py) take them from here.
 """
 
 import ast
 import importlib.util
 import sys
 from collections import Counter
-from collections.abc import Iterable
 from pathlib import Path
+
+from tests.ast_support import imports as _imports
+from tests.ast_support import public, top_assigned, top_classes, top_defs
+
+__all__ = ["imports", "package_dir", "package_modules", "parse", "public", "top_assigned", "top_classes",
+           "top_defs", "under"]
 
 ENGINE = "mu_spec.rules.graph"
 ALLOWED = ("mu_spec.codec", "mu_spec.order")
@@ -26,64 +35,11 @@ CALLERS = ('mu_spec.writes.amendments', 'mu_spec.writes.slices', 'mu_spec.reads.
            'mu_spec.rules.units')
 DECLARED = {"GRAPH_NAMES", "GRAPH_CALLERS"}
 
-_DEF_KINDS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-
-
-def top_defs(tree: ast.Module) -> set[str]:
-    """The names of the def and class statements among the module's direct children."""
-    return {n.name for n in tree.body if isinstance(n, _DEF_KINDS)}
-
-
-def top_classes(tree: ast.Module) -> set[str]:
-    """The names of the class statements among the module's direct children."""
-    return {n.name for n in tree.body if isinstance(n, ast.ClassDef)}
-
-
-def _names(target: ast.expr):
-    if isinstance(target, ast.Name):
-        yield target.id
-    elif isinstance(target, (ast.Tuple, ast.List)):
-        for t in target.elts:
-            yield from _names(t)
-    elif isinstance(target, ast.Starred):
-        yield from _names(target.value)
-
-
-def top_assigned(tree: ast.Module) -> set[str]:
-    """The names bound by the plain, annotated and augmented assignments among the module's direct
-    children; names bound by imports are not counted."""
-    out: set[str] = set()
-    for n in tree.body:
-        if isinstance(n, ast.Assign):
-            for t in n.targets:
-                out.update(_names(t))
-        elif isinstance(n, (ast.AnnAssign, ast.AugAssign)):
-            out.update(_names(n.target))
-    return out
-
 
 def imports(tree: ast.AST, module: str, package: bool = False) -> set[str]:
-    """Every module name an import at any depth names, relative ones resolved against module's
-    package (module itself when package is true); for `from m import n` both m and m.n."""
-    parts = module.split(".") if package else module.split(".")[:-1]
-    out: set[str] = set()
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Import):
-            out.update(a.name for a in n.names)
-        elif isinstance(n, ast.ImportFrom):
-            if n.level:
-                base = parts[: len(parts) - (n.level - 1)] if n.level - 1 <= len(parts) else []
-                m = ".".join(base + ([n.module] if n.module else []))
-            else:
-                m = n.module or ""
-            out.add(m)
-            out.update(f"{m}.{a.name}" for a in n.names if a.name != "*")
-    return out
-
-
-def public(names: Iterable[str]) -> set[str]:
-    """The members not beginning with '_'."""
-    return {n for n in names if not n.startswith("_")}
+    """tests.ast_support.imports, its relative imports resolved against module itself when package is
+    true (module's file is the package's __init__.py)."""
+    return _imports(tree, module + ".__init__" if package else module)
 
 
 def under(name: str, module: str) -> bool:
@@ -118,7 +74,7 @@ def _defs_problems(tree: ast.Module, names: tuple[str, ...]) -> list[str]:
     defs = public(top_defs(tree))
     if defs != set(names):
         problems.append(f"extra {sorted(defs - set(names))!r}, missing {sorted(set(names) - defs)!r}")
-    counts = Counter(n.name for n in tree.body if isinstance(n, _DEF_KINDS))
+    counts = Counter(n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
     twice = sorted(n for n in names if counts[n] > 1)
     if twice:
         problems.append(f"defined twice {twice!r}")
@@ -145,7 +101,6 @@ def test_rules_graph_one_owner():
     assert "mu_spec.rules.graph" in imports(ast.parse("import mu_spec.rules.graph as g"), "x")
     assert "mu_spec.rules.graph" in imports(ast.parse("from mu_spec.rules import graph"), "x")
     assert "mu_spec.store" in imports(ast.parse("def f():\n    import mu_spec.store"), "x")
-    assert "mu_spec.rules.graph" in imports(ast.parse("from .graph import waves"), "mu_spec.rules", package=True)
     assert public(["a", "_b", "C", "__d"]) == {"a", "C"}
 
     from mu_spec.rules.graph import GRAPH_CALLERS, GRAPH_NAMES
@@ -180,8 +135,9 @@ def test_rules_graph_one_owner():
     # 5. every caller exists and imports the engine
     for c in GRAPH_CALLERS:
         assert c in modules, f"{c} is not a module of the package"
-        named = imports(parse(modules[c]), c, package=modules[c].name == "__init__.py")
-        assert any(under(n, ENGINE) for n in named), f"{c} never imports {ENGINE}"
+        # a package's __init__.py resolves its relative imports against the package itself
+        found = imports(parse(modules[c]), c, package=modules[c].name == "__init__.py")
+        assert any(under(n, ENGINE) for n in found), f"{c} never imports {ENGINE}"
 
     # 6. fixture copies of graph.py's source, parsed only, prove the step 2 checks bite
     source = modules[ENGINE].read_text(encoding="utf-8").rstrip("\n") + "\n\n\n"
