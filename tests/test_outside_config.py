@@ -203,17 +203,22 @@ def test_absent_empty_relative_and_token(tmp_path, monkeypatch):
         for field in dataclasses.fields(problem):
             assert "secret-T0K3N" not in str(getattr(problem, field.name)), field.name
 
-    # 7. the running and rebuilt units, started in c, report the same store_root in their counts
+    # 7. the running and rebuilt units, started in c, report the same store_root text in their counts;
+    # both texts are reported and no literal form is asserted for it
     step1 = {N["port"]: p0}
     step2 = {name: "" for name in N.values()}
     step2[N["port"]] = p0
     running_root = reference_install()
     rebuilt_root = str(REPO_ROOT)
-    for env in (step1, step2):
-        roots = []
+    for step, env in (("step 1", step1), ("step 2", step2)):
+        texts = []
         for root in (running_root, rebuilt_root):
             # P judged again before each start, a stopped unit given up to 10 s to let it go
             wait_port_free(P)
             empty_folder(c)
-            roots.append(stats_store_root(root, env, c, P))
-        assert roots[1] == roots[0], env
+            texts.append(stats_store_root(root, env, c, P))
+        running_text, rebuilt_text = texts
+        print(f"{step} store_root: running {running_text!r}, rebuilt {rebuilt_text!r}")
+        assert rebuilt_text == running_text, (
+            f"{step} store_root differs: running {running_text!r}, rebuilt {rebuilt_text!r}"
+        )
