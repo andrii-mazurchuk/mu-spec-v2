@@ -1,10 +1,10 @@
-"""The six writer person-only actions' write handlers and their checks (S-647).
+"""The six writer person-only actions' write handlers and their checks (S-757).
 
 Cut units, ratify, reject, set repo, set labels and grant delegation each run as one turn on the
 project's writer, checked in the running unit's order with refusals from the one catalogue. The
 checks that come before the project lookup are held apart as PRE_ORDERS and run with no state. The
-three settings actions are manifest turns rewriting only their MANIFEST_KEYS, in place and in key
-order. Ratify is a manifest turn on slices followed by record rewrites (the held behaviour filed per
+three settings actions are manifest turns rewriting only their MANIFEST_KEYS, then saving the whole
+manifest as manifest_form gives it. Ratify is a manifest turn on slices followed by record rewrites (the held behaviour filed per
 receiving slice, then the unassigned rest, then the proposal state); reject rewrites the proposal
 state alone; both are judged through one SlicingFacts. Cut units is a lines turn: it returns the
 Ship part's take_cut Built unchanged, so the writer appends the one cut-log line and never writes
@@ -51,14 +51,17 @@ PROPOSAL_PENDING = "pending"
 # the running unit's service.ratify and reject_proposal
 RATIFIED_FIELD = "ratified"
 REJECTION_FIELD = "last_rejection"
+# storage's manifest save: the whole manifest, these keys in this order
+MANIFEST_ORDER = ("project", "slices", "allocation", "modules", "repo", "labels", "pickup", "delegation")
+MANIFEST_DEFAULTS: Mapping[str, object] = {"repo": None, "labels": [], "pickup": [], "delegation": None}
+# storage.Slice.type's default, given a proposed slice with no stored namesake
+PROPOSED_TYPE = "slice"
 
 # the running unit's storage layout: the behaviour layer's directory, its holding file, the proposal
 _BEHAVIOUR_DIR = "behaviour"
 _HOLDING_FILE = "_unassigned.jsonl"
 _ENTRY_SUFFIX = ".jsonl"
 _PROPOSAL_FILE = "proposal.json"
-# storage.Slice.type's default, given a proposed slice that names none
-_SLICE_TYPE = "slice"
 
 # identifiers.parse: a layer letter, either separator, a decimal number
 _LAYERS = ("I", "B", "A", "S", "T")
@@ -155,6 +158,58 @@ def _canonical(raw: object) -> str:
         return _parse_id(raw)
     except ValueError:
         return str(raw)
+
+
+def _sorted_ids(ids: object, unique: bool) -> object:
+    """ids as canonical ids in str order (repeats removed when unique); ids itself when not a list."""
+    if not isinstance(ids, (list, tuple)):
+        return thaw_value(ids)
+    spelled = [canonical_id(i) or thaw_value(i) for i in ids]
+    if unique:
+        spelled = list(dict.fromkeys(spelled))
+    return sorted(spelled, key=str)
+
+
+def manifest_form(doc: Mapping) -> dict:
+    """The manifest as the running unit's storage saves it: MANIFEST_ORDER keys only, in that order."""
+    form: dict[str, object] = {}
+    form["project"] = thaw_value(doc.get("project"))
+    slices = doc.get("slices")
+    if isinstance(slices, Mapping):
+        out: dict[str, object] = {}
+        for name in sorted(slices, key=str):
+            value = slices[name]
+            if isinstance(value, Mapping):
+                one: dict[str, object] = {"members": _sorted_ids(value.get("members"), unique=True)}
+                if "type" in value:
+                    one["type"] = thaw_value(value["type"])
+                out[name] = one
+            else:
+                out[name] = thaw_value(value)
+        form["slices"] = out
+    else:
+        form["slices"] = {} if slices is None else thaw_value(slices)
+    allocation = doc.get("allocation")
+    form["allocation"] = {} if allocation is None else thaw_value(allocation)
+    modules = doc.get("modules")
+    if isinstance(modules, Mapping):
+        form["modules"] = {path: _sorted_ids(modules[path], unique=False) for path in sorted(modules, key=str)}
+    else:
+        form["modules"] = {} if modules is None else thaw_value(modules)
+    repo = doc.get("repo", MANIFEST_DEFAULTS["repo"])
+    form["repo"] = None if repo == "" else thaw_value(repo)
+    form["labels"] = thaw_value(doc.get("labels", MANIFEST_DEFAULTS["labels"]))
+    form["pickup"] = thaw_value(doc.get("pickup", MANIFEST_DEFAULTS["pickup"]))
+    delegation = doc.get("delegation")
+    form["delegation"] = thaw_value(delegation) if isinstance(delegation, Mapping) else None
+    return form
+
+
+def _save(doc: dict) -> None:
+    """Replace doc's content with its manifest_form."""
+    form = manifest_form(doc)
+    doc.clear()
+    doc.update(form)
 
 
 def _normalise_repo(value: str) -> str | None:
@@ -341,7 +396,6 @@ class RatifyHandler(_Handler):
         out: dict[str, dict] = {}
         for name, value in (proposal.items() if isinstance(proposal, Mapping) else ()):
             members = value.get("members") if isinstance(value, Mapping) else value
-            kind = value.get("type", _SLICE_TYPE) if isinstance(value, Mapping) else _SLICE_TYPE
             if not isinstance(members, list):
                 refuse("MEMBERS_NOT_LIST", name=name)
             ids: list[str] = []
@@ -364,7 +418,11 @@ class RatifyHandler(_Handler):
                 if canon not in have:
                     have.add(canon)
                     ids.append(canon)
-            out[name] = {"members": ids, "type": kind}
+            # a proposed slice keeps its stored namesake's type, else takes PROPOSED_TYPE
+            stored = state.doc.get("slices")
+            namesake = stored.get(name) if isinstance(stored, Mapping) else None
+            kind = namesake.get("type", PROPOSED_TYPE) if isinstance(namesake, Mapping) else PROPOSED_TYPE
+            out[name] = {"members": ids, "type": thaw_value(kind)}
         return _Proposed(proposal, out)
 
     def _judge(self, state: ProjectRecord) -> tuple[dict, _Proposed, dict]:
@@ -397,8 +455,9 @@ class RatifyHandler(_Handler):
             "slices": _sorted_slices(state.doc.get("slices")),
             "proposal": ps,
         }
-        # (1) the slice record
+        # (1) the slice record, saved by manifest_form
         doc["slices"] = after
+        _save(doc)
         # (2) filing: held behaviour moved to the slice that now owns it, then the rest kept held
         owner_of = {_canonical(m): name for name, value in after.items() for m in _slice_members(value)}
         held = [thaw_value(entry) for entry in self._slicing.held_behaviour(state)]
@@ -417,8 +476,9 @@ class RatifyHandler(_Handler):
                 existing = [thaw_value(entry) for entry in self._slicing.slice_behaviour(state, name)]
                 have = {_canonical(entry.get("id")) for entry in existing}  # type: ignore[attr-defined]
                 added = [entry for entry in entries if _canonical(entry.get("id")) not in have]
-                rewrites.append(Rewrite(BEHAVIOUR_REWRITE, name, existing + added))
-                filed.extend(str(entry.get("id")) for entry in entries)
+                content = sorted(existing + added, key=lambda entry: _canonical(entry.get("id")))  # type: ignore[attr-defined]
+                rewrites.append(Rewrite(BEHAVIOUR_REWRITE, name, content))
+                filed.extend(_canonical(entry.get("id")) for entry in entries)
             rewrites.append(Rewrite(BEHAVIOUR_REWRITE, None, staying))
         # (3) the proposal state
         rewrites.append(Rewrite(PROPOSAL_REWRITE, None,
@@ -505,6 +565,7 @@ class SetRepoHandler(_Handler):
                 self._refuse("NOT_A_REPOSITORY", repo=value)
         self._was = {"repo": state.doc.get("repo")}
         doc["repo"] = repo
+        _save(doc)
         return Built({"project": state.name, "repo": repo}, 200)
 
     def log_records(self, call: WriteCall, built: Built, at: datetime.datetime) -> tuple[LogRecord, ...]:
@@ -535,6 +596,7 @@ class SetLabelsHandler(_Handler):
         doc["labels"] = labels
         if cleaned is not None:
             doc["pickup"] = cleaned
+        _save(doc)
         body = {"project": state.name, "labels": list(labels), "pickup": list(doc.get("pickup") or [])}
         return Built(body, 200)
 
@@ -564,6 +626,7 @@ class SetDelegationHandler(_Handler):
             "at": at.timestamp(),
         }
         doc["delegation"] = delegation
+        _save(doc)
         return Built({"project": state.name, "delegation": dict(delegation)}, 200)
 
     def log_records(self, call: WriteCall, built: Built, at: datetime.datetime) -> tuple[LogRecord, ...]:
