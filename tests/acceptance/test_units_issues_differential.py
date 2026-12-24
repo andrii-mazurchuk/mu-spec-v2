@@ -1,8 +1,8 @@
 """get_units on a fork before and after a cut and an audit, and list_issues after a raise and a close, as on the running unit (T-622).
 
-A differential test: neither unit is imported by this process. The inputs come from S-519's
-acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
-its own copy restored from the staged store, and reached only through S-519's call: tools at the
+A differential test: neither unit is imported by this process. The inputs come from S-655's
+acceptance_inputs fixture; each unit is started alone by S-692's start through the shared launch, on
+its own copy restored from the staged store, and reached only through S-655's call: tools at the
 method and path GET /tools lists (a POST tool's further arguments as the JSON body, a GET tool's as
 the query string), the cut at the route the dashboard's route table (ACTION_ROUTES in
 dashboard/src/actions.ts, read by running bun) declares for cut_units. The sequence runs on the
@@ -137,8 +137,9 @@ class Tools:
         assert status == 200, f"GET /tools answered {status}: {raw!r}"
         self.tools = {t["name"]: t for t in decode(raw)["tools"]}
 
-    def __call__(self, name: str, **args: object) -> tuple[int, bytes]:
-        spec = self.tools[name]
+    def __call__(self, tool: str, /, **args: object) -> tuple[int, bytes]:
+        # tool is positional-only: fork_project takes an input called 'name'
+        spec = self.tools[tool]
         if "actor" in spec.get("input_schema", {}).get("properties", {}):
             args.setdefault("actor", ACTOR)
         params = re.findall(r"\{(\w+)\}", spec["path"])
@@ -182,7 +183,7 @@ def sequence(tool: Tools, P: str, Q: str) -> tuple[dict[str, tuple[int, bytes]],
 
 
 def test_units_and_issues_match_running_unit(request, tmp_path, record_property):
-    # S-519's session fixture, looked up in the test; its helpers are taken from the conftest module
+    # S-655's session fixture, looked up in the test; its helpers are taken from the conftest module
     # that defined it, whatever name pytest imported that module under
     inputs = request.getfixturevalue("acceptance_inputs")
     conftest = sys.modules[type(inputs).__module__]
