@@ -1,5 +1,5 @@
 """The request server: one thread per request over the listener the start sequence bound, and route,
-its one fixed route order (S-695).
+its one fixed route order (S-750).
 
 route tries, in order: the two dashboard reads on their raw bytes, the page file, today's body parse,
 the unit contract handed the counts read for /stats and the structure read for /stats/structure, the
@@ -17,7 +17,7 @@ import json
 import socket
 from collections.abc import Mapping
 from dataclasses import dataclass
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote, urlparse
 
 from mu_spec.actions import ActionHandler
 from mu_spec.codec import MUTATION_KIND, _dumps, new_log_record, thaw_value
@@ -99,11 +99,8 @@ def outcome_reply(o: Outcome) -> Reply:
 
 
 def _strip(target: str) -> str:
-    """target less its query string and less one trailing '/', the path '/' itself kept."""
-    path = target.split("?", 1)[0]
-    if path.endswith("/") and path != "/":
-        path = path[:-1]
-    return path
+    """The running unit's path: query dropped, percent-decoded once, every trailing '/' stripped."""
+    return unquote(urlparse(target).path).rstrip("/") or "/"
 
 
 def _query(target: str) -> dict[str, str]:
