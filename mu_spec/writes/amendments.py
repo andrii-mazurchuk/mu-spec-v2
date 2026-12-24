@@ -1,12 +1,12 @@
-"""submit_amendment: a manifest turn that records a batch of derived entries (S-642).
+"""submit_amendment: a manifest turn that records a batch of derived entries (S-748).
 
 Checked in the running unit's order (service.submit_amendment, _idempotent, _submit_amendment): the
 citation, the entries, the layer and origin rules, then the graph engine's broken-edge and
 slice-structure findings over the candidate graph. Admitted, it rewrites the entry files the batch
 lands in and then the manifest, names the cited message's or issue's produced state and, with
 closes_issue, the issue's closed state, and answers with the graph facts the engine gives. A dry run
-answers through recast_dry, and only when the project has shipped units takes would_ship from the
-contracts engine over the candidate record. AMENDMENT_BROKEN_EDGE and AMENDMENT_BREAKS_SLICES leave
+answers through recast_dry with would_ship: [] when the project has no shipped unit, otherwise taken
+from the contracts engine over the candidate record. AMENDMENT_BROKEN_EDGE and AMENDMENT_BREAKS_SLICES leave
 the running unit's refusal event before the change line.
 """
 
@@ -444,15 +444,19 @@ class SubmitAmendmentHandler(_ProjectHandler):
             body["gates"] = thaw_value(report_after)
         else:
             body["gates_delta"] = thaw_value(gates_delta(report_before, report_after))
-        if call.dry_run and shipped_units(state):
-            files = dict(state.files)
-            for rewrite in rewrites:
-                held_file = state.files.get(rewrite.relpath)
-                files[rewrite.relpath] = decode_stored_file(
-                    rewrite.relpath, held_file.location if held_file is not None else rewrite.relpath,
-                    encode_stored_file(rewrite.relpath, rewrite.content))
-            candidate = ProjectRecord.from_doc(state.name, doc, state.logs, state.keys, files)
-            body["would_ship"] = would_ship(state, candidate)
+        if call.dry_run:
+            # The running unit reads contract inputs only when some unit has shipped; with none, every
+            # admitted preview answers [] whatever the graph after.
+            body["would_ship"] = []
+            if shipped_units(state):
+                files = dict(state.files)
+                for rewrite in rewrites:
+                    held_file = state.files.get(rewrite.relpath)
+                    files[rewrite.relpath] = decode_stored_file(
+                        rewrite.relpath, held_file.location if held_file is not None else rewrite.relpath,
+                        encode_stored_file(rewrite.relpath, rewrite.content))
+                candidate = ProjectRecord.from_doc(state.name, doc, state.logs, state.keys, files)
+                body["would_ship"] = would_ship(state, candidate)
         self._built = {
             "cite_id": cite_id,
             "request_type": "issue" if issue is not None else message["type"],  # type: ignore[index]
