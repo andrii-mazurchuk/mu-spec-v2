@@ -9,6 +9,9 @@ find_spec('mu_spec') locates, each named by its dotted name (a package's __init_
 name). The source sweep is the repository's own entry, sweeps.source.sweep (S-627), never
 re-implemented here. Modules under test are imported inside the test, so a module not yet written
 fails only the tests that need it.
+
+The helpers and package_dir, package_modules, parse and under stay importable from this file: other
+structure tests (tests/test_rules_contracts_structure.py) take them from here.
 """
 
 import ast
@@ -16,6 +19,12 @@ import importlib.util
 import sys
 from collections import Counter
 from pathlib import Path
+
+from tests.ast_support import imports as _imports
+from tests.ast_support import public, top_assigned, top_classes, top_defs
+
+__all__ = ["imports", "package_dir", "package_modules", "parse", "public", "top_assigned", "top_classes",
+           "top_defs", "under"]
 
 ENGINE = "mu_spec.rules.graph"
 ALLOWED = ("mu_spec.codec", "mu_spec.order")
@@ -27,17 +36,23 @@ CALLERS = ('mu_spec.writes.amendments', 'mu_spec.writes.slices', 'mu_spec.reads.
 DECLARED = {"GRAPH_NAMES", "GRAPH_CALLERS"}
 
 
-def _under(name: str, module: str) -> bool:
+def imports(tree: ast.AST, module: str, package: bool = False) -> set[str]:
+    """tests.ast_support.imports, its relative imports resolved against module itself when package is
+    true (module's file is the package's __init__.py)."""
+    return _imports(tree, module + ".__init__" if package else module)
+
+
+def under(name: str, module: str) -> bool:
     return name == module or name.startswith(module + ".")
 
 
-def _package_dir() -> Path:
+def package_dir() -> Path:
     spec = importlib.util.find_spec("mu_spec")
     assert spec is not None and spec.submodule_search_locations, "mu_spec is not a package"
     return Path(next(iter(spec.submodule_search_locations)))
 
 
-def _package_modules(top: Path) -> dict[str, Path]:
+def package_modules(top: Path) -> dict[str, Path]:
     """Dotted name -> file for every .py file under the mu_spec package directory top."""
     out = {}
     for path in sorted(top.rglob("*.py")):
@@ -49,14 +64,12 @@ def _package_modules(top: Path) -> dict[str, Path]:
     return out
 
 
-def _parse(path: Path) -> ast.Module:
+def parse(path: Path) -> ast.Module:
     return ast.parse(path.read_bytes(), filename=str(path))
 
 
 def _defs_problems(tree: ast.Module, names: tuple[str, ...]) -> list[str]:
     """Step 2's defs check: the public defs and classes are exactly names, none of them defined twice."""
-    from tests.ast_support import public, top_defs
-
     problems = []
     defs = public(top_defs(tree))
     if defs != set(names):
@@ -70,15 +83,11 @@ def _defs_problems(tree: ast.Module, names: tuple[str, ...]) -> list[str]:
 
 def _assigned_problems(tree: ast.Module) -> list[str]:
     """Step 2's assignment check: the public assigned names are exactly GRAPH_NAMES and GRAPH_CALLERS."""
-    from tests.ast_support import public, top_assigned
-
     assigned = public(top_assigned(tree))
     return [] if assigned == DECLARED else [f"public assignments {sorted(assigned)!r}"]
 
 
 def test_rules_graph_one_owner():
-    from tests.ast_support import imports, public, top_assigned, top_classes, top_defs
-
     # the helpers, each self-checked on snippets first
     assert top_defs(ast.parse("def a(): pass\nclass B: pass\ndef _c(): pass\nif True:\n    def d(): pass")) == {
         "a", "B", "_c"}
@@ -104,31 +113,31 @@ def test_rules_graph_one_owner():
     assert len(GRAPH_CALLERS) == 5
 
     # 2. graph.py's public defs and classes are exactly GRAPH_NAMES, each once; its public assignments the two lists
-    top = _package_dir()
-    modules = _package_modules(top)
+    top = package_dir()
+    modules = package_modules(top)
     assert ENGINE in modules and modules[ENGINE].name == "graph.py", sorted(modules)
-    G = _parse(modules[ENGINE])
+    G = parse(modules[ENGINE])
     assert _defs_problems(G, GRAPH_NAMES) == []
     assert _assigned_problems(G) == []
 
     # 3. the engine imports only the standard library, mu_spec.codec and mu_spec.order
     bad = sorted(n for n in imports(G, ENGINE)
-                 if not any(_under(n, a) for a in ALLOWED) and n.split(".")[0] not in sys.stdlib_module_names)
+                 if not any(under(n, a) for a in ALLOWED) and n.split(".")[0] not in sys.stdlib_module_names)
     assert bad == [], f"{ENGINE} imports {bad!r}"
 
     # 4. no other module defines a GRAPH_NAMES name
     for m, path in modules.items():
         if m == ENGINE:
             continue
-        clash = sorted(top_defs(_parse(path)) & set(GRAPH_NAMES))
+        clash = sorted(top_defs(parse(path)) & set(GRAPH_NAMES))
         assert clash == [], f"{m} defines {clash!r}"
 
     # 5. every caller exists and imports the engine
     for c in GRAPH_CALLERS:
         assert c in modules, f"{c} is not a module of the package"
         # a package's __init__.py resolves its relative imports against the package itself
-        found = imports(_parse(modules[c]), c + ".__init__" if modules[c].name == "__init__.py" else c)
-        assert any(_under(n, ENGINE) for n in found), f"{c} never imports {ENGINE}"
+        found = imports(parse(modules[c]), c, package=modules[c].name == "__init__.py")
+        assert any(under(n, ENGINE) for n in found), f"{c} never imports {ENGINE}"
 
     # 6. fixture copies of graph.py's source, parsed only, prove the step 2 checks bite
     source = modules[ENGINE].read_text(encoding="utf-8").rstrip("\n") + "\n\n\n"
