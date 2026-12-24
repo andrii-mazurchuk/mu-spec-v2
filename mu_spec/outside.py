@@ -119,6 +119,11 @@ def load_config(environ: Mapping[str, str], cwd: pathlib.Path,
     return config, tuple(problems)
 
 
+def resolved_root(config: Config) -> str:
+    """The counts read's store_root: os.path.realpath of the projects location, afresh on each call."""
+    return os.path.realpath(config.root)
+
+
 def start_refusal(problems: Sequence[ConfigProblem]) -> str | None:
     """The start's one refusal line for a port problem, or None when there is none."""
     for p in problems:
