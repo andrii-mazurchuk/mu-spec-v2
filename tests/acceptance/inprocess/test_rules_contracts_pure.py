@@ -1,7 +1,9 @@
 """The contract-check engine's functions are pure over every project of a restored acceptance copy,
-gated on soundness and keyed by the live units, each mapped to its preview ticket's contract (T-651).
+gated on soundness and keyed by the live units, each mapped to its preview ticket's contract, and
+would_ship of a record against itself is [] unless something has shipped and the record is unsound
+(T-806).
 
-An in-process check over the stored copy (S-519's second kind): it runs only the rebuilt package, in
+An in-process check over the stored copy (S-655's second kind): it runs only the rebuilt package, in
 the test process, which the subtree's rebuilt_package fixture checks is imported from the rebuilt
 install. It launches no unit, never calls call or compare_reads and imports nothing of the start
 check: the working copy is made with shutil.copytree. Each project's record is read through the
@@ -149,10 +151,11 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
                     assert set(c) == live, (p, sorted(set(c) ^ live))
                     assert all(isinstance(v, str) for v in c.values()), p
 
-                # 4. a record against itself moves no contract
+                # 4. a record against itself moves no contract: [] with nothing shipped or when sound, None
+                # only when something has shipped and the record is unsound
                 ws = twice(would_ship, record, record)
-                if sound:
-                    assert ws is not None and plain(ws) == [], (p, plain(ws))
+                if not su or sound:
+                    assert ws is not None and plain(ws) == [], (p, bool(su), sound, plain(ws))
                 else:
                     assert ws is None, (p, plain(ws))
 
@@ -170,7 +173,7 @@ def test_contracts_engine_over_acceptance_copy(acceptance_inputs, tmp_path, monk
                 # 6. with its Ship log removed, nothing has shipped
                 r0 = ProjectRecord.from_doc(p, d0, {n: lg for n, lg in record.logs.items() if n != SHIP_LOG_NAME},
                                             record.keys, record.files)
-                assert shipped_units(r0) == (),(p, plain(shipped_units(r0)))
+                assert shipped_units(r0) == (), (p, plain(shipped_units(r0)))
 
         # 7. the record held and unchanged, nothing opened
         assert rt.store.read(p) is record, p
