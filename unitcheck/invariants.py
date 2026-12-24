@@ -5,15 +5,17 @@ manifest; their facts are read on the running unit from four declared sources (t
 per spine id, the issue read and the store-wide request read) in two unit runs over fresh
 copies of the pristine store. From those facts one builder per attempt forms a registered tool call; the
 attempts are built once, before any judged run, and the same bytes go to both units, each in one unit run of
-its own, every attempt bracketed by the project's reads. The five refused rules are judged on refusal, the
-rule's own text, a byte-for-byte refusal, unchanged reads and store files and matching records; the repeated
-member, held today by collapse, is sent last and judged by sameness. Renumbering and
-removing an amendment have no attempt and are named in every report as held by the tool list.
+its own, every attempt bracketed by the project's reads. Seven attempts over the six guarded rules, a repeated
+slice member through proposing and scoring alike, are each judged on its rule's catalogued refusal (meets), a
+byte-for-byte refusal, unchanged reads and store files and matching records. Renumbering and removing an
+amendment have no attempt and are named in every report as held by the tool list.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import string
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +25,7 @@ from mu_spec.codec import record_path
 from mu_spec.declarations import TOOLS
 from mu_spec.order import by_id, id_key, names_sorted
 from mu_spec.outside import PROJECTS_SUBDIR
+from mu_spec.refusals import CATALOGUE, REASON_KEYS
 from shipcheck.standin import Script
 from startcheck.runner import UnitCommand
 from unitcheck.masks import mask
@@ -39,21 +42,20 @@ from unitcheck.runs import (
 )
 from unitcheck.session import open_session
 
-ATTEMPTS = (                       # (rule, attempt, tool, marker): 7; marker is text the running unit's refusal must hold for the attempt to be this rule's
-    ("identifier", "entry_id", "submit_amendment", "unknown field(s) ['id']"),
-    ("amendment", "second_successor", "submit_amendment", "two_successors"),
-    ("merge", "split_into_existing", "split_slice", "slices split, never merge"),
-    ("cross_slice", "proposed_twice", "submit_proposal", "is proposed for both"),
-    ("cross_slice", "split_foreign_member", "split_slice", " not in slice '"),
-    ("dependency", "entry_slice_key", "submit_amendment", "unknown field(s)"),
-    ("dependency", "proposal_not_list", "submit_proposal", "must be a list"))
-REFUSED_RULES = ("identifier", "amendment", "merge", "cross_slice", "dependency")  # 5: the rules refused today
-SET_RULE = ("membership", "repeated_member", "submit_proposal")  # not refused today, held by collapse; sent last
-FORMED_SOMEWHERE = tuple(a for _, a, _, _ in ATTEMPTS) + (SET_RULE[1],)  # 8: each must be formed on some project
-HELD_BY_TOOL_LIST = "no registered tool offers it; held by the tool list staying identical"
-NO_ATTEMPT_RULES = (("renumbering", HELD_BY_TOOL_LIST), ("amendment_removal", HELD_BY_TOOL_LIST))
-ENTRY_SLICE_KEY = "slice_depends_on"  # the entry-level key the dependency attempt carries
+ENTRY_SLICE_KEY = "slice_depends_on"  # an entry-level key no tool takes
 NEW_SLICE = "invariants-check-new"  # a slice name no stored project holds
+ATTEMPTS: tuple[tuple[str, str, str, str, Mapping[str, object]], ...] = (  # (rule, attempt, tool, refusal, fixed): 7; fixed: the template fields the refusal must render so
+    ("id_never_reused", "entry_id", "submit_amendment", "ENTRY_UNKNOWN_FIELDS", {"fields": ["id"]}),
+    ("amendment_append_only", "second_successor", "submit_amendment", "AMENDMENT_BROKEN_EDGE", {}),
+    ("slice_split_never_merge", "split_into_existing", "split_slice", "SLICE_EXISTS", {}),
+    ("no_cross_slice_write", "split_foreign_member", "split_slice", "SPLIT_NOT_MEMBERS", {}),
+    ("slice_dependency_projected", "entry_slice_key", "submit_amendment", "ENTRY_UNKNOWN_FIELDS",
+     {"fields": [ENTRY_SLICE_KEY]}),
+    ("membership_is_set", "repeated_member_proposal", "submit_proposal", "TWO_OWNERS", {}),
+    ("membership_is_set", "repeated_member_score", "score_slicing", "SCORE_TWO_SLICES", {}))
+RULES = tuple(dict.fromkeys(a[0] for a in ATTEMPTS))  # 6; set(RULES) == set(INVARIANT_RULES)
+HELD_BY_TOOL_LIST = "no registered tool offers it; held by the tool list staying identical"
+NO_ATTEMPT_RULES = (("no_renumbering", HELD_BY_TOOL_LIST), ("no_amendment_removal", HELD_BY_TOOL_LIST))  # 2
 INVARIANTS_SCRIPT = Script(issues=(), links=(), next_number=1, next_id=1, user=None, push=None,
                            refuse={}, unanswered=frozenset(), hold=None)  # no attempt reaches GitHub
 ACTOR = "invariants-check"
@@ -112,7 +114,6 @@ class InvariantAttempt:
     attempt: str
     call: Call | None  # None: not formed on this project
     why_not: str | None
-    repeated_all: tuple[tuple[str, str], ...] = ()  # repeated_member only: every (slice, repeated entry)
 
 
 @dataclass(frozen=True)
@@ -130,7 +131,7 @@ class AttemptVerdict:
 class InvariantsReport:
     attempts: tuple[InvariantAttempt, ...]
     verdicts: tuple[AttemptVerdict, ...]
-    unformed: tuple[str, ...]  # FORMED_SOMEWHERE members formed on no project; each fails the check
+    unformed: tuple[str, ...]  # ATTEMPTS names formed on no project; each fails the check
     no_attempt: tuple[tuple[str, str], ...]  # always NO_ATTEMPT_RULES; never part of passed
     outbound: tuple[str, ...]
     passed: bool
@@ -256,10 +257,21 @@ def facts_of(project: str, answers: Mapping[str, bytes], details: Sequence[bytes
 
 
 def _post(f: Facts, tool: str, body: Mapping, slice_name: str | None = None) -> Call:
+    """A POST of tool's route; the source slice at '{slice}' when the path has one, else as body 'slice'."""
+    spec = _TOOL_SPECS[tool]
+    takes: Mapping[str, object] = spec.input_schema.get("properties", {})  # type: ignore[assignment]
     values = {"project": f.project}
+    doc: dict = {}
     if slice_name is not None:
-        values["slice"] = slice_name
-    doc = {"actor": ACTOR, "in_response_to": f.cite, **body}
+        if "{slice}" in spec.path:
+            values["slice"] = slice_name
+        else:
+            doc["slice"] = slice_name
+    if "actor" in takes:
+        doc["actor"] = ACTOR
+    if "in_response_to" in takes:
+        doc["in_response_to"] = f.cite
+    doc.update(body)
     return Call(kind="tool", name=tool, method="POST", path=_fill(tool, values),
                 body=json.dumps(doc).encode("utf-8"), project=f.project)
 
@@ -269,76 +281,104 @@ def _fields(e: Mapping) -> dict:
             "depends_on": list(e["depends_on"])}
 
 
-def _build_one(f: Facts, attempt: str, tool: str) -> tuple[Call | None, str | None, tuple[tuple[str, str], ...]]:
+def _build_one(f: Facts, attempt: str, tool: str) -> tuple[Call | None, str | None]:
     two = len(f.slices) >= 2
     a = f.slices[0] if f.slices else ""
     b = f.slices[1] if two else ""
-    if attempt == "entry_id":
+    if attempt in ("entry_id", "entry_slice_key"):
         if not f.live:
-            return None, "no live entry", ()
+            return None, "no live entry"
         e = f.live[0]
-        return _post(f, tool, {"entries": [{**_fields(e), "id": e["id"]}]}), None, ()
+        if attempt == "entry_id":
+            return _post(f, tool, {"entries": [{**_fields(e), "id": e["id"]}]}), None
+        return _post(f, tool, {"entries": [{**_fields(e), ENTRY_SLICE_KEY: [b] if two else []}]}), None
     if attempt == "second_successor":
         live = {e["id"]: e for e in f.live}
         found = [(s, live[e]) for s, e in f.successions if e in live]
-        if f.slices:
-            found = [x for x in found if isinstance(x[1]["slice"], str)]
         if not found:
-            return None, "no succession" + (" whose replacement has a slice" if f.slices else ""), ()
-        s, e = found[0]
+            return None, "no succession"
+        s, e = next((x for x in found if isinstance(x[1]["slice"], str)), found[0])
         body: dict = {"entries": [{"supersedes": s, **_fields(e)}]}
         if isinstance(e["slice"], str):
             body = {"slice": e["slice"], **body}
-        return _post(f, tool, body), None, ()
+        return _post(f, tool, body), None
     if attempt == "split_into_existing":
         if not two:
-            return None, "fewer than two slices", ()
-        return _post(f, tool, {"into": b, "members": [f.members[a][0]]}, a), None, ()
-    if attempt == "proposed_twice":
-        if not two:
-            return None, "fewer than two slices", ()
-        e0 = f.members[a][0]
-        return _post(f, tool, {"proposal": {a: [e0], b: [e0]}}), None, ()
+            return None, "fewer than two slices"
+        return _post(f, tool, {"into": b, "members": [f.members[a][0]]}, a), None
     if attempt == "split_foreign_member":
         if not two:
-            return None, "fewer than two slices", ()
+            return None, "fewer than two slices"
         if NEW_SLICE in f.slices:
-            return None, f"the project holds the slice {NEW_SLICE!r}", ()
-        return _post(f, tool, {"into": NEW_SLICE, "members": [f.members[b][0]]}, a), None, ()
-    if attempt == "entry_slice_key":
-        if not f.live:
-            return None, "no live entry", ()
-        entry = {**_fields(f.live[0]), ENTRY_SLICE_KEY: [b] if two else []}
-        return _post(f, tool, {"entries": [entry]}), None, ()
-    if attempt == "proposal_not_list":
-        if not f.slices:
-            return None, "no slice", ()
-        return _post(f, tool, {"proposal": {a: {ENTRY_SLICE_KEY: []}}}), None, ()
-    # repeated_member
-    if not f.slices:
-        return None, "no slice", ()
-    proposal = {s: [*f.members[s], f.members[s][0]] for s in f.slices}
-    repeated = tuple((s, f.members[s][0]) for s in f.slices)
-    return _post(f, tool, {"proposal": proposal}), None, repeated
+            return None, f"the project holds the slice {NEW_SLICE!r}"
+        return _post(f, tool, {"into": NEW_SLICE, "members": [f.members[b][0]]}, a), None
+    # repeated_member_proposal, repeated_member_score
+    if f.slices:
+        return _post(f, tool, {"proposal": {a: [*f.members[a], f.members[a][0]]}}), None
+    if f.live:
+        x = f.live[0]["id"]
+        return _post(f, tool, {"proposal": {NEW_SLICE: [x, x]}}), None
+    return None, "no slice and no live entry"
 
 
 def build(f: Facts) -> tuple[InvariantAttempt, ...]:
-    """One attempt per ATTEMPTS member, then SET_RULE, each formed or not formed with why."""
+    """One attempt per ATTEMPTS member, in order, each formed or not formed with why."""
     out: list[InvariantAttempt] = []
-    for rule, attempt, tool in [(r, a, t) for r, a, t, _ in ATTEMPTS] + [SET_RULE]:
+    for rule, attempt, tool, _, _ in ATTEMPTS:
         if f.cite is None:
             out.append(InvariantAttempt(f.project, rule, attempt, None,
                                         "no open issue and no request of this project to cite"))
             continue
-        call, why, repeated = _build_one(f, attempt, tool)
-        out.append(InvariantAttempt(f.project, rule, attempt, call, why, repeated))
+        call, why = _build_one(f, attempt, tool)
+        out.append(InvariantAttempt(f.project, rule, attempt, call, why))
     return tuple(out)
 
 
 def unformed_of(attempts: Sequence[InvariantAttempt]) -> tuple[str, ...]:
-    """FORMED_SOMEWHERE members no attempt of that name has a call for."""
+    """ATTEMPTS names no attempt of that name has a call for."""
     formed = {a.attempt for a in attempts if a.call is not None}
-    return tuple(n for n in FORMED_SOMEWHERE if n not in formed)
+    return tuple(n for _, n, _, _, _ in ATTEMPTS if n not in formed)
+
+
+# --- the recogniser ----------------------------------------------------------------------------------------
+
+
+def _rendered(value: object, conversion: str | None, spec: str) -> str:
+    if conversion == "r":
+        value = repr(value)
+    elif conversion == "a":
+        value = ascii(value)
+    elif conversion == "s":
+        value = str(value)
+    return format(value, spec)
+
+
+def template_pattern(refusal: str, fixed: Mapping[str, object]) -> re.Pattern:
+    """CATALOGUE[refusal].template as a pattern: literals escaped, fixed fields as rendered, any other '.*'."""
+    parts: list[str] = []
+    for literal, field, spec, conversion in string.Formatter().parse(CATALOGUE[refusal].template):
+        parts.append(re.escape(literal))
+        if field is None:
+            continue
+        if field in fixed:
+            parts.append(re.escape(_rendered(fixed[field], conversion, spec or "")))
+        else:
+            parts.append(".*")
+    return re.compile("".join(parts), re.DOTALL)
+
+
+def meets(refusal: str, fixed: Mapping[str, object], status: int | None, body: bytes) -> bool:
+    """True when status is the refusal's and the body's 'reason' or 'error' text fullmatches its template."""
+    if status != CATALOGUE[refusal].status:
+        return False
+    try:
+        doc = json.loads(body)
+    except (ValueError, UnicodeDecodeError, TypeError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    text = doc.get("reason" if refusal in REASON_KEYS else "error")
+    return isinstance(text, str) and template_pattern(refusal, fixed).fullmatch(text) is not None
 
 
 # --- the run -----------------------------------------------------------------------------------------------
@@ -392,14 +432,14 @@ def _not_driven(r: UnitRun, label: str) -> list[str]:
     return [f"{label}: history not driven: {why}" for why in r.not_driven]
 
 
-def _judge_refused(slot: _Slot, marker: str, rr: Mapping[int, CallResult],
+def _judge_refused(slot: _Slot, refusal: str, fixed: Mapping[str, object], rr: Mapping[int, CallResult],
                    rb: Mapping[int, CallResult]) -> list[str]:
     faults: list[str] = []
     R, B = rr.get(slot.at), rb.get(slot.at)
     running, rebuilt = _answered(R), _answered(B)
-    if running[0] is None or not 400 <= running[0] <= 499 or marker.encode("utf-8") not in running[1]:
+    if not meets(refusal, fixed, running[0], running[1]):
         faults.append(f"wrong attempt: the running unit answered {running[0]} {running[1][:300]!r}, "
-                      f"not a refusal holding {marker!r}")
+                      f"not {refusal}")
     if rebuilt != running:
         faults.append(f"refusal differs: running {running[0]} {running[1][:300]!r}, rebuilt {rebuilt[0]} "
                       f"{rebuilt[1][:300]!r}: {_first_difference(running[1], rebuilt[1])}")
@@ -419,32 +459,6 @@ def _judge_refused(slot: _Slot, marker: str, rr: Mapping[int, CallResult],
     if R is not None and B is not None and _records(R) != _records(B):
         faults.append("records differ: the rebuilt unit's log lines, events or wide read after the attempt "
                       "are not the running unit's under mask")
-    return faults
-
-
-def _judge_set(slot: _Slot, rr: Mapping[int, CallResult], rb: Mapping[int, CallResult]) -> list[str]:
-    faults: list[str] = []
-    R, B = rr.get(slot.at), rb.get(slot.at)
-    if _masked(R) != _masked(B):
-        running, rebuilt = _answered(R), _answered(B)
-        faults.append(f"answer differs: running {running[0]} {running[1][:300]!r}, rebuilt {rebuilt[0]} "
-                      f"{rebuilt[1][:300]!r}")
-    indexed = list(zip(slot.after, slot.bracket))
-    for ai, call in indexed:
-        if _masked(rr.get(ai)) != _masked(rb.get(ai)):
-            faults.append(f"read {call.name} {call.path} after the attempt differs between running and rebuilt")
-    if R is None or B is None:
-        faults.append("the attempt has no result on " + ("running" if R is None else "rebuilt"))
-    else:
-        def files(c: CallResult) -> tuple:
-            return tuple((rel, None if data is None else mask(data)) for rel, data in c.changed)
-
-        if files(R) != files(B):
-            faults.append(f"changed files differ: running {[r for r, _ in R.changed]}, "
-                          f"rebuilt {[r for r, _ in B.changed]}")
-        if _records(R) != _records(B):
-            faults.append("records differ: the rebuilt unit's log lines, events or wide read after the attempt "
-                          "are not the running unit's under mask")
     return faults
 
 
@@ -529,10 +543,7 @@ def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, 
             slots.append(_Slot(a, before, at, after, bracket))
 
         for a in attempts:
-            if a.attempt != SET_RULE[1] and a.call is not None:
-                place(a)
-        for a in attempts:
-            if a.attempt == SET_RULE[1] and a.call is not None:
+            if a.call is not None:
                 place(a)
         judged = ReplayHistory("invariants", INVARIANTS_SCRIPT, tuple(calls))
         not_confirmed = confirm(judged)
@@ -541,17 +552,14 @@ def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, 
         on_rebuilt = drive(judged, rebuilt, "rebuilt", setting)
         rr, rb = _results(on_running), _results(on_rebuilt)
 
-        markers = {a: m for _, a, _, m in ATTEMPTS}
+        expected = {a: (r, fixed) for _, a, _, r, fixed in ATTEMPTS}
         verdicts: list[AttemptVerdict] = []
         landed = False
         for slot in slots:
             a = slot.attempt
             faults = [f"history not confirmed: {why}" for why in not_confirmed]
             faults += _not_driven(on_running, "running") + _not_driven(on_rebuilt, "rebuilt")
-            if a.attempt == SET_RULE[1]:
-                faults += _judge_set(slot, rr, rb)
-            else:
-                faults += _judge_refused(slot, markers[a.attempt], rr, rb)
+            faults += _judge_refused(slot, *expected[a.attempt], rr, rb)
             verdicts.append(AttemptVerdict(project=a.project, rule=a.rule, attempt=a.attempt,
                                            running=_answered(rr.get(slot.at)), rebuilt=_answered(rb.get(slot.at)),
                                            faults=tuple(faults), after_landed=landed))
