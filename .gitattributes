@@ -1,1 +1,5 @@
 mu_spec/docs_pages/** binary
+dashboard/** -text
+mu_spec/dashboard.html -text
+tests/acceptance/inprocess/written/** binary
+/.gitattributes -text
