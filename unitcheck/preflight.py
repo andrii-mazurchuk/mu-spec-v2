@@ -68,6 +68,7 @@ PROBES = ("numeric_answers", "observe_lookup", "observe_connect_name", "observe_
 
 PROBE_SCRIPT = Script(issues=(), links=(), next_number=1, next_id=1, user={"login": "probe", "type": "User"},
                       push=None, refuse={}, unanswered=frozenset(), hold=None)
+TRACKER_CHILD = 2147483647  # the child number of the resource tracker's spawn attempt (S-705), POSIX only
 NAME = "probe.invalid"  # the name every observe probe connects, sends or binds to
 SETTLE_S = 2.0  # how long the neighbour is given to record what reached it
 QUIET_S = 0.3  # how long the neighbour is watched for what must not reach it
@@ -422,8 +423,12 @@ def spawn_cover(session: _Session) -> str:
     named = [a for a in child if a.name == NAME and a.event == "getaddrinfo"]
     breaks = [(b.why, b.data, b.process) for b in seen.control.breaks()]
     problems = []
-    if spawns != [(1, 0)]:
-        problems.append(f"expected one 'spawn' attempt with child 1 in process 0; saw {spawns}")
+    others = [s for s in spawns if s != (1, 0)]
+    tracker = sys.platform != "win32" and others == [(TRACKER_CHILD, 0)]
+    if spawns.count((1, 0)) != 1 or (others and not tracker):
+        problems.append(f"expected one 'spawn' attempt with child 1 in process 0"
+                        f"{', and on POSIX at most one with the tracker' if sys.platform != 'win32' else ''}; "
+                        f"saw {spawns}")
     if not child:
         problems.append("process 1 reported nothing, so it never said hello")
     if not named:
