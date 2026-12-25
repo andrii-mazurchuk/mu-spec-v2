@@ -24,9 +24,9 @@ from mu_spec.reads.graph import (
     answer,
     canonical,
     check_project,
-    check_store,
     id_problem,
     issues,
+    store_ok,
     world,
 )
 from mu_spec.refusals import CheckContext, CheckOrder, refuse
@@ -55,7 +55,7 @@ def propose_slicing(runtime, args: Mapping[str, object]) -> Outcome:
             found[member] = [score(ctx.state, proposal) for proposal in found[member]]  # type: ignore[arg-type]
         return {"project": ctx.project, **found}
 
-    return answer(runtime, args, (("project", check_project), ("store", check_store)), form)
+    return answer(runtime, args, (("project", check_project), ("store", store_ok)), form)
 
 
 # -- score_slicing --------------------------------------------------------------------------------
@@ -89,7 +89,7 @@ def score_slicing(runtime, args: Mapping[str, object]) -> Outcome:
         proposal: Mapping[str, Sequence[str]] = ctx.args["proposal"]  # type: ignore[assignment]
         return {"project": ctx.project, **score(ctx.state, proposal)}  # type: ignore[arg-type, dict-item]
 
-    order: CheckOrder = (("project", check_project), ("store", check_store), ("proposal", _check_proposal))
+    order: CheckOrder = (("project", check_project), ("store", store_ok), ("proposal", _check_proposal))
     return answer(runtime, args, order, form)
 
 
@@ -163,4 +163,4 @@ def get_insights(runtime, args: Mapping[str, object]) -> Outcome:
             "note": _INSIGHTS_NOTE,
         }
 
-    return answer(runtime, args, (("project", check_project), ("store", check_store)), form)
+    return answer(runtime, args, (("project", check_project), ("store", store_ok)), form)

@@ -13,7 +13,7 @@ from collections.abc import Mapping
 
 from mu_spec.codec import FrozenDoc, ProjectRecord, thaw_value
 from mu_spec.diffaudit import match
-from mu_spec.reads.graph import answer, check_project, check_store
+from mu_spec.reads.graph import answer, check_project, store_ok
 from mu_spec.reads.units import plan_of, since_of
 from mu_spec.refusals import CheckContext, CheckOrder, refuse
 from mu_spec.writer import Outcome
@@ -38,7 +38,7 @@ def _check_project_if_derived(ctx: CheckContext) -> None:
 
 def _check_store_if_derived(ctx: CheckContext) -> None:
     if _derives(ctx):
-        check_store(ctx)
+        store_ok(ctx)
 
 
 def _check_since_if_derived(ctx: CheckContext) -> None:

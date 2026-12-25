@@ -13,6 +13,7 @@ states. Nothing here writes, and state is reached only through runtime.store's r
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Mapping, Sequence
 
 from mu_spec.codec import Inbox, IssueLog, ProjectRecord, thaw_value
@@ -122,10 +123,18 @@ def entry_files(state: ProjectRecord) -> list[str]:
     return order
 
 
-def check_store(ctx: CheckContext) -> None:
+def scan_store(record: ProjectRecord) -> Refused | None:
+    """The store scan of record: its CORRUPT STORE refusal, None when its committed state holds."""
+    try:
+        _scan(record)
+    except Refused as r:
+        return r
+    return None
+
+
+def _scan(state: ProjectRecord) -> None:
     """The running unit's parse of every entry file in load order, then its graph's refusal of an
     identifier held twice; the first malformed line decides."""
-    state: ProjectRecord = ctx.state  # type: ignore[assignment]
     ids: list[str] = []
     for relpath in entry_files(state):
         for line in state.files[relpath].lines:
@@ -163,6 +172,46 @@ def check_store(ctx: CheckContext) -> None:
         seen.add(identifier)
 
 
+# per project: (the last record scanned, its outcome: None for a pass, else the refusal's key,
+# values and extra); a record's verdict depends only on its committed state
+_scanned: dict[str, tuple[ProjectRecord, tuple[str, Mapping, Mapping] | None]] = {}
+_scanned_lock = threading.Lock()
+
+
+def _same_state(a: ProjectRecord, b: ProjectRecord) -> bool:
+    if a is b:
+        return True
+    if a.files.keys() != b.files.keys() or a.logs.keys() != b.logs.keys():
+        return False
+    if any(a.files[k].data != b.files[k].data for k in a.files):
+        return False
+    if any(a.logs[k].data != b.logs[k].data for k in a.logs):
+        return False
+    return a.doc == b.doc
+
+
+def check_store(record: ProjectRecord) -> None:
+    """scan_store(record), cached per project: a record that is, or holds the same state as, the last
+    one scanned for its project reuses that outcome (a fresh Refused for a refusal)."""
+    with _scanned_lock:
+        held = _scanned.get(record.name)
+    if held is not None and _same_state(held[0], record):
+        outcome = held[1]
+    else:
+        r = scan_store(record)
+        outcome = None if r is None else (r.refusal.name, dict(r.values), dict(r.extra))
+        with _scanned_lock:
+            _scanned[record.name] = (record, outcome)
+    if outcome is not None:
+        name, values, extra = outcome
+        raise Refused(CATALOGUE[name], values, extra)
+
+
+def store_ok(ctx: CheckContext) -> None:
+    """The CORRUPT STORE step of a tool's CheckOrder."""
+    check_store(ctx.state)  # type: ignore[arg-type]
+
+
 def max_chars_of(args: Mapping[str, object]) -> int:
     raw = args.get("max_chars")
     try:
@@ -179,7 +228,12 @@ def check_max_chars(ctx: CheckContext) -> None:
 
 
 def world(state: ProjectRecord):
-    """The work-unit engine's one load of state: its view, graph, manifest and gate report."""
+    """The work-unit engine's one load of state: its view, graph, manifest and gate report, the load of
+    the record last scanned for its project when state holds that record's committed state."""
+    with _scanned_lock:
+        held = _scanned.get(state.name)
+    if held is not None and _same_state(held[0], state):
+        state = held[0]
     return unit_engine._world(state)
 
 
@@ -321,7 +375,7 @@ def _spine(ctx: CheckContext) -> dict:
 
 
 def get_spine(runtime, args: Mapping[str, object]) -> Outcome:
-    order: CheckOrder = (("project", check_project), ("store", check_store), ("layer", _check_layer))
+    order: CheckOrder = (("project", check_project), ("store", store_ok), ("layer", _check_layer))
     return answer(runtime, args, order, _spine)
 
 
@@ -349,7 +403,7 @@ def _entry(ctx: CheckContext) -> dict:
 
 def get_entry(runtime, args: Mapping[str, object]) -> Outcome:
     order: CheckOrder = (
-        ("id", _check_entry_id), ("project", check_project), ("store", check_store), ("entry", _check_entry_exists),
+        ("id", _check_entry_id), ("project", check_project), ("store", store_ok), ("entry", _check_entry_exists),
     )
     return answer(runtime, args, order, _entry)
 
@@ -449,7 +503,7 @@ def review_layer(runtime, args: Mapping[str, object]) -> Outcome:
     order: CheckOrder = (
         ("layer_given", _check_review_layer_given), ("layer", _check_review_layer),
         ("max_chars", check_max_chars), ("after", _check_after), ("project", check_project),
-        ("store", check_store), ("slice", _check_slice_known),
+        ("store", store_ok), ("slice", _check_slice_known),
     )
     return answer(runtime, args, order, lambda ctx: _review(runtime, ctx))
 
@@ -571,7 +625,7 @@ def _slice_context(runtime, ctx: CheckContext) -> dict:
 def get_slice_context(runtime, args: Mapping[str, object]) -> Outcome:
     order: CheckOrder = (
         ("slice_given", _check_slice_given), ("layer", _check_context_layer), ("max_chars", check_max_chars),
-        ("project", check_project), ("slice", _check_slice_known), ("store", check_store),
+        ("project", check_project), ("slice", _check_slice_known), ("store", store_ok),
         ("sound", _check_context_sound),
     )
     return answer(runtime, args, order, lambda ctx: _slice_context(runtime, ctx))
@@ -651,16 +705,16 @@ def _reconciliation(runtime, ctx: CheckContext) -> dict:
 
 
 def get_reconciliation(runtime, args: Mapping[str, object]) -> Outcome:
-    order: CheckOrder = (("project", check_project), ("store", check_store))
+    order: CheckOrder = (("project", check_project), ("store", store_ok))
     return answer(runtime, args, order, lambda ctx: _reconciliation(runtime, ctx))
 
 
 def check_gates(runtime, args: Mapping[str, object]) -> Outcome:
-    order: CheckOrder = (("project", check_project), ("store", check_store))
+    order: CheckOrder = (("project", check_project), ("store", store_ok))
     return answer(runtime, args, order, lambda ctx: {"project": ctx.project, **gates_of(ctx.state)})  # type: ignore[arg-type]
 
 
 def get_waves(runtime, args: Mapping[str, object]) -> Outcome:
-    order: CheckOrder = (("project", check_project), ("store", check_store))
+    order: CheckOrder = (("project", check_project), ("store", store_ok))
     return answer(runtime, args, order,
                   lambda ctx: {"project": ctx.project, **engine.waves(world(ctx.state).view)})  # type: ignore[arg-type, dict-item]
