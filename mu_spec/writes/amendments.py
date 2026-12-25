@@ -1,12 +1,12 @@
-"""submit_amendment: a manifest turn that records a batch of derived entries (S-748).
+"""submit_amendment: a manifest turn that records a batch of derived entries (S-754).
 
 Checked in the running unit's order (service.submit_amendment, _idempotent, _submit_amendment): the
 citation, the entries, the layer and origin rules, then the graph engine's broken-edge and
 slice-structure findings over the candidate graph. Admitted, it rewrites the entry files the batch
 lands in and then the manifest, names the cited message's or issue's produced state and, with
 closes_issue, the issue's closed state, and answers with the graph facts the engine gives. A dry run
-answers through recast_dry with would_ship: [] when the project has no shipped unit, otherwise taken
-from the contracts engine over the candidate record. AMENDMENT_BROKEN_EDGE and AMENDMENT_BREAKS_SLICES leave
+answers through recast_dry with would_ship, taken once from the contracts engine over the candidate
+record. AMENDMENT_BROKEN_EDGE and AMENDMENT_BREAKS_SLICES leave
 the running unit's refusal event before the change line.
 """
 
@@ -25,7 +25,7 @@ from mu_spec.codec import (
 )
 from mu_spec.refusals import REASON_KEYS, CheckContext, Refused, refuse
 from mu_spec.registry import Runtime
-from mu_spec.rules.contracts import shipped_units, would_ship
+from mu_spec.rules.contracts import would_ship
 from mu_spec.rules.graph import (
     gate_report,
     gates_delta,
@@ -445,18 +445,16 @@ class SubmitAmendmentHandler(_ProjectHandler):
         else:
             body["gates_delta"] = thaw_value(gates_delta(report_before, report_after))
         if call.dry_run:
-            # The running unit reads contract inputs only when some unit has shipped; with none, every
-            # admitted preview answers [] whatever the graph after.
-            body["would_ship"] = []
-            if shipped_units(state):
-                files = dict(state.files)
-                for rewrite in rewrites:
-                    held_file = state.files.get(rewrite.relpath)
-                    files[rewrite.relpath] = decode_stored_file(
-                        rewrite.relpath, held_file.location if held_file is not None else rewrite.relpath,
-                        encode_stored_file(rewrite.relpath, rewrite.content))
-                candidate = ProjectRecord.from_doc(state.name, doc, state.logs, state.keys, files)
-                body["would_ship"] = would_ship(state, candidate)
+            # Every admitted preview carries would_ship; the contracts engine answers [] when nothing has
+            # shipped, sound or not, and null only when something has and the candidate is unsound.
+            files = dict(state.files)
+            for rewrite in rewrites:
+                held_file = state.files.get(rewrite.relpath)
+                files[rewrite.relpath] = decode_stored_file(
+                    rewrite.relpath, held_file.location if held_file is not None else rewrite.relpath,
+                    encode_stored_file(rewrite.relpath, rewrite.content))
+            candidate = ProjectRecord.from_doc(state.name, doc, state.logs, state.keys, files)
+            body["would_ship"] = would_ship(state, candidate)
         self._built = {
             "cite_id": cite_id,
             "request_type": "issue" if issue is not None else message["type"],  # type: ignore[index]
