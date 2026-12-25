@@ -257,6 +257,7 @@ class _Block:
 
     doc: Mapping[str, object]
     files: dict[str, StoredFile]
+    manifest: bytes
     landed: bool = False
 
 
@@ -274,6 +275,8 @@ class Store:
         # reentrant: append_issues inside an allocating_issues block on the same thread proceeds
         self._issue_lock = threading.RLock()
         self._map: dict[str, ProjectRecord | Exception] = {}
+        # each held record's manifest bytes, exactly as read or written: what an install reports
+        self._manifests: dict[str, bytes] = {}
         self._blocks: dict[str, _Block] = {}
         self._inbox: Inbox | None = None
         self._issues: IssueLog | None = None
@@ -322,6 +325,7 @@ class Store:
                 files[relpath] = decode_stored_file(relpath, self._location(name, relpath), path.read_bytes())
             with self._map_lock:
                 self._map[name] = ProjectRecord.from_doc(name, decoded.doc, logs or None, keys, files or None)
+                self._manifests[name] = data
                 if observer is not None:
                     observer.installed(name, data, notify=False)
 
@@ -368,8 +372,11 @@ class Store:
         """record held for project and reported (data, else its manifest bytes), then committed."""
         with self._map_lock:
             self._map[project] = record
+            if data is None:
+                data = self._manifests[project]
+            self._manifests[project] = data
             if self._observer is not None:
-                self._observer.installed(project, encode_record(record) if data is None else data, notify=True)
+                self._observer.installed(project, data, notify=True)
         if self._observer is not None:
             self._observer.committed(project)
 
@@ -411,6 +418,7 @@ class Store:
             block = self._blocks.get(record.name)
             if block is not None:
                 block.doc = record.doc
+                block.manifest = data
                 block.landed = True
         if block is None:
             held = self._map.get(record.name)
@@ -451,7 +459,7 @@ class Store:
                 raise ProjectAbsent(project)
             if project in self._blocks:
                 raise BlockMisuse(project)
-            block = self._blocks[project] = _Block(held.doc, dict(held.files))
+            block = self._blocks[project] = _Block(held.doc, dict(held.files), self._manifests[project])
         try:
             yield
         finally:
@@ -463,8 +471,9 @@ class Store:
                     doc = block.doc if block.doc is held.doc else freeze(block.doc)
                     installed = dataclasses.replace(held, doc=doc, files=files)  # type: ignore[arg-type]
                     self._map[project] = installed
+                    self._manifests[project] = block.manifest
                     if self._observer is not None:
-                        self._observer.installed(project, encode_record(installed), notify=True)
+                        self._observer.installed(project, block.manifest, notify=True)
             if block.landed and self._observer is not None:
                 self._observer.committed(project)
 
@@ -523,6 +532,7 @@ class Store:
         _replace_file(final, data)
         with self._map_lock:
             self._map[record.name] = ProjectRecord.from_doc(record.name, record.doc, None, None, files or None)
+            self._manifests[record.name] = data
             if self._observer is not None:
                 self._observer.installed(record.name, data, notify=False)
         _fsync_dir(d)
