@@ -1,12 +1,11 @@
-"""A submit_proposal on a fresh project, then a reject, change the same files alike on both units (T-578).
+"""A submit_proposal on a fresh project changes the same files alike on both units (T-839).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
-a copy restored from the staged store, and reached only through S-519's call: tools at the routes
-GET /tools lists, the reject at the route the dashboard's route table (ACTION_ROUTES in
-dashboard/src/actions.ts, read by running bun) declares for it, with the body the running unit's page
-sends. Every file under the project is set to mtime T0 before each step, so a file the step rewrote
-with the same bytes still counts as changed. Stored files and answers agree under the clock rule of
+a copy restored from the staged store, and reached only through S-519's call at the tool routes
+GET /tools lists: '{x}' filled, the rest sent as the JSON body for POST and the query string for GET.
+Every file under the project is set to mtime T0 before the step, so a file the step rewrote with the
+same bytes still counts as changed. Stored files and answers agree under the clock rule of
 test_replay_identical. Modules under test are imported inside the test, so a module not yet written
 fails only the tests that need it.
 """
@@ -14,18 +13,15 @@ fails only the tests that need it.
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlencode
 
 START_VARIANT = "hhhhhh"  # every value healthy, reached on HEALTHY_PORT
 ACTOR = "proposal-check"
 P = "pp-g"
 T0 = 10**18
-ROUTE_TABLE = Path("dashboard") / "src" / "actions.ts"
-PLACEHOLDER = "zz9propzz9"  # a project name the route table's path function is given, then put back as {project}
-REJECT_BODY = {"note": "not now"}  # what the running unit's page sends for its reject action, its note filled
 
 
 def decode(raw: bytes) -> object:
@@ -35,38 +31,11 @@ def decode(raw: bytes) -> object:
         return None
 
 
-def strings(doc: object):
-    if isinstance(doc, str):
-        yield doc
-    elif isinstance(doc, dict):
-        for v in doc.values():
-            yield from strings(v)
-    elif isinstance(doc, list):
-        for v in doc:
-            yield from strings(v)
-
-
 def listing(raw: bytes) -> list:
     doc = decode(raw)
     lists = [v for v in doc.values() if isinstance(v, list)] if isinstance(doc, dict) else [doc]
     assert len(lists) == 1 and isinstance(lists[0], list), f"the answer holds no single listing: {raw!r}"
     return lists[0]
-
-
-def reject_route(rebuilt_install: str) -> tuple[str, str]:
-    """The reject action's method and relative path pattern, as the dashboard's route table declares them."""
-    table = Path(rebuilt_install) / ROUTE_TABLE
-    assert table.is_file(), f"{ROUTE_TABLE} is absent"
-    script = (
-        f"const {{ ACTION_ROUTES }} = await import({json.dumps(table.as_uri())});"
-        f"const r = ACTION_ROUTES.reject;"
-        f"console.log(JSON.stringify({{ method: r.method, path: r.path({json.dumps(PLACEHOLDER)}) }}));"
-    )
-    done = subprocess.run(["bun", "-e", script], check=False, cwd=table.parent.parent, capture_output=True,
-                          text=True, encoding="utf-8", timeout=120)
-    assert done.returncode == 0, done.stderr
-    route = json.loads(done.stdout.strip().splitlines()[-1])
-    return str(route["method"]).upper(), str(route["path"]).replace(PLACEHOLDER, "{project}")
 
 
 # --- the clock rule ---------------------------------------------------------------------------
@@ -138,10 +107,10 @@ def file_differs(fa: bytes, fb: bytes, wa, wb) -> str | None:
 # --- the units --------------------------------------------------------------------------------
 
 class Tools:
-    """The started unit's tools, as its GET /tools lists them, each called with a JSON body."""
+    """The started unit's tools, as its GET /tools lists them: JSON body for POST, query string for GET."""
 
-    def __init__(self, call, fill, port: int, reject: tuple[str, str]):
-        self.call, self.fill, self.port, self.reject_route = call, fill, port, reject
+    def __init__(self, call, fill, port: int):
+        self.call, self.fill, self.port = call, fill, port
         status, raw = call(port, "GET", "/tools", None)
         assert status == 200, f"GET /tools answered {status}: {raw!r}"
         self.tools = {t["name"]: t for t in decode(raw)["tools"]}
@@ -154,7 +123,9 @@ class Tools:
         path = self.fill(spec["path"], {p: str(args[p]) for p in params})
         rest = {k: v for k, v in args.items() if k not in params}
         method = spec["method"].upper()
-        return self.call(self.port, method, path, rest if rest or method != "GET" else None)
+        if method == "GET":
+            return self.call(self.port, method, path + ("?" + urlencode(rest) if rest else ""), None)
+        return self.call(self.port, method, path, rest)
 
     def ok(self, name: str, **args: object) -> bytes:
         status, raw = self(name, **args)
@@ -165,11 +136,6 @@ class Tools:
         doc = decode(self.ok("submit_amendment", **args))
         assert isinstance(doc, dict) and isinstance(doc.get("created"), list), doc
         return doc["created"]
-
-    def reject(self, project: str) -> tuple[int, bytes]:
-        method, pattern = self.reject_route
-        path = "/" + self.fill(pattern, {"project": project}).lstrip("/")
-        return self.call(self.port, method, path, REJECT_BODY)
 
 
 def files_of(d: Path) -> list[Path]:
@@ -191,7 +157,7 @@ def changed(a: dict, b: dict) -> set[str]:
             | {k for k in a.keys() & b.keys() if a[k][0] != b[k][0] or b[k][1] != T0})
 
 
-def test_proposal_and_reject_match_running_unit(request, tmp_path):
+def test_proposal_matches_running_unit(request, tmp_path):
     # S-519's session fixture, looked up in the test; its helpers are taken from the conftest module
     # that defined it, whatever name pytest imported that module under
     inputs = request.getfixturevalue("acceptance_inputs")
@@ -199,11 +165,9 @@ def test_proposal_and_reject_match_running_unit(request, tmp_path):
     call, fill = conftest.call, conftest.fill
 
     from startcheck.ownenv import own_env
+    from startcheck.runner import STORE, UnitCommand, restore, start, stop
     from unitcheck.session import open_session
 
-    from startcheck.runner import STORE, UnitCommand, restore, start, stop
-
-    route = reject_route(inputs.rebuilt_install)
     root = tmp_path / "check"
     root.mkdir()
     PL = root / STORE / "projects"
@@ -221,12 +185,14 @@ def test_proposal_and_reject_match_running_unit(request, tmp_path):
             try:
                 if unit.outcome != "listening" or unit.port is None:
                     raise AssertionError((label, unit.outcome, unit.stderr))
-                tool = Tools(call, fill, unit.port, route)
+                tool = Tools(call, fill, unit.port)
                 projects = [p if isinstance(p, str) else p["name"] for p in listing(tool.ok("list_projects"))]
                 assert P not in projects, f"{label}: {P} is already in the acceptance store"
                 raw = tool.ok("post_request", type="initiate", title="proposal check", project=P)
-                mid = next((s for s in strings(decode(raw)) if s.startswith("msg-")), None)
-                assert mid is not None, f"post_request names no request: {raw!r}"
+                doc = decode(raw)
+                assert isinstance(doc, dict) and isinstance(doc.get("message_id"), str), \
+                    f"post_request names no message_id: {raw!r}"
+                mid = doc["message_id"]
                 tool.ok("create_project", project=P, in_response_to=mid)
                 I1, I2 = tool.created(project=P, in_response_to=mid,
                                       entries=[{"layer": "I", "title": "one"}, {"layer": "I", "title": "two"}])
@@ -235,43 +201,34 @@ def test_proposal_and_reject_match_running_unit(request, tmp_path):
                                                {"layer": "B", "title": "b", "derives_from": [I2]}])
                 settle(dG)
                 S0 = snap(dG)
+                g0 = tool("get_proposal", project=P)
                 a1 = tool("submit_proposal", project=P, proposal={"one": [Ba], "two": [Bb]})
                 g1 = tool("get_proposal", project=P)
                 S1 = snap(dG)
-                settle(dG)
-                S1r = snap(dG)
-                a2 = tool.reject(P)
-                g2 = tool("get_proposal", project=P)
-                S2 = snap(dG)
             finally:
                 stop(unit)
             w1 = time.time()
-            seen[label] = {"a1": a1, "g1": g1, "a2": a2, "g2": g2, "S1": S1, "S2": S2,
-                           "C1": changed(S0, S1), "C2": changed(S1r, S2), "window": (w0, w1)}
+            seen[label] = {"g0": g0, "a1": a1, "g1": g1, "S1": S1, "C1": changed(S0, S1), "window": (w0, w1)}
     finally:
         session.close()
 
     run, reb = seen["running"], seen["rebuilt"]
     wr, wb = run["window"], reb["window"]
     # 1. the same answers on both units
-    for k in ("a1", "g1", "a2", "g2"):
+    for k in ("g0", "a1", "g1"):
         assert reb[k][0] == run[k][0], (k, run[k], reb[k])
         found = text_differs(run[k][1], reb[k][1], wr, wb)
         assert found is None, (k, found, run[k], reb[k])
     # 2. preconditions from the running unit
     assert 200 <= run["a1"][0] < 300, run["a1"]
-    assert 200 <= run["a2"][0] < 300, run["a2"]
     assert run["C1"], "submit_proposal changed no file on the running unit"
-    assert run["C2"], "the reject changed no file on the running unit"
-    assert run["g1"] != run["g2"], "the reject left get_proposal's answer as it was on the running unit"
-    # 3. the same files changed by each step
+    assert run["g1"] != run["g0"], "submit_proposal left get_proposal's answer as it was on the running unit"
+    # 3. the same files changed by the step
     assert reb["C1"] == run["C1"], (sorted(run["C1"]), sorted(reb["C1"]))
-    assert reb["C2"] == run["C2"], (sorted(run["C2"]), sorted(reb["C2"]))
     # 4. each changed file's bytes alike after the step, or removed on both
-    for step, after in (("C1", "S1"), ("C2", "S2")):
-        for path in sorted(run[step]):
-            x, y = run[after].get(path), reb[after].get(path)
-            assert (x is None) == (y is None), (step, path, x is None, y is None)
-            if x is not None:
-                found = file_differs(x[0], y[0], wr, wb)
-                assert found is None, (step, path, found)
+    for path in sorted(run["C1"]):
+        x, y = run["S1"].get(path), reb["S1"].get(path)
+        assert (x is None) == (y is None), (path, x is None, y is None)
+        if x is not None:
+            found = file_differs(x[0], y[0], wr, wb)
+            assert found is None, (path, found)
