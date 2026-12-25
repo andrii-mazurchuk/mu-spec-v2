@@ -484,10 +484,14 @@ def contracts(state: ProjectRecord) -> Mapping[str, str] | None:
 
 def would_ship(before: ProjectRecord, after: ProjectRecord) -> list[dict] | None:
     """{key, number, ship} per shipped unit of before whose contract after differs from its contract
-    before, in key order; None when either graph is unsound, as the running unit's preview answers."""
+    before, in key order; [] when nothing of before has shipped, sound or not, no contract computed;
+    otherwise None when either graph is unsound, as the running unit's preview answers."""
+    shipped = shipped_units(before)
+    if not shipped:
+        return []
     if not _sound(after) or not _sound(before):
         return None
-    keyed = keyed_by_lineage(before, shipped_units(before))
+    keyed = keyed_by_lineage(before, shipped)
     if not keyed:
         return []
     keys = list(keyed)
