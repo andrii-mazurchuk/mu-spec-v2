@@ -224,7 +224,10 @@ def run_unit(harness: Harness, label: str, routes, root: Path, source: str, chos
                     if data.endswith(b"\n") and len(lines_of(data)) == count:
                         return rel
                 time.sleep(0.2)
-            raise Precondition(f"{SHIP}: no Ship log with {count} line(s) appeared" + (f" at {only}" if only else ""))
+            seen = {rel: len(lines_of(data)) for rel, data in files_under(PL / SHIP).items() if rel not in plain}
+            raise Precondition(f"{SHIP}: no Ship log with {count} line(s) appeared" + (f" at {only}" if only else "")
+                               + f"; new files and their lines {seen!r}, {len(harness.standin.log())} stand-in"
+                               f" request(s), the last answers {unit.answers[-3:]!r}")
 
         emitted = wait(1)
         n0 = len(harness.standin.log())
