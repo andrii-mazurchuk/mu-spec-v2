@@ -204,29 +204,38 @@ socket.socket.bind = recording_bind
 socket.gethostbyaddr = recording_gethostbyaddr
 '''
 
+# Every server binds ("127.0.0.1", 0): an ephemeral port the system chooses, never a fixed one a
+# launched unit or an earlier test's TIME_WAIT may hold. Each socket and server closes on every path.
 NAME_BIND = r'''
 s = socket.socket()
-emit(result=outcome(lambda: s.bind(("not a host!", 0))), calls=CALLS)
-s.close()
+try:
+    emit(result=outcome(lambda: s.bind(("not a host!", 0))), calls=CALLS)
+finally:
+    s.close()
 '''
 
 NUMERIC_BIND = r'''
 s = socket.socket()
-emit(result=outcome(lambda: s.bind(("127.0.0.1", 0))), calls=CALLS)
-s.close()
+try:
+    emit(result=outcome(lambda: s.bind(("127.0.0.1", 0))), calls=CALLS)
+finally:
+    s.close()
 '''
 
 TCP_SERVER = r'''
-server = socketserver.TCPServer(("127.0.0.1", 19406), socketserver.BaseRequestHandler)
-server.server_close()
-emit(calls=CALLS)
+server = socketserver.TCPServer(("127.0.0.1", 0), socketserver.BaseRequestHandler)
+try:
+    emit(calls=CALLS)
+finally:
+    server.server_close()
 '''
 
 HTTP_SERVER = r'''
-server = http.server.HTTPServer(("127.0.0.1", 19406), http.server.BaseHTTPRequestHandler)
-name = server.server_name
-server.server_close()
-emit(name=name, calls=CALLS)
+server = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+try:
+    emit(name=server.server_name, port=server.server_address[1], calls=CALLS)
+finally:
+    server.server_close()
 '''
 
 
@@ -244,22 +253,26 @@ def test_binds_and_listener(tmp_path):
     assert (attempt["op"], attempt["event"], attempt["numeric"]) == ("lookup", "bind", False)
     assert child.value("calls") == []
 
-    # Case 2, 'absent': a numeric bind is op 'bind' and proceeds.
+    # Case 2, 'absent': a numeric bind is op 'bind', never 'connect', and proceeds.
     child = Child(document(log, condition="absent"), NUMERIC_BIND, pre=RECORDERS).finish()
     assert child.value("result") == ["returned", None]
     [attempt] = attempts(child)
     assert (attempt["op"], attempt["event"], attempt["numeric"]) == ("bind", "bind", False)
     assert attempt["asked"] == ["127.0.0.1", 0] and attempt["dest"] == ["127.0.0.1", 0]
+    assert [a for a in attempts(child) if a["op"] == "connect"] == []
 
-    # Case 3, 'present': a TCPServer's bind is one attempt, the wrapper's alone.
+    # Case 3, 'present': a TCPServer's bind is one attempt, the wrapper's alone, asked as passed.
     child = Child(document(log), TCP_SERVER, pre=RECORDERS).finish()
-    assert [a["op"] for a in attempts(child)] == ["bind"]
+    [attempt] = attempts(child)
+    assert (attempt["op"], attempt["asked"]) == ("bind", ["127.0.0.1", 0])
+    assert [a for a in attempts(child) if a["op"] in ("lookup", "connect", "send")] == []
 
     # Case 4: an HTTPServer gives its bind, then its own reverse lookup, answered without the resolver.
     for condition in ("present", "absent"):
         child = Child(document(log, condition=condition), HTTP_SERVER, pre=RECORDERS).finish()
+        assert [a for a in attempts(child) if a["op"] in ("connect", "send")] == [], condition
         bind, lookup = attempts(child)
-        assert (bind["op"], bind["asked"]) == ("bind", ["127.0.0.1", 19406]), condition
+        assert (bind["op"], bind["asked"]) == ("bind", ["127.0.0.1", 0]), condition
         assert (lookup["op"], lookup["event"], lookup["name"], lookup["numeric"]) == (
             "lookup",
             "gethostbyaddr",
@@ -268,3 +281,4 @@ def test_binds_and_listener(tmp_path):
         ), condition
         assert [c for c in child.value("calls") if c[0] == "gethostbyaddr"] == [], condition
         assert child.value("name") == "127.0.0.1", condition
+        assert child.value("port") > 0, condition
