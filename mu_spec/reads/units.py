@@ -18,10 +18,10 @@ from mu_spec.reads.graph import (
     UNSOUND,
     answer,
     check_project,
-    check_store,
     gates_of,
     id_problem,
     implementers,
+    store_ok,
     world,
 )
 from mu_spec.refusals import CheckContext, CheckOrder, Refused, refuse
@@ -82,7 +82,7 @@ def _units(ctx: CheckContext) -> dict:
 
 
 def get_units(runtime, args: Mapping[str, object]) -> Outcome:
-    order: CheckOrder = (("project", check_project), ("cut_log", _check_cut_log), ("store", check_store))
+    order: CheckOrder = (("project", check_project), ("cut_log", _check_cut_log), ("store", store_ok))
     return answer(runtime, args, order, _units)
 
 
@@ -125,7 +125,7 @@ def _work_unit(ctx: CheckContext) -> object:
 
 def get_work_unit(runtime, args: Mapping[str, object]) -> Outcome:
     order: CheckOrder = (
-        ("project", check_project), ("store", check_store), ("sound", _check_unit_sound), ("route", _check_route),
+        ("project", check_project), ("store", store_ok), ("sound", _check_unit_sound), ("route", _check_route),
     )
     return answer(runtime, args, order, _work_unit)
 
@@ -200,7 +200,7 @@ def _modules(ctx: CheckContext) -> dict:
 
 
 def list_modules(runtime, args: Mapping[str, object]) -> Outcome:
-    return answer(runtime, args, (("project", check_project), ("store", check_store)), _modules)
+    return answer(runtime, args, (("project", check_project), ("store", store_ok)), _modules)
 
 
 # -- get_plan -------------------------------------------------------------------------------------
@@ -287,6 +287,6 @@ def _plan(ctx: CheckContext) -> dict:
 
 def get_plan(runtime, args: Mapping[str, object]) -> Outcome:
     order: CheckOrder = (
-        ("since", _check_since), ("project", check_project), ("store", check_store), ("sound", _check_plan_sound),
+        ("since", _check_since), ("project", check_project), ("store", store_ok), ("sound", _check_plan_sound),
     )
     return answer(runtime, args, order, _plan)
