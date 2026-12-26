@@ -1,9 +1,9 @@
-"""Every refusal a caller or a stored file can provoke answers as the running unit's (T-512, T-501, T-785).
+"""Every refusal a caller or a stored file can provoke answers as the running unit's (T-856, T-501, T-785).
 
-Differential tests: neither unit is imported by this process. The inputs come from S-655's
+Differential tests: neither unit is imported by this process. The inputs come from S-782's
 acceptance_inputs fixture; each unit is started alone by S-692's start through the shared launch, the
 same healthy variant for both and the build G inserted the same way, on its own copy restored from
-the staged store, and reached only through S-655's call: tools at the method and path GET /tools
+the staged store, and reached only through S-782's call: tools at the method and path GET /tools
 lists (a GET tool's further arguments in the query string, a POST tool's as the JSON body), person-
 only actions at the route the dashboard's route table declares (ACTION_ROUTES in
 dashboard/src/actions.ts, read by running bun; rollback_tickets, which the page does not offer, at
@@ -13,7 +13,8 @@ launch points every GitHub destination at is opened here, one fresh instance per
 The keys, statuses and templates come from tests/acceptance/refusal_table.py and the attempts from
 tests/acceptance/refusal_attempts.py, both read by path, so this process imports no mu_spec module.
 An attempt meets key k when its final answer has k's status on both units and the running unit's
-message matches pattern(template, fixed); every answer of the attempt is also compared byte for byte.
+message matches pattern(template, fixed); every answer of the attempt also has the same status on
+both units, its final body byte for byte the same and every earlier body the same under the clock rule.
 Modules under test are imported inside the tests, so a module not yet written fails only the tests
 that need it.
 """
@@ -126,7 +127,7 @@ def message(raw: bytes) -> str | None:
 
 
 def pattern(template: str, fixed: dict) -> re.Pattern:
-    """S-690's meeting rule: fixed fields as the template renders them, {n} digits, any other field any text."""
+    """S-783's meeting rule: fixed fields as the template renders them, {n} digits, any other field any text."""
     out = "^"
     for literal, field, _, conversion in string.Formatter().parse(template):
         out += re.escape(literal)
@@ -347,7 +348,7 @@ class Harness:
 
 
 def conftest_of(inputs):
-    """S-655's conftest module, whatever name pytest imported it under."""
+    """S-782's conftest module, whatever name pytest imported it under."""
     return sys.modules[type(inputs).__module__]
 
 
@@ -467,7 +468,7 @@ def dead_end(unit: Unit, env: dict, record) -> None:
     if req is None:
         raise Precondition("no listed request admits the dead-end behaviour entry")
     status, raw = record("submit_amendment", {"project": fork, "in_response_to": req, "idempotency_key": "rk-dead-1",
-                                              "entries": [{**e0, "supersedes": [x]}]})
+                                              "entries": [{**e0, "supersedes": x}]})
     doc = decode(raw)
     if not (200 <= status < 300 and isinstance(doc, dict) and doc.get("admitted") is not False
             and list(doc.get("created") or []) == [x]):
@@ -603,23 +604,25 @@ def recorded(acceptance_inputs, tmp_path_factory):
     root = tmp_path_factory.mktemp("refusals") / "check"
     root.mkdir()
     harness = Harness(acceptance_inputs, root)
-    out: dict = {}
+    out: dict = {"windows": {}}
     try:
         source = choose_source(harness, routes, "rk-probe", "dead/probe.py")
         for label in ("running", "rebuilt"):
             unit = new_unit(harness, label, routes)
+            w0 = harness.restored_at
             try:
                 out[label] = {(key, field): run_attempt(unit, harness, attempt, fork, source)
                               for key, field, attempt, fork in cases()}
             finally:
                 harness.stop()
+            out["windows"][label] = (w0 - 1, time.time() + 1)
     finally:
         harness.stop()
     out["source"] = source
     return out
 
 
-def judge(key: str, field: str | None, run: dict, reb: dict) -> None:
+def judge(key: str, field: str | None, run: dict, reb: dict, wr, wb) -> None:
     status, template = CALL_TABLE[key]
     case = key if field is None else f"{key} (quoted {field})"
     assert run["error"] is None, f"{case}: running unit: {run['error']}"
@@ -628,9 +631,12 @@ def judge(key: str, field: str | None, run: dict, reb: dict) -> None:
         (case, [a[:3] for a in run["answers"]], [a[:3] for a in reb["answers"]])
     attempt = ATTEMPTS_DATA.ATTEMPTS[key] if field is None else ATTEMPTS_DATA.QUOTED[(key, field)]
     fixed = {k: bind(v, run["env"]) for k, v in attempt["fixed"].items()}
-    # 2. every answer, earlier steps included, the same status and bytes on both units
+    # 2. every answer the same status on both units; the final body byte for byte, every earlier one
+    # under the clock rule
+    last = len(run["answers"]) - 1
     for (i, name, s_run, b_run), (_, _, s_reb, b_reb) in zip(run["answers"], reb["answers"]):
-        assert (s_run, b_run) == (s_reb, b_reb), \
+        same = b_run == b_reb if i == last else agree(b_run, b_reb, wr, wb)
+        assert s_run == s_reb and same, \
             f"{case}: step {i} ({name}): running {s_run} {message(b_run)!r} vs rebuilt {s_reb} {message(b_reb)!r}"
     # 1. the final answer meets the key
     _, name, s_run, b_run = run["answers"][-1]
@@ -649,10 +655,11 @@ def judge(key: str, field: str | None, run: dict, reb: dict) -> None:
 @pytest.mark.parametrize("key", CALL_KEYS)
 def test_every_refusal_differential(recorded, key):
     run, reb = recorded["running"], recorded["rebuilt"]
-    judge(key, None, run[(key, None)], reb[(key, None)])
+    wr, wb = recorded["windows"]["running"], recorded["windows"]["rebuilt"]
+    judge(key, None, run[(key, None)], reb[(key, None)], wr, wb)
     for (k, field) in ATTEMPTS_DATA.QUOTED:
         if k == key:
-            judge(key, field, run[(key, field)], reb[(key, field)])
+            judge(key, field, run[(key, field)], reb[(key, field)], wr, wb)
     if key == "SHIP_DEAD_END":
         for label in ("running", "rebuilt"):
             sent = recorded[label][(key, None)]["after_clear"]
