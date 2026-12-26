@@ -763,7 +763,7 @@ import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WRONG, CFG, STAMP = {wrong!r}, {cfg!r}, {stamp!r}
+WRONG, CFG, STAMP, NOSTRUCT = {wrong!r}, {cfg!r}, {stamp!r}, {nostruct!r}
 with open({starts!r}, 'a') as f:
     f.write(ROOT + '\\n')
 
@@ -792,7 +792,7 @@ class Handler(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get('Content-Length') or 0))
         path = self.path
         if path in ('/stats', '/stats/structure'):
-            metrics = {{'git_sha': git_sha()}}
+            metrics = {{}} if NOSTRUCT and path == '/stats/structure' else {{'git_sha': git_sha()}}
             if STAMP and path == '/stats':
                 metrics['served_at'] = time.time()
             doc = {{'unit': 'mu-spec', 'computed_at': time.time(), 'metrics': metrics}}
@@ -817,9 +817,9 @@ ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
 """
 
 
-def _judge_fake(tmp_path, name, head, starts, wrong=False, cfg=False, stamp=False):
+def _judge_fake(tmp_path, name, head, starts, wrong=False, cfg=False, stamp=False, nostruct=False):
     """A fake install whose mu_spec/main.py runs _JUDGE_FAKE; it holds no mu_spec/__main__.py."""
-    program = _JUDGE_FAKE.format(wrong=wrong, cfg=cfg, stamp=stamp, starts=str(starts))
+    program = _JUDGE_FAKE.format(wrong=wrong, cfg=cfg, stamp=stamp, nostruct=nostruct, starts=str(starts))
     root = _fake_install(tmp_path / "fakes" / name, program)
     (root / ".git").mkdir()
     (root / ".git" / "HEAD").write_bytes(head.encode() + b"\n")
@@ -854,6 +854,8 @@ def test_judge_masks_with_fakes(tmp_path):
     Bwrong = _judge_fake(tmp_path, "Bwrong", "b" * 40, starts, wrong=True)
     Bcfg = _judge_fake(tmp_path, "Bcfg", "b" * 40, starts, cfg=True)
     Bstamp = _judge_fake(tmp_path, "Bstamp", "b" * 40, starts, stamp=True)
+    Anostruct = _judge_fake(tmp_path, "Anostruct", "a" * 40, starts, nostruct=True)
+    Bnostruct = _judge_fake(tmp_path, "Bnostruct", "b" * 40, starts, nostruct=True)
 
     def cmd(r):
         return UnitCommand("u", str(r))
@@ -897,6 +899,13 @@ def test_judge_masks_with_fakes(tmp_path):
     v = judge_variant("hhhhhh", cmd(A), cmd(Bstamp), *rest)
     assert v.calls[13].body_match is False, v
     assert v.passed is False, v
+
+    # The install commit is read from /stats (call 13) only: /stats/structure carries no git_sha here.
+    v = judge_variant("hhhhmh", cmd(Anostruct), cmd(Bnostruct), *rest)
+    assert v.install_values_checked is True, v
+    assert v.install_values_ok is True, v
+    assert all(c.status_match and c.body_match for c in v.calls), v
+    assert v.passed is True, v
 
     # The floor refuses with a launcher given; the launcher rule refuses with the floor met.
     launcher = PassThrough()
