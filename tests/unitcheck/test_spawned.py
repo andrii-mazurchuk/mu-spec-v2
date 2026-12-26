@@ -1,7 +1,7 @@
 """unitcheck.spawned: the interposer carried into every spawn-route child (worker and POSIX resource tracker).
 
-test_spawned_child_interposed launches a scratch mu_spec through the shared launch, whose /go starts a
-spawn-context child; test_wrapper_shape calls cover in this process over a stubbed get_command_line;
+test_spawned_child_interposed launches a scratch install's start module mu_spec.main through the shared
+launch, whose /go starts a spawn-context child; test_wrapper_shape calls cover in this process over a stubbed get_command_line;
 test_tracker_cover calls it over both stubbed starters, then in a child interpreter under install
 with a scratch control listener read here.
 The modules under test are imported inside each test, so while they are absent only these tests fail.
@@ -24,12 +24,14 @@ WAIT = 60.0
 
 R1 = b'{"kind":"probe","n":1}\n'
 
-# The child: a lookup and a connect, each exception class name recorded, then one record to the log.
-CHILD = r'''
-import json, socket
+# The unit's start module mu_spec.main. work, module-level so the spawn child finds it, makes a lookup and
+# a connect, each exception class name recorded, then appends one record to the log. The program, run as
+# __main__: /health on its injected host and port; /go starts the child, joins it and writes out.json.
+MAIN = r'''
+import json, multiprocessing, os, socket
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-LOG = %r
-CAUGHT = %r
+HOST, PORT, OUT, LOG, CAUGHT = %r, %r, %r, %r, %r
 
 
 def work():
@@ -46,16 +48,6 @@ def work():
         json.dump(caught, f)
     with open(LOG, "ab") as f:
         f.write(b'{"kind":"probe","n":1}\n')
-'''
-
-# The unit: /health on its injected host and port; /go starts the child, joins it and writes out.json.
-MAIN = r'''
-import json, multiprocessing, os
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-from mu_spec.child import CAUGHT, work
-
-HOST, PORT, OUT = %r, %r, %r
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -95,8 +87,9 @@ def scratch_install(base, log):
     package = base / "install" / "mu_spec"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
-    (package / "child.py").write_text(CHILD % (str(log), str(base / "caught.json")))
-    (package / "__main__.py").write_text(MAIN % (ENV_NAMES["host"], ENV_NAMES["port"], str(base / "out.json")))
+    # No mu_spec/__main__.py: the launch runs mu_spec.main as __main__.
+    (package / "main.py").write_text(MAIN % (ENV_NAMES["host"], ENV_NAMES["port"], str(base / "out.json"),
+                                             str(log), str(base / "caught.json")))
     return package.parent
 
 
