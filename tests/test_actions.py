@@ -1,4 +1,4 @@
-"""mu_spec.actions: the eight person-only action handlers and the one action dispatch (T-747..T-751).
+"""mu_spec.actions: the eight person-only action handlers and the one action dispatch (T-865..T-869).
 
 bind_actions takes exactly the ACTIONS names and match_action reads an action route as (name,
 project); no tool module reaches the actions module and the start never reads runtime.ship; the
@@ -44,9 +44,6 @@ NO_PROPOSAL = {"status": "none", "proposal": {}, "note": "", "last_rejection": N
 NOT_WAITING = (400, {"error": "no proposal is waiting for ratification"})
 UNKNOWN = {"error": "unknown project 'nope'"}
 UNSOUND_TEXT = "graph is unsound -- it contains orphaned entries"
-NO_MODULES_TEXT = ("no modules are declared, so there is nothing to cut. A work unit is a set of files and the "
-                   "entries they implement; with no module map every entry is unimplemented and no unit has "
-                   "anything to write")
 
 
 class FakeFacts:
@@ -427,15 +424,21 @@ def test_check_orders(tmp_path, monkeypatch):
 
 def test_labels_and_cut_refusals(tmp_path, monkeypatch):
     from mu_spec.actions import action_handlers, bind_actions, handle_action
-    from mu_spec.refusals import refuse
+    from mu_spec.refusals import Refused, refuse
+
+    raised = []
 
     def take_cut(state, at, note):
-        if state.name == "u":
-            refuse("CUT_UNSOUND", extra={"project": "u", "cut": False, "reason": None,
-                                         "gates": copy.deepcopy(UNSOUND)})
-        if state.name == "m":
-            refuse("CUT_NO_MODULES", extra={"project": "m", "cut": False, "reason": None,
-                                            "unimplemented": list(SPEC_IDS)})
+        try:
+            if state.name == "u":
+                refuse("CUT_UNSOUND", extra={"project": "u", "cut": False, "reason": None,
+                                             "gates": copy.deepcopy(UNSOUND)})
+            if state.name == "m":
+                refuse("CUT_NO_MODULES", extra={"project": "m", "cut": False, "reason": None,
+                                                "unimplemented": list(SPEC_IDS)})
+        except Refused as r:
+            raised.append(r)
+            raise
         raise AssertionError(f"take_cut pressed for {state.name!r}")
 
     facts = FakeFacts(cut=take_cut)
@@ -511,7 +514,8 @@ def test_labels_and_cut_refusals(tmp_path, monkeypatch):
     assert status == 409, body
     assert body["project"] == "m"
     assert body["cut"] is False
-    assert body["reason"] == NO_MODULES_TEXT
+    assert raised and raised[-1].refusal.name == "CUT_NO_MODULES", raised
+    assert body["reason"] == raised[-1].message
     assert body["unimplemented"] == list(SPEC_IDS)
     assert "gates" not in body
     assert "error" not in body
