@@ -139,7 +139,8 @@ def test_spawned_child_interposed(tmp_path):
 
         attempts = it.control.attempts()
         spawns = [a for a in attempts if a.process == 0 and a.op == "spawn"]
-        assert [a.child for a in spawns] == [1], (attempts, seen)
+        # On POSIX the resource tracker's start is a second process-0 spawn (child TRACKER_PROCESS).
+        assert [a.child for a in spawns].count(1) == 1, (attempts, seen)
         child = [a for a in attempts if a.process == 1]
         assert [a for a in child if a.op == "lookup" and a.name == "nope.invalid"], (attempts, seen)
         assert [a for a in child if a.op == "connect" and a.asked == ("10.0.0.1", 80)], (attempts, seen)
