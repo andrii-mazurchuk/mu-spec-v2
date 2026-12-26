@@ -1,6 +1,6 @@
-"""The browser check passes on the rebuilt page over the acceptance copy (T-492).
+"""The browser check passes on the acceptance copy through the shared launch (T-879).
 
-The pytest wrapper of dashcheck.browser (S-516): it takes S-519's acceptance_inputs, builds the
+The pytest wrapper of dashcheck.browser (S-822): it takes S-519's acceptance_inputs, builds the
 shared interposed launch's Launcher as every check's wrapper does, runs run() and requires a pass,
 writing the timings table and the colour fault lines out as the report file. Outside
 tests/acceptance/inprocess: it launches units and imports no mu_spec module itself. Every start is
@@ -98,6 +98,8 @@ def acceptance_inputs(request):
 def test_browser_check_passes(request, tmp_path, monkeypatch):
     # The modules under test first, so while they are absent this test fails for that reason and not
     # for an acceptance input the environment lacks.
+    from playwright.sync_api import sync_playwright
+
     from dashcheck import browser
     from dashcheck.browser import (
         DECLARED_FALLBACKS,
@@ -117,12 +119,10 @@ def test_browser_check_passes(request, tmp_path, monkeypatch):
         run,
         today_values,
     )
-    from playwright.sync_api import sync_playwright
-    from startcheck.ownenv import own_env
-    from unitcheck.session import open_session
-
     from startcheck import runner
+    from startcheck.ownenv import own_env
     from startcheck.runner import UnitCommand, restore, start, stop
+    from unitcheck.session import open_session
 
     # S-519's session fixture, looked up in the test; its helpers are taken from the conftest module
     # pytest loaded, the one that defines the fixture's own AcceptanceInputs.
