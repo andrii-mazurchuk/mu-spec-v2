@@ -1,6 +1,8 @@
-"""unitcheck.independence: the independence check, check_history over scripted rebuilt units (T-315).
+"""unitcheck.independence: the independence check, check_history over scripted rebuilt units (T-887).
 
-Each scripted unit's listener is a ThreadingHTTPServer on the injected host and port; it keeps
+Each scripted unit is an install holding an empty mu_spec/__init__.py and its program in the start module
+mu_spec/main.py under if __name__ == '__main__', with no mu_spec/__main__.py: the launch runs mu_spec.main
+as __main__, so a __main__-only install would exit before listening. Its listener is a ThreadingHTTPServer on the injected host and port; it keeps
 <store root>/<p>/record.json per project and notes every request it answers. One check session serves
 every check_history here; unit_run, as the independence module calls it, is wrapped by a recorder that
 passes every call through unchanged and keeps each returned UnitRun. The modules under test are imported
@@ -164,7 +166,8 @@ def script():
 
 
 def unit(base, name, mode, write, emit):
-    """A scratch install of UNIT_MAIN under base/name, its UnitCommand and its request log."""
+    """A scratch install of UNIT_MAIN under base/name as its start module mu_spec.main, its UnitCommand
+    and its request log."""
     from shipcheck.standin import GITHUB_HOST
 
     from mu_spec.outside import ENV_NAMES
@@ -176,7 +179,8 @@ def unit(base, name, mode, write, emit):
     package = base / name / "mu_spec"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
-    (package / "__main__.py").write_text(UNIT_MAIN % (config,))
+    (package / "main.py").write_text(UNIT_MAIN % (config,))
+    assert not (package / "__main__.py").exists()
     return UnitCommand(label="rebuilt", install_root=str(package.parent)), requests
 
 
