@@ -1,4 +1,4 @@
-"""mu_spec.dash.dispatch: Dispatcher, the one writer of Published (S-613).
+"""mu_spec.dash.dispatch: Dispatcher, the one writer of Published (S-814).
 
 T-678 pins that a project created empty is published, then listed, before its creation answers and
 is never built, that an inbox append racing the creation leaves it marked, and that a fork is listed
@@ -9,7 +9,9 @@ build, the inbox and a None marker mark every project, a lost worker is restarte
 and progress view are handed on. T-679 pins that learn is called once per snapshot with no identity,
 after it and outside the dispatcher's lock, never with a cached identity, that a raising learn is
 kept in failures, and that the learned login rebuilds every project; the creation's calls are judged
-on its own thread, apart from the build thread's rebuilds. Modules under test are imported
+on its own thread, apart from the build thread's rebuilds. T-881 pins the two build tiers: a
+one-project mark jumps the start-up backlog, builds alternate urgent first, and a store-wide mark
+leaves an urgent project in place. Modules under test are imported
 inside the test, so a module not yet written fails only the tests that need it.
 """
 
@@ -218,10 +220,9 @@ def runtime_over_p(tmp_path, monkeypatch):
     """A runtime over a temporary store holding "p", whose observer is a real Stamps."""
     from mu_spec.codec import ProjectRecord
     from mu_spec.dash.stamps import Stamps
+    from mu_spec.outside import ENV_NAMES, load_config
     from mu_spec.registry import build_runtime
     from mu_spec.store import Store
-
-    from mu_spec.outside import ENV_NAMES, load_config
 
     D = tmp_path / "state"
     cwd = tmp_path / "cwd"
@@ -624,3 +625,47 @@ def test_learn_identity(tmp_path, monkeypatch):
     assert sorted(s.project for s in after) == ["p", "q"]
     assert all(s.identity == octo for s in after)
     assert len(calls) == 2
+
+
+def test_build_tiers():
+    from mu_spec.dash.dispatch import Dispatcher
+    from mu_spec.dash.stamps import INBOX_KEY, project_key
+    from mu_spec.ship.runs import RunRegistry
+
+    clock = FixedClock(START)
+    names = ["a", "b", "c", "d", "e", "f"]
+
+    def fresh():
+        """A started dispatcher whose every build is held on one shared event until it is set."""
+        go = threading.Event()
+        worker = FakeWorker()
+        worker.holds = dict.fromkeys(names, go)
+        d = Dispatcher(stamps_of(*names), RunRegistry(clock).marked_view, FakeMarker(), list(names), CONFIG,
+                       clock, lambda: None, worker=Factory(worker))
+        d.start([])
+        return d, worker, go
+
+    def waits(worker: FakeWorker, n: int) -> None:
+        assert within(lambda: len(worker.built) == n), worker.built
+
+    # 1. one-project marks jump the start-up backlog; builds alternate, urgent first
+    d, worker, go = fresh()
+    waits(worker, 1)
+    assert worker.built == ["a"]
+    d.changed(project_key("e"))
+    d.changed(project_key("f"))
+    go.set()
+    waits(worker, 6)
+    assert worker.built == ["a", "e", "b", "f", "c", "d"]
+
+    # 2. a store-wide mark leaves e urgent and puts a, held in build, at the backlog tail
+    d, worker, go = fresh()
+    waits(worker, 1)
+    assert worker.built == ["a"]
+    d.changed(project_key("e"))
+    d.changed(INBOX_KEY)
+    go.set()
+    waits(worker, 7)
+    assert worker.built == ["a", "e", "b", "c", "d", "f", "a"]
+    time.sleep(1.0)
+    assert worker.built == ["a", "e", "b", "c", "d", "f", "a"]
