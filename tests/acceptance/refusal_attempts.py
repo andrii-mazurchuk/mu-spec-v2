@@ -1,4 +1,4 @@
-"""The attempt the call-key differential makes for each CALL_KEYS refusal (T-759, T-512).
+"""The attempt the call-key differential makes for each CALL_KEYS refusal (T-789, T-856).
 
 A data module: it imports nothing. ATTEMPTS maps each CALL_KEYS member to its attempt, and QUOTED
 maps (key, field) to the same attempt with the caller-supplied value of that field replaced by Q,
@@ -20,6 +20,8 @@ An attempt is a dict:
   value, in document order, of this step's answer it binds ((key, prefix) for the first string value
   starting with prefix).
 - 'fixed': the template fields the attempt fixes, each a value or a '$name'.
+A request's id is taken under 'message_id'; an entry's 'supersedes' is one identifier string, never
+a list.
 A string '$name' (whole) is replaced by the value bound to name, keeping its type; an argument whose
 whole value is a name bound to None is left out. Inside a longer string each '$name' is replaced by
 the bound text. Bound before the steps: F (the fork's name, or the attempt's own name 'rk-<i>'), P
@@ -63,7 +65,7 @@ _UNSOUND = (  # a superseded behaviour entry others still derive from strands th
     _fork_issue("$XB"),
     ("submit_amendment", {"project": "$F", "in_response_to": "$iid", "slice": "$XBS",
                           "entries": [{"layer": "B", "title": "rk unsound", "derives_from": "$XBP",
-                                       "supersedes": ["$XB"]}]}),
+                                       "supersedes": "$XB"}]}),
 )
 _SHIPPABLE = (
     ("declare_module", {"project": "$F", "path": "rk/m.py", "implements": ["$S0"]}),
@@ -98,24 +100,26 @@ ATTEMPTS: dict[str, dict] = {
     "INVALID_JSON": _a([("http", {"method": "POST", "path": "/inbox", "body": "{"})], source=_OFF),
     "BODY_NOT_OBJECT": _a([("http", {"method": "POST", "path": "/inbox", "body": "[]"})], source=_OFF),
     "UNKNOWN_TOOL": _a([("http", {"method": "GET", "path": "/rk-no-such-route", "body": None})], source=_OFF),
-    "METHOD_NOT_ALLOWED": _a([("http", {"method": "PUT", "path": "/inbox", "body": None})], source=_OFF),
+    # POST /health: routed for GET only (PUT, never served, answers 501)
+    "METHOD_NOT_ALLOWED": _a([("http", {"method": "POST", "path": "/health", "body": None})], source=_OFF),
     # post_request
     "REQUEST_TYPE_BAD": _a([("post_request", {"type": "zz", "title": "rk"})], source=_OFF),
     "REQUEST_TITLE_REQUIRED": _a([("post_request", {"type": "initiate", "project": "$F"})], source=_OFF),
     "REQUEST_PROJECT_NOT_STRING": _a([("post_request", {"type": "initiate", "title": "rk", "project": 1})],
                                      source=_OFF),
-    "REQUEST_PROJECT_REQUIRED": _a([("post_request", {"type": "initiate", "title": "rk"})], source=_OFF),
+    # a type that creates no project ('initiate' is admitted without one)
+    "REQUEST_PROJECT_REQUIRED": _a([("post_request", {"type": "feature", "title": "rk"})], source=_OFF),
     "REQUEST_TARGETS_BAD": _a([("post_request", {"type": "feature", "title": "rk", "project": "$F",
                                                  "targets": "x"})]),
     # get_request, resolve_request (UNKNOWN_MESSAGE by create_project, whose citation travels in the body)
     "UNKNOWN_MESSAGE": _a([("create_project", {"project": "$F", "in_response_to": "msg-999999"})],
                           {"mid": "msg-999999"}, _OFF),
     "RESOLUTION_STATUS_BAD": _a([
-        ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
+        ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("message_id", "msg-")}),
         ("resolve_request", {"mid": "$m", "status": "zz"}),
     ], source=_OFF),
     "MESSAGE_CLOSED": _a([
-        ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
+        ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("message_id", "msg-")}),
         ("resolve_request", {"mid": "$m", "status": "rejected", "note": "rk"}),
         ("resolve_request", {"mid": "$m", "status": "accepted"}),
     ], {"mid": "$m", "status": "rejected"}, _OFF),
@@ -123,15 +127,15 @@ ATTEMPTS: dict[str, dict] = {
     "PROJECT_REQUIRED": _a([("create_project", {"in_response_to": "msg-1"})], source=_OFF),
     "CITATION_REQUIRED": _a([("create_project", {"project": "$F"})], source=_OFF),
     "MESSAGE_NOT_INITIATE": _a([
-        ("post_request", {"type": "question", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
+        ("post_request", {"type": "question", "title": "rk", "project": "$F"}, {"m": ("message_id", "msg-")}),
         ("create_project", {"project": "$F-new", "in_response_to": "$m"}),
     ], {"mid": "$m"}),
     "PROJECT_EXISTS": _a([
-        ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
+        ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("message_id", "msg-")}),
         ("create_project", {"project": "$F", "in_response_to": "$m"}),
     ]),
     "FORK_NAME_BAD": _a([
-        ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
+        ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("message_id", "msg-")}),
         ("fork_project", {"project": "$P", "name": "rk bad", "in_response_to": "$m"}),
     ], {"name": "rk bad"}, _OFF),
     # submit_amendment
@@ -146,7 +150,7 @@ ATTEMPTS: dict[str, dict] = {
                         {"iid": "iss-99999"}),
     "ISSUE_OTHER_PROJECT": _a([
         _fork_issue("$S0"),
-        ("post_request", {"type": "initiate", "title": "rk", "project": "$F-b"}, {"m": ("id", "msg-")}),
+        ("post_request", {"type": "initiate", "title": "rk", "project": "$F-b"}, {"m": ("message_id", "msg-")}),
         ("fork_project", {"project": "$P", "name": "$F-b", "in_response_to": "$m"}),
         ("submit_amendment", {"project": "$F-b", "in_response_to": "$iid", "entries": [E_S], "slice": "$SL"}),
     ], {"iid": "$iid"}),
@@ -170,10 +174,10 @@ ATTEMPTS: dict[str, dict] = {
                                    {"text": "#5", "n": "5", "count": "1", "last": "0"}),
     "PLACEHOLDER_SELF": _a([_amend([{**E_I, "depends_on": ["#0"]}])], {"text": "#0"}),
     "DEPENDS_ID_BAD": _a([_amend([{**E_I, "depends_on": ["zz"]}])], {"detail": "malformed identifier: 'zz'"}),
-    "SUPERSEDES_ID_BAD": _a([_amend([{**E_I, "supersedes": ["zz"]}])], {"detail": "malformed identifier: 'zz'"}),
+    "SUPERSEDES_ID_BAD": _a([_amend([{**E_I, "supersedes": "zz"}])], {"detail": "malformed identifier: 'zz'"}),
     "PRESERVES_WITHOUT_SUPERSEDES": _a([_amend([{**E_I, "preserves_interface": True}])], {"i": "0"}),
     "MIXED_LAYERS": _a([_amend([E_I, {"layer": "A", "title": "rk", "derives_from": ["$B0"]}])]),
-    "REPLACEMENT_UNASSIGNED": _a([_amend([{"layer": "$ML", "title": "rk", "supersedes": ["$M"]}])],
+    "REPLACEMENT_UNASSIGNED": _a([_amend([{"layer": "$ML", "title": "rk", "supersedes": "$M"}])],
                                  {"superseded": "$M"}),
     "TEST_TAKES_NO_SLICE": _a([_amend([{"layer": "T", "title": "rk", "derives_from": ["$S0"]}], slice="$SL")]),
     "FIX_ABOVE_TARGET": _a([
@@ -185,11 +189,11 @@ ATTEMPTS: dict[str, dict] = {
         ("submit_amendment", {"project": "$F", "in_response_to": "$iid", "entries": [E_S], "slice": "$SL"}),
     ], {"iid": "$iid", "target": "$B0"}),
     "MESSAGE_CREATES_NOTHING": _a([
-        ("post_request", {"type": "comment", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
+        ("post_request", {"type": "comment", "title": "rk", "project": "$F"}, {"m": ("message_id", "msg-")}),
         ("submit_amendment", {"project": "$F", "in_response_to": "$m", "entries": [E_I]}),
     ]),
     "MESSAGE_ORIGIN_DEPTH": _a([
-        ("post_request", {"type": "verification", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
+        ("post_request", {"type": "verification", "title": "rk", "project": "$F"}, {"m": ("message_id", "msg-")}),
         ("submit_amendment", {"project": "$F", "in_response_to": "$m", "entries": [E_I]}),
     ]),
     "AMENDMENT_BROKEN_EDGE": _a([
@@ -319,7 +323,7 @@ ATTEMPTS: dict[str, dict] = {
         _fork_issue("$CYC_B"),
         ("submit_amendment", {"project": "$F", "in_response_to": "$iid", "slice": "$CYC_S",
                               "entries": [{"layer": "S", "title": "rk cycle", "derives_from": "$CYC_BP",
-                                           "depends_on": ["$CYC_A"], "supersedes": ["$CYC_B"],
+                                           "depends_on": ["$CYC_A"], "supersedes": "$CYC_B",
                                            "preserves_interface": True}]},
          {"B2": ("created", "S-")}),
         ("declare_module", {"project": "$F", "path": "rk/a.py", "implements": ["$CYC_A"]}),
@@ -330,7 +334,7 @@ ATTEMPTS: dict[str, dict] = {
     ]),
     # person-only actions
     "CUT_NO_MODULES": _a([
-        ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("id", "msg-")}),
+        ("post_request", {"type": "initiate", "title": "rk", "project": "$F"}, {"m": ("message_id", "msg-")}),
         ("create_project", {"project": "$F", "in_response_to": "$m"}),
         ("cut_units", {"project": "$F"}),
     ], source=_OFF),
