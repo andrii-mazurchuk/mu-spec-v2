@@ -235,4 +235,5 @@ class Prompts:
             data = path.read_bytes()
         except OSError:
             return None
-        return data.decode("utf-8")
+        # read_text(encoding='utf-8')'s universal newlines: CR LF, then a lone CR, become LF
+        return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
