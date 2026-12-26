@@ -1,18 +1,17 @@
-"""submit_amendment dry runs carry would_ship as the running unit's preview does (T-837).
+"""submit_amendment dry runs carry would_ship as the running unit's preview does (T-889).
 
-A differential test: neither unit is imported by this process. The harness is that of
-test_corrupt_store_refusals_differential, imported from tests/acceptance/test_refusal_catalogue.py: the
-inputs from S-655's acceptance_inputs fixture; each unit started alone by S-692's start through the
-shared launch, the same healthy variant and the build G on both, over its own copy restored from the
-staged store; tools at the method and path GET /tools lists, person-only actions at the route the
-dashboard's route table declares (rollback_tickets at the running unit's declared route); the GitHub
-stand-in a fresh instance per unit run, answering both units alike for 'o/r' and recording every
-request. The whole sequence runs on the running unit, then, the copy restored, on the rebuilt unit;
-every answer is compared call for call under the clock rule of test_replayed_store_equals_running_unit.
-Each fork is seeded with an intent amendment citing its own initiate request, so no preview citing that
-request originates. Values (the first spec and architecture entries, the cited request) come from each
-unit's own answers; a slice the running unit had to search for is reused on the rebuilt unit. Modules
-under test are imported inside the test, so a module not yet written fails only the tests that need it.
+A differential test: neither unit is imported by this process. The harness is the acceptance convention
+of tests/acceptance/test_refusal_catalogue.py: the inputs from S-782's acceptance_inputs fixture, failing
+and never skipping; each unit started alone by S-692's start through the shared launch, the same healthy
+variant and the build G on both, over its own copy restored from the staged store, stopped on every path;
+tool calls only, at the method and path GET /tools lists; the GitHub stand-in a fresh instance per unit
+run, recording every request. No person-only action is pressed: forks have no Ship log, so the shipped
+state is the acceptance copy's own and the shipped previews run on an acceptance project itself. The
+source P, its spec entry S0, the cited request and every slice a supersession names are chosen on the
+running unit alone and reused on the rebuilt one; then the whole sequence runs on the running unit and,
+the copy restored, on the rebuilt unit, every answer compared call for call under the clock rule of
+test_replayed_store_equals_running_unit. The 'cd-none' fork is seeded with an intent amendment citing its
+own initiate request, so no preview citing that request originates.
 """
 
 import re
@@ -20,16 +19,11 @@ import time
 from pathlib import Path
 
 from tests.acceptance.test_refusal_catalogue import (
-    CALL_TABLE,
-    G,
     Harness,
     Precondition,
     Unit,
-    action_routes,
     conftest_of,
     decode,
-    message,
-    pattern,
     strings,
     take,
     under,
@@ -37,45 +31,40 @@ from tests.acceptance.test_refusal_catalogue import (
 from tests.acceptance.test_replay_identical import text_differs
 
 ACTOR = "contracts-diff"
-PROBE = "cd-probe"
-PROBE_MODULE = "cd/probe.py"
 NONE = "cd-none"
-SHIP = "cd-ship"
-MODULE = "cd/m.py"
-REPO = "o/r"
 SEED = {"entries": [{"layer": "I", "title": "cd seed"}]}
 WOULD_SHIP_FIELDS = ["key", "number", "ship"]  # S-753's, mirrored: this process imports no mu_spec module
 SHIP_KINDS = ("edit", "follow_up")
 S_ID = re.compile(r"^S-\d+$")
 A_ID = re.compile(r"^A-\d+$")
-PER_UNIT_S = 5.0  # the Ship wait's allowance per cut unit, over the paced writes of its issue
+REQUESTS = 10  # how many of P's listed requests the choice tries as the cited one
 
 
 class Recorder(Unit):
-    """A started unit whose answers are kept in order, (label, status, body bytes), and whose actor is
-    this test's wherever a tool declares one."""
+    """A started unit whose answers are kept in order, (tool, status, body bytes), and whose actor is this
+    test's wherever a tool declares one. The tool name is positional-only, so no tool argument (fork_project's
+    'name') can collide with it. Answers are kept only while keep is set."""
 
-    def __init__(self, call, fill, port: int, routes: dict):
-        super().__init__(call, fill, port, routes)
+    def __init__(self, call, fill, port: int):
+        super().__init__(call, fill, port, {})
         self.answers: list[tuple[str, int, bytes]] = []
+        self.keep = True
 
-    def send(self, name: str, args: dict, keep: bool = True) -> tuple[int, bytes]:
+    def send(self, name: str, /, args: dict) -> tuple[int, bytes]:
         args = dict(args)
         spec = self.tools.get(name)
         if spec is not None and "actor" in spec.get("input_schema", {}).get("properties", {}):
             args.setdefault("actor", ACTOR)
         status, raw = super().send(name, args)
-        if keep:
+        if self.keep:
             self.answers.append((name, status, raw))
         return status, raw
 
 
-def files_under(d: Path) -> dict[str, bytes]:
-    return {p.relative_to(d).as_posix(): p.read_bytes() for p in sorted(d.rglob("*")) if p.is_file()}
-
-
-def lines_of(data: bytes) -> list[bytes]:
-    return [piece for piece in data.split(b"\n") if piece]
+def started(harness: Harness, label: str) -> Recorder:
+    unit = harness.start(label)
+    conftest = conftest_of(harness.inputs)
+    return Recorder(conftest.call, conftest.fill, unit.port)
 
 
 def admitted(answer: tuple[int, bytes]) -> bool:
@@ -83,61 +72,27 @@ def admitted(answer: tuple[int, bytes]) -> bool:
     return answer[0] == 200 and isinstance(doc, dict) and doc.get("admitted") is True
 
 
-def first_id(raw: bytes, id_pattern: re.Pattern) -> str | None:
-    return next((s for s in strings(decode(raw)) if id_pattern.match(s)), None)
+def shipping(answer: tuple[int, bytes]) -> bool:
+    """Admitted, with a non-empty would_ship list."""
+    doc = decode(answer[1])
+    return admitted(answer) and isinstance(doc.get("would_ship"), list) and bool(doc["would_ship"])
 
 
-def started(harness: Harness, label: str, routes) -> Recorder:
-    unit = harness.start(label)
-    conftest = conftest_of(harness.inputs)
-    return Recorder(conftest.call, conftest.fill, unit.port, routes)
+def request_ids(doc: object) -> list[str]:
+    """The 'id' of each item list_requests answers, in listed order (only post_request answers 'message_id')."""
+    items = next((v for v in doc.values() if isinstance(v, list)), []) if isinstance(doc, dict) else []
+    return [i["id"] for i in items if isinstance(i, dict) and isinstance(i.get("id"), str)]
 
 
-def fork(unit: Recorder, source: str, name: str) -> str:
-    """Fork name of source citing a new initiate request, then the seed citing that request, committed;
-    req(F), the request's id."""
-    rid = take(decode(unit.ok("post_request", {"type": "initiate", "title": "contracts diff", "project": name})),
-               ("message_id", "msg-"))
-    unit.ok("fork_project", {"project": source, "name": name, "in_response_to": rid})
-    unit.ok("submit_amendment", {"project": name, "in_response_to": rid, **SEED})
-    return rid
+class Project:
+    """One project F as its own answers give it: E(x), its get_spine slices, and the previews citing req.
+    chosen maps a supersession to the slice the running unit chose for it, filled on the running unit and
+    reused on the rebuilt one."""
 
-
-def choose_source(harness: Harness, routes) -> str:
-    """P: the first acceptance project, in sorted() order, whose fork, after its seed, admits declare_module
-    of PROBE_MODULE implementing its first spec entry followed by the cut, on the running unit over a
-    restored copy per try. The candidates are the acceptance store's project folders, so no unit is started
-    only to list them; a folder that is no project fails its fork and is passed over."""
-    projects = sorted(p.name for p in Path(harness.inputs.pristine_projects).iterdir() if p.is_dir())
-    for candidate in projects:
-        unit = started(harness, "running", routes)
-        try:
-            fork(unit, candidate, PROBE)
-            s0 = first_id(unit.ok("get_spine", {"project": PROBE}), S_ID)
-            if s0 is None:
-                continue
-            unit.ok("declare_module", {"project": PROBE, "path": PROBE_MODULE, "implements": [s0]})
-            unit.ok("cut_units", {"project": PROBE})
-            return candidate
-        except Precondition:
-            continue
-        finally:
-            harness.stop()
-    raise AssertionError(f"no acceptance project's seeded fork admits declare_module of {PROBE_MODULE!r} and a cut")
-
-
-class Fork:
-    """The values one fork's own answers give: S0, A0, E(x), the slices and req(F)."""
-
-    def __init__(self, unit: Recorder, name: str, req: str):
-        self.unit, self.name, self.req = unit, name, req
-        spine_raw = unit.ok("get_spine", {"project": name})
-        spine = decode(spine_raw)
-        self.S0 = first_id(spine_raw, S_ID)
-        self.A0 = first_id(spine_raw, A_ID)
-        if self.S0 is None or self.A0 is None:
-            raise Precondition(f"{name}: get_spine names no spec or no architecture entry")
-        self.slices = list(dict.fromkeys(v for v in under(spine, "slice") if isinstance(v, str)))
+    def __init__(self, unit: Recorder, name: str, req: str, chosen: dict):
+        self.unit, self.name, self.req, self.chosen = unit, name, req, chosen
+        self.spine = decode(unit.ok("get_spine", {"project": name}))
+        self.slices = list(dict.fromkeys(v for v in under(self.spine, "slice") if isinstance(v, str)))
         self._entries: dict[str, dict] = {}
 
     def E(self, x: str) -> dict:
@@ -148,116 +103,111 @@ class Fork:
             self._entries[x] = doc
         return self._entries[x]
 
-    def preview(self, amendment: dict, keep: bool = True) -> tuple[int, bytes]:
-        body = {"project": self.name, "in_response_to": self.req, "dry_run": True, **amendment}
-        return self.unit.send("submit_amendment", body, keep=keep)
+    def preview(self, amendment: dict) -> tuple[int, bytes]:
+        return self.unit.send("submit_amendment",
+                              {"project": self.name, "in_response_to": self.req, "dry_run": True, **amendment})
 
-    def sliced(self, x: str, entry: dict, chosen: dict, key: str) -> tuple[int, bytes]:
-        """The preview of entry superseding x, under x's own slice when E(x) names one; otherwise the first
-        slice the running unit admits (chosen, filled on the running unit and reused on the rebuilt one)."""
-        own = self.E(x).get("slice")
-        if own is not None:
-            return self.preview({"entries": [entry], "slice": own})
-        if key in chosen:
-            return self.preview({"entries": [entry], "slice": chosen[key]})
-        for sl in self.slices:
-            answer = self.preview({"entries": [entry], "slice": sl}, keep=False)
-            if admitted(answer):
-                chosen[key] = sl
-                self.unit.answers.append(("submit_amendment", *answer))
-                return answer
-        raise Precondition(f"{self.name}: no slice admits the preview superseding {x}")
+    def superseding(self, x: str, entry: dict) -> tuple[int, bytes]:
+        """The preview of entry superseding x under Sl: no slice when get_spine names none; the slice chosen
+        before for this supersession; otherwise the first get_spine slice, in first-appearance order, whose
+        dry run is admitted, searched with nothing recorded and its answer then recorded once."""
+        key = (self.name, x, self.req)
+        if not self.slices:
+            self.chosen[key] = None
+        if key in self.chosen:
+            sl = self.chosen[key]
+            return self.preview({"entries": [entry]} if sl is None else {"entries": [entry], "slice": sl})
+        keep, self.unit.keep = self.unit.keep, False
+        try:
+            for sl in self.slices:
+                answer = self.preview({"entries": [entry], "slice": sl})
+                if admitted(answer):
+                    self.chosen[key] = sl
+                    break
+            else:
+                raise Precondition(f"{self.name}: no get_spine slice admits the preview superseding {x}")
+        finally:
+            self.unit.keep = keep
+        if keep:
+            self.unit.answers.append(("submit_amendment", *answer))
+        return answer
 
-    @staticmethod
-    def b() -> dict:
-        return {"entries": [{"layer": "I", "title": "contracts untouched"}]}
+    def a(self, s0: str) -> tuple[int, bytes]:
+        e = self.E(s0)
+        return self.superseding(s0, {"layer": "S", "title": e["title"] + " (moved)", "derives_from": e["derives_from"],
+                                     "body": "A changed contract for this unit.", "supersedes": s0})
 
-    def a(self, chosen: dict) -> tuple[int, bytes]:
-        e = self.E(self.S0)
-        entry = {"layer": "S", "title": e["title"] + " (moved)", "derives_from": e["derives_from"],
-                 "body": "A changed contract for this unit.", "supersedes": self.S0}
-        return self.sliced(self.S0, entry, chosen, f"{self.name}:a")
+    def b(self) -> tuple[int, bytes]:
+        return self.preview({"entries": [{"layer": "I", "title": "contracts untouched"}]})
 
-    def c(self, chosen: dict) -> tuple[int, bytes]:
-        derives = self.E(self.A0).get("derives_from")
-        if not isinstance(derives, list) or not derives:
-            raise Precondition(f"{self.name}: {self.A0} derives from nothing")
-        b0 = derives[0]
-        entry = {"layer": "B", "title": "contracts unsound", "derives_from": self.E(b0)["derives_from"],
-                 "supersedes": b0}
-        return self.sliced(b0, entry, chosen, f"{self.name}:c")
+    def c(self) -> tuple[int, bytes]:
+        a0 = next((s for s in strings(self.spine) if A_ID.match(s)), None)
+        if a0 is None:
+            raise Precondition(f"{self.name}: get_spine names no architecture entry")
+        parents = self.E(a0).get("derives_from")
+        if not isinstance(parents, list) or not parents:
+            raise Precondition(f"{self.name}: {a0} derives from nothing")
+        b0 = parents[0]
+        return self.superseding(b0, {"layer": "B", "title": "contracts unsound",
+                                     "derives_from": self.E(b0)["derives_from"], "supersedes": b0})
 
 
-def run_unit(harness: Harness, label: str, routes, root: Path, source: str, chosen: dict) -> dict:
-    from startcheck.runner import STORE
+def choose(harness: Harness, chosen: dict) -> tuple[str, str, str]:
+    """(P, S0, req), with Sl left in chosen: over the acceptance projects in sorted() order, each live unit of
+    get_units(P) carrying a spec entry (S0 its first), each of the first REQUESTS ids P's list_requests items
+    carry as req, the first whose preview (a) answers 200, admitted, with a non-empty would_ship; on the
+    running unit alone, nothing recorded."""
+    unit = started(harness, "running")
+    unit.keep = False
+    tried: dict[str, str] = {}  # per project, what was tried, for the failure
+    try:
+        for p in unit.projects():
+            units = decode(unit.ok("get_units", {"project": p}))
+            live = units.get("live") if isinstance(units, dict) else None
+            members = live.get("units") if isinstance(live, dict) else None
+            members = members if isinstance(members, list) else []
+            requests = request_ids(decode(unit.ok("list_requests", {"project": p})))[:REQUESTS]
+            spec_units = 0
+            project = Project(unit, p, "", chosen)
+            for member in members:
+                s0 = next((e for e in member.get("entries", []) if isinstance(e, str) and S_ID.match(e)), None)
+                if s0 is None:
+                    continue
+                spec_units += 1
+                for req in requests:
+                    project.req = req
+                    try:
+                        answer = project.a(s0)
+                    except Precondition:
+                        continue
+                    if shipping(answer):
+                        return p, s0, req
+                    chosen.pop((p, s0, req), None)
+            tried[p] = f"{len(members)} live unit(s), {spec_units} with a spec entry, {len(requests)} request(s)"
+    finally:
+        harness.stop()
+    raise AssertionError("precondition: no acceptance project, live unit, request and slice give an admitted (a) "
+                         f"with a non-empty would_ship on the running unit; tried {tried!r}")
 
-    PL = root / STORE / "projects"
+
+def run_unit(harness: Harness, label: str, source: str, s0: str, req: str, chosen: dict) -> dict:
     out: dict = {}
-    unit = started(harness, label, routes)
+    unit = started(harness, label)
     w0 = harness.restored_at
     try:
-        # 1. a fork with no Ship log
-        none = Fork(unit, NONE, fork(unit, source, NONE))
-        out["none_b"] = none.preview(none.b())
-        out["none_c"] = none.c(chosen)
-
-        # 2. a fork with a shipped unit
-        ship = Fork(unit, SHIP, fork(unit, source, SHIP))
-        unit.ok("declare_module", {"project": SHIP, "path": MODULE, "implements": [ship.S0]})
-        cut = decode(unit.ok("cut_units", {"project": SHIP}))
-        units = cut.get("units") if isinstance(cut, dict) else None
-        # the running unit paces every GitHub write by a second (mu_spec/github.py DEFAULT_PACE), so a press
-        # or a rollback over a large cut runs for minutes: the wait's bound grows with the cut
-        within = 60.0 + PER_UNIT_S * (len(units) if isinstance(units, list) else 0)
-        plain = set(files_under(PL / NONE))
-        new = [rel for rel in files_under(PL / SHIP) if rel not in plain]
-        if len(new) != 1:
-            raise Precondition(f"{SHIP}: the cut left {new!r} beside the plain fork's files")
-        cut_log = new[0]
-        unit.ok("set_repo", {"project": SHIP, "repo": REPO})
-        unit.ok("emit_tickets", {"project": SHIP, "build": G})
-
-        def wait(count: int, only: str | None = None) -> str:
-            deadline = time.monotonic() + within
-            while time.monotonic() < deadline:
-                for rel, data in files_under(PL / SHIP).items():
-                    if rel in plain or rel == cut_log or (only is not None and rel != only):
-                        continue
-                    if data.endswith(b"\n") and len(lines_of(data)) == count:
-                        return rel
-                time.sleep(0.2)
-            seen = {rel: len(lines_of(data)) for rel, data in files_under(PL / SHIP).items() if rel not in plain}
-            raise Precondition(f"{SHIP}: no Ship log with {count} line(s) appeared within {within:.0f} s"
-                               + (f" at {only}" if only else "")
-                               + f"; new files and their lines {seen!r}, {len(harness.standin.log())} stand-in"
-                               f" request(s), the last answers {[a[:2] for a in unit.answers[-3:]]!r}")
-
-        emitted = wait(1)
+        rid = take(decode(unit.ok("post_request", {"type": "initiate", "title": "contracts diff", "project": NONE})),
+                   ("message_id", "msg-"))
+        unit.ok("fork_project", {"project": source, "name": NONE, "in_response_to": rid})
+        unit.ok("submit_amendment", {"project": NONE, "in_response_to": rid, **SEED})
+        none = Project(unit, NONE, rid, chosen)
+        out["none_b"] = none.b()
+        out["none_c"] = none.c()
         n0 = len(harness.standin.log())
-        out["ship_a"] = ship.a(chosen)
-        out["ship_b"] = ship.preview(ship.b())
-        out["ship_c"] = ship.c(chosen)
-        n1 = len(harness.standin.log())
-
-        # 3. a rollback, then (a) again
-        running = pattern(CALL_TABLE["EMISSION_RUNNING"][1], {"project": SHIP})
-        for _ in range(20):
-            status, raw = unit.send("rollback_tickets", {"project": SHIP}, keep=False)
-            if not (status == CALL_TABLE["EMISSION_RUNNING"][0] and running.match(message(raw) or "")):
-                break
-            time.sleep(0.5)
-        unit.answers.append(("rollback_tickets", status, raw))
-        if not 200 <= status < 300:
-            raise Precondition(f"{SHIP}: rollback_tickets answered {status}: {raw!r}")
-        wait(2, emitted)
-        n2 = len(harness.standin.log())
-        out["rolled_a"] = ship.a(chosen)
-        n3 = len(harness.standin.log())
-
-        log = harness.standin.log()
-        out["created"] = [r for r in log if r.method == "POST" and re.fullmatch(r"/repos/o/r/issues", r.path)]
-        out["closed"] = [r for r in log if r.method == "PATCH" and b"closed" in (r.body or b"")]
-        out["counts"] = (n0, n1, n2, n3)
+        p = Project(unit, source, req, chosen)
+        out["p_a"] = p.a(s0)
+        out["p_b"] = p.b()
+        out["p_c"] = p.c()
+        out["counts"] = (n0, len(harness.standin.log()))
     finally:
         harness.stop()
     out["window"] = (w0, time.time())
@@ -266,47 +216,44 @@ def run_unit(harness: Harness, label: str, routes, root: Path, source: str, chos
 
 
 def test_would_ship_matches_running_unit(acceptance_inputs, tmp_path, record_property):
-    routes = action_routes(acceptance_inputs.rebuilt_install)
-    root = tmp_path / "check"
+    root = Path(tmp_path) / "check"
     root.mkdir()
     harness = Harness(acceptance_inputs, root)
     chosen: dict = {}
     runs = {}
     try:
-        source = choose_source(harness, routes)
-        record_property("source", source)
-        print(f"contracts diff source: {source}")
+        source, s0, req = choose(harness, chosen)
+        record_property("source", f"{source} {s0} {req} {chosen.get((source, s0, req))}")
+        print(f"contracts diff source: {source}, S0 {s0}, req {req}, slice {chosen.get((source, s0, req))!r}")
         for label in ("running", "rebuilt"):
-            runs[label] = run_unit(harness, label, routes, root, source, chosen)
+            runs[label] = run_unit(harness, label, source, s0, req, chosen)
     finally:
         harness.stop()
     run, reb = runs["running"], runs["rebuilt"]
 
     # 3. preconditions on the running unit
-    for name in ("none_b", "none_c", "ship_a", "ship_b", "ship_c", "rolled_a"):
+    for name in ("none_b", "none_c", "p_a", "p_b", "p_c"):
         assert run[name][0] == 200, f"running unit: preview {name} answered {run[name][0]}: {run[name][1]!r}"
     for name in ("none_b", "none_c"):
         doc = decode(run[name][1])
         assert isinstance(doc, dict) and "would_ship" in doc and doc["would_ship"] == [], \
             f"{NONE}: {name}'s would_ship is not []: {doc!r}"
-    ship_a = decode(run["ship_a"][1])["would_ship"]
-    assert isinstance(ship_a, list) and ship_a, f"{SHIP}: (a)'s would_ship is not a non-empty list: {ship_a!r}"
-    for item in ship_a:
+    p_a = decode(run["p_a"][1]).get("would_ship")
+    assert isinstance(p_a, list) and p_a, f"{source}: (a)'s would_ship is not a non-empty list: {p_a!r}"
+    for item in p_a:
         assert isinstance(item, dict) and list(item) == WOULD_SHIP_FIELDS, item
         assert item["ship"] in SHIP_KINDS, item
-    assert decode(run["ship_b"][1])["would_ship"] == [], run["ship_b"]
-    ship_c = decode(run["ship_c"][1])
-    assert "would_ship" in ship_c and ship_c["would_ship"] is None, run["ship_c"]
-    assert run["created"], "the running unit's press created no issue at the stand-in"
-    assert run["closed"], "the running unit's rollback closed no issue at the stand-in"
+    p_b = decode(run["p_b"][1])
+    assert isinstance(p_b, dict) and "would_ship" in p_b and p_b["would_ship"] == [], run["p_b"]
+    p_c = decode(run["p_c"][1])
+    assert isinstance(p_c, dict) and "would_ship" in p_c and p_c["would_ship"] is None, run["p_c"]
 
-    # 4. reported: the running unit's (a) after the rollback
-    rolled = decode(run["rolled_a"][1]).get("would_ship")
-    report = "empty" if not rolled else [i.get("ship") for i in rolled]
-    record_property("rolled_back_would_ship", report)
-    print(f"running unit, (a) after the rollback: would_ship {report!r}")
+    # 4. reported: (a)'s 'ship' values on the running unit
+    ships = [item["ship"] for item in p_a]
+    record_property("would_ship_kinds", ships)
+    print(f"running unit, (a) on {source}: ship {ships!r}")
 
-    # 1. every recorded answer agrees, call for call, under the clock rule
+    # 1. every answer agrees, call for call, under the clock rule
     wr, wb = run["window"], reb["window"]
     for i, (a, b) in enumerate(zip(run["answers"], reb["answers"])):
         assert a[0] == b[0], f"call {i}: the running unit made {a[0]}, the rebuilt {b[0]}"
@@ -317,6 +264,5 @@ def test_would_ship_matches_running_unit(acceptance_inputs, tmp_path, record_pro
 
     # 2. no preview reaches GitHub
     for label, r in runs.items():
-        n0, n1, n2, n3 = r["counts"]
-        assert n1 == n0, f"{label}: the step-2 previews sent {n1 - n0} request(s) to the stand-in"
-        assert n3 == n2, f"{label}: the step-3 preview sent {n3 - n2} request(s) to the stand-in"
+        n0, n1 = r["counts"]
+        assert n1 == n0, f"{label}: the previews on {source} sent {n1 - n0} request(s) to the stand-in"
