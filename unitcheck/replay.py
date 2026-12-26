@@ -577,29 +577,58 @@ def same(given: object, stored: object, ids: Sequence[str] | None) -> bool:
     return False
 
 
-def _element_agrees(given: object, stored: object, listing: Mapping[str, str], name: str,
+def _properties(decl: object) -> Mapping:
+    props = decl.get("properties") if isinstance(decl, Mapping) else None
+    return props if isinstance(props, Mapping) else {}
+
+
+def _items(decl: object) -> Mapping:
+    items = decl.get("items") if isinstance(decl, Mapping) else None
+    return items if isinstance(items, Mapping) else {}
+
+
+def _left_out_agrees(given: object, decl: object) -> bool:
+    """A key the stored values leave out: it agrees exactly when given is the default decl declares."""
+    return isinstance(decl, Mapping) and "default" in decl and same(given, decl["default"], None)
+
+
+def _element_agrees(given: object, stored: object, listing: Mapping[str, str], name: str, items: Mapping,
                     ids: Sequence[str] | None) -> bool:
-    """A list element: of an object, only the keys the listing names under name are compared."""
+    """A list element: of an object, only the keys the listing names under name are compared, key by key."""
     if isinstance(given, Mapping):
         if not isinstance(stored, Mapping):
             return False
-        held = {k: v for k, v in given.items() if f"{name}.{k}" in listing}
-        return same(held, stored, ids)
+        props = _properties(items)
+        for k, v in given.items():
+            if f"{name}.{k}" not in listing:
+                continue
+            if k in stored:
+                if not same(v, stored[k], ids):
+                    return False
+            elif not _left_out_agrees(v, props.get(k)):
+                return False
+        return True
     return same(given, stored, ids)
 
 
 def agrees(w: ClippedWhole, tool: str, stored: Mapping, ids: Sequence[str]) -> bool:
     """Whether every whole input and element the listing names agrees with the stored values."""
     listing = STORED_INPUTS.get(tool, {})
+    props = _properties(BY_NAME[tool].input_schema) if tool in BY_NAME else {}
     for name, given in w.inputs.items():
-        if name not in listing or name not in stored:
+        if name not in listing:
+            continue
+        if name not in stored:
+            if not _left_out_agrees(given, props.get(name)):
+                return False
             continue
         at = ids if name == POSITION_INPUT else None
         held = stored[name]
         if isinstance(given, list):
             if not isinstance(held, (list, tuple)) or len(held) != len(given):
                 return False
-            if not all(_element_agrees(g, s, listing, name, at) for g, s in zip(given, held)):
+            items = _items(props.get(name))
+            if not all(_element_agrees(g, s, listing, name, items, at) for g, s in zip(given, held)):
                 return False
         elif not same(given, held, at):
             return False
@@ -608,7 +637,8 @@ def agrees(w: ClippedWhole, tool: str, stored: Mapping, ids: Sequence[str]) -> b
         if not isinstance(held, (list, tuple)) or len(held) < len(w.elements):
             return False
         at = ids if w.cut_input == POSITION_INPUT else None
-        if not all(_element_agrees(g, s, listing, w.cut_input, at) for g, s in zip(w.elements, held)):
+        items = _items(props.get(w.cut_input))
+        if not all(_element_agrees(g, s, listing, w.cut_input, items, at) for g, s in zip(w.elements, held)):
             return False
     return True
 
