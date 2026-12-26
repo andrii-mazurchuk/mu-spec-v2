@@ -1,4 +1,4 @@
-"""Idempotency keys as the running unit keeps them: one line per recorded key in the project's key log (S-562).
+"""Idempotency keys as the running unit keeps them: one line per recorded key in the project's key log (S-775).
 
 The key log is KEY_LOG_NAME (today's idempotency.jsonl) in the project's directory, held by the store
 with the project's record as ProjectRecord.keys; the manifest holds no key and nothing here reads or
@@ -34,10 +34,26 @@ class KeyRecord:
     result: Mapping[str, object]
 
 
+class CallArgs(dict):
+    """A call's merged inputs; .sent is the JSON body as sent, its path parameters not merged in."""
+
+    sent: Mapping[str, object]
+
+    def __init__(self, inputs: Mapping[str, object] = MappingProxyType({}), /, *,
+                 sent: Mapping[str, object]) -> None:
+        super().__init__(inputs)
+        self.sent = sent
+
+
+def sent_body(args: Mapping[str, object]) -> Mapping[str, object]:
+    return args.sent if isinstance(args, CallArgs) else args
+
+
 def digest(tool: str, args: Mapping[str, object]) -> str:
     kind = IDEMPOTENCY_WRITE[tool]
-    # thawed so a frozen body serialises as the plain body the running unit hashes
-    body = {k: thaw_value(v) for k, v in args.items() if k not in DIGEST_DROPPED}
+    # the body as sent: a path parameter is hashed only when the body itself carries it, as on the running
+    # unit; thawed so a frozen body serialises as the plain body the running unit hashes
+    body = {k: thaw_value(v) for k, v in sent_body(args).items() if k not in DIGEST_DROPPED}
     return hashlib.sha256(json.dumps({"kind": kind, "body": body}, sort_keys=True, default=str)
                           .encode("utf-8")).hexdigest()
 
