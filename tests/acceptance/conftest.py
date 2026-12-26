@@ -29,6 +29,7 @@ UNSET_TEXT = "{name} is not set: the acceptance checks need it"
 MISSING_TEXT = "{name}={value!r} does not name a directory"
 NOT_REBUILT_TEXT = "mu_spec was imported from {found!r}, not from the rebuilt install {expected!r}"
 REACH_HOST = "127.0.0.1"
+CALL_TIMEOUT_S = 60.0  # call's bound: no answer within it is status 0, so a silent unit fails its test instead of hanging it
 
 
 @dataclass(frozen=True)
@@ -127,8 +128,12 @@ def read_calls(
 
 
 def call(port: int, method: str, path: str, args: Mapping[str, object] | None) -> tuple[int, bytes]:
-    """One HTTP/1.1 request to REACH_HOST:port; args, when not None, sent as the JSON body."""
-    conn = http.client.HTTPConnection(REACH_HOST, port)
+    """One HTTP/1.1 request to REACH_HOST:port; args, when not None, sent as the JSON body.
+
+    (0, b'') when no whole answer arrives within CALL_TIMEOUT_S or the connection closes first;
+    ConnectionRefusedError propagates.
+    """
+    conn = http.client.HTTPConnection(REACH_HOST, port, timeout=CALL_TIMEOUT_S)
     try:
         if args is None:
             conn.request(method, path)
@@ -137,6 +142,8 @@ def call(port: int, method: str, path: str, args: Mapping[str, object] | None) -
             conn.request(method, path, body=body, headers={"Content-Type": "application/json"})
         response = conn.getresponse()
         return response.status, response.read()
+    except (TimeoutError, ConnectionResetError, http.client.HTTPException):
+        return 0, b""
     finally:
         conn.close()
 
