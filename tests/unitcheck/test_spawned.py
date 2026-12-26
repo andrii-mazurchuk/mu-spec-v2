@@ -1,7 +1,7 @@
 """unitcheck.spawned: the interposer carried into every spawn-route child (worker and POSIX resource tracker).
 
-test_spawned_child_interposed launches a scratch mu_spec through the shared launch, whose /go starts a
-spawn-context child; test_wrapper_shape calls cover in this process over a stubbed get_command_line;
+test_spawned_child_interposed launches a scratch install's start module mu_spec.main through the shared
+launch, whose /go starts a spawn-context child; test_wrapper_shape calls cover in this process over a stubbed get_command_line;
 test_tracker_cover calls it over both stubbed starters, then in a child interpreter under install
 with a scratch control listener read here.
 The modules under test are imported inside each test, so while they are absent only these tests fail.
@@ -24,12 +24,15 @@ WAIT = 60.0
 
 R1 = b'{"kind":"probe","n":1}\n'
 
-# The child: a lookup and a connect, each exception class name recorded, then one record to the log.
-CHILD = r'''
-import json, socket
+# The unit's start module mu_spec.main. work, module-level so the spawn child finds it, makes a lookup and
+# a connect that sends one byte, each exception class name recorded, then appends one record to the log.
+# The program, run as __main__: /health on its injected host and port; /go starts the child, joins it and
+# writes out.json.
+MAIN = r'''
+import json, multiprocessing, os, socket
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-LOG = %r
-CAUGHT = %r
+HOST, PORT, OUT, LOG, CAUGHT = %r, %r, %r, %r, %r
 
 
 def work():
@@ -39,23 +42,15 @@ def work():
     except Exception as e:
         caught["lookup"] = type(e).__name__
     try:
-        socket.create_connection(("10.0.0.1", 80), 1).close()
+        c = socket.create_connection(("10.0.0.1", 80), 1)
+        c.sendall(b"x")
+        c.close()
     except Exception as e:
         caught["connect"] = type(e).__name__
     with open(CAUGHT, "w") as f:
         json.dump(caught, f)
     with open(LOG, "ab") as f:
         f.write(b'{"kind":"probe","n":1}\n')
-'''
-
-# The unit: /health on its injected host and port; /go starts the child, joins it and writes out.json.
-MAIN = r'''
-import json, multiprocessing, os
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-from mu_spec.child import CAUGHT, work
-
-HOST, PORT, OUT = %r, %r, %r
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -95,8 +90,9 @@ def scratch_install(base, log):
     package = base / "install" / "mu_spec"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
-    (package / "child.py").write_text(CHILD % (str(log), str(base / "caught.json")))
-    (package / "__main__.py").write_text(MAIN % (ENV_NAMES["host"], ENV_NAMES["port"], str(base / "out.json")))
+    # No mu_spec/__main__.py: the launch runs mu_spec.main as __main__.
+    (package / "main.py").write_text(MAIN % (ENV_NAMES["host"], ENV_NAMES["port"], str(base / "out.json"),
+                                             str(log), str(base / "caught.json")))
     return package.parent
 
 
@@ -148,10 +144,13 @@ def test_spawned_child_interposed(tmp_path):
         assert [a for a in child if a.op == "lookup" and a.name == "nope.invalid"], (attempts, seen)
         assert [a for a in child if a.op == "connect" and a.asked == ("10.0.0.1", 80)], (attempts, seen)
 
+        def routed():
+            return [r for r in session.neighbour.reached() if r.transport == "tcp" and r.data.startswith(b"x")]
+
         deadline = time.monotonic() + WAIT
-        while not [r for r in session.neighbour.reached() if r.transport == "tcp"] and time.monotonic() < deadline:
+        while not routed() and time.monotonic() < deadline:
             time.sleep(0.1)
-        assert [r for r in session.neighbour.reached() if r.transport == "tcp"], seen
+        assert routed(), (session.neighbour.reached(), seen)
 
         assert it.log == followed_log(str(root))
         assert it.log.read_bytes() == R1, seen
