@@ -1,6 +1,6 @@
-"""One project's writer: the FIFO queue, the lifecycle-log swallow and the keyed turn (T-556).
+"""One project's writer: the FIFO queue, the lifecycle-log swallow and the keyed turn (T-894).
 
-A plain unit test of the rebuilt package in process: no acceptance input, no unit launched. Two
+A plain in-process unit test over six canonical, empty manifests. Two
 threads submitting to one project: the second's checks run at its turn and see the first's commit. A
 failing lifecycle-log append changes neither the answer, the record nor the key log; a failing commit
 reaches the caller, records nothing and leaves the idempotency key free. A keyed turn runs
@@ -68,7 +68,7 @@ class Fixture:
 
 
 class H(Fixture):
-    """Refuses once the committed doc holds 'taken'; build takes it for the actor, the first call slowly."""
+    """Refuses once the committed doc's labels are not empty; build sets them to the actor, the first call slowly."""
 
     def __init__(self, project, refusal, slow_first=False) -> None:
         super().__init__(project)
@@ -77,10 +77,10 @@ class H(Fixture):
         name, values = refusal
 
         def check(ctx):
-            if "taken" in ctx.state.doc:
+            if ctx.state.doc["labels"]:
                 refuse(name, **values)
 
-        self.check_order = (("taken", check),)
+        self.check_order = (("labels", check),)
         self.slow = slow_first
 
     def build(self, state, call, doc, ids, at):
@@ -89,7 +89,7 @@ class H(Fixture):
         if self.slow:
             self.slow = False
             time.sleep(SLOW_S)
-        doc["taken"] = call.actor
+        doc["labels"] = [call.actor]
         return Built({"ok": True}, 200)
 
     def log_records(self, call, built, at):
@@ -99,7 +99,7 @@ class H(Fixture):
 
 
 class H2(Fixture):
-    """No check; build counts 'n' up; log_records gives one event, then one mutation record."""
+    """No check; build adds 'x' to the labels; log_records gives one event, then one mutation record."""
 
     check_order = ()
 
@@ -110,8 +110,8 @@ class H2(Fixture):
     def build(self, state, call, doc, ids, at):
         from mu_spec.writer import Built
 
-        doc["n"] = doc.get("n", 0) + 1
-        return Built({"ok": True, "n": doc["n"]}, 200)
+        doc["labels"] = doc["labels"] + ["x"]
+        return Built({"ok": True, "n": len(doc["labels"])}, 200)
 
     def log_records(self, call, built, at):
         from mu_spec.codec import MUTATION_KIND, new_log_record
@@ -150,12 +150,17 @@ class Setup:
     """The arrangement both functions share: six empty projects under c.root, one Store, one Registry."""
 
     def __init__(self, tmp_path) -> None:
-        from mu_spec.codec import KEY_LOG_NAME, ProjectRecord, encode_record, record_path
+        from mu_spec.codec import (
+            KEY_LOG_NAME,
+            ProjectRecord,
+            encode_record,
+            record_path,
+        )
         from mu_spec.keys import KEYED_TOOLS
+        from mu_spec.manifest import canonical_manifest
+        from mu_spec.outside import load_config
         from mu_spec.registry import Registry
         from mu_spec.store import Store
-
-        from mu_spec.outside import load_config
 
         assert "raise_issue" in KEYED_TOOLS
         D = tmp_path / "state"
@@ -165,7 +170,8 @@ class Setup:
         for n in PROJECTS:
             path = record_path(self.R, n)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(encode_record(ProjectRecord(n, {"name": n, "entries": [], "counters": {}})))
+            doc = canonical_manifest({"project": n, "slices": {}, "modules": {}})
+            path.write_bytes(encode_record(ProjectRecord(n, doc)))
         self.store = Store(c)
         self.registry = Registry(self.store, FixedClock(AT))
         self.record_path = record_path
@@ -209,7 +215,7 @@ def test_fifo_and_log_failure(tmp_path, monkeypatch):
     assert a.status == 200 and dict(a.body) == {"ok": True}, a
     assert b.status == refusal.status, b
     assert dict(b.body) == refusal_body(refusal), b
-    assert store.read("p").doc["taken"] == "a"
+    assert list(store.read("p").doc["labels"]) == ["a"]
 
     # 2. a failing lifecycle-log append: the same answer, record and key log as with logging working
     def failing_log(self, record):
@@ -288,7 +294,7 @@ def test_keyed_turn(tmp_path, monkeypatch):
         with pytest.raises(OSError) as raised:
             wu.submit(kc("ku", ARGS0), H2("u", k2))
         assert raised.value is e
-    assert store.read("u").doc["n"] == 1
+    assert len(store.read("u").doc["labels"]) == 1
     assert [rec.kind for rec in store.read_log(project="u")] == [k2]
     assert not s.KL("u").exists()
     again = wu.submit(kc("ku", ARGS0), H2("u", k2))
