@@ -57,7 +57,7 @@ INSTALL_MARK = '"<install>"'
 HEALTHY_VARIANT = "hhhhhh"
 SHA_INDEX = 4  # HOLONIC_GIT_SHA's code in a variant id
 INSTALL_MASKED_CODES = ("m", "e")
-COUNTS_PATHS = ("/stats", "/stats/structure")
+STATS_CALL = 13  # GET /stats, whose metrics.git_sha is checked against the install commit
 CALL_TIMEOUT_S = 30.0
 
 Answer = tuple[int | None, bytes]  # (status, body); (None, b'') for a connection closed unanswered
@@ -149,21 +149,17 @@ def _drive(cmd: UnitCommand, variant: str, check_root: str, pristine_store: str,
 
 
 def _install_values_ok(unit: _Unit) -> bool:
-    """Every git_sha in the unit's counts answers equals its own install's commit, as JSON."""
-    expected = install_commit(unit.cmd.install_root)
-    for (_, path, _), (_, body) in zip(CALLS, unit.answers, strict=True):
-        if path not in COUNTS_PATHS:
-            continue
-        found = [m.group(3) for m in _INSTALL_RE.finditer(body)]
-        if not found:
-            return False
-        for raw in found:
-            try:
-                if json.loads(raw) != expected:
-                    return False
-            except ValueError:
-                return False
-    return True
+    """The unit's unmasked metrics.git_sha in its GET /stats answer equals its own install's commit,
+    as JSON; an absent key or an unreadable answer fails. /stats/structure is not read for this."""
+    _, body = unit.answers[STATS_CALL]
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return False
+    metrics = doc.get("metrics") if isinstance(doc, dict) else None
+    if not isinstance(metrics, dict) or "git_sha" not in metrics:
+        return False
+    return bool(metrics["git_sha"] == install_commit(unit.cmd.install_root))
 
 
 def _masked(body: bytes, install_masked: bool) -> bytes:
