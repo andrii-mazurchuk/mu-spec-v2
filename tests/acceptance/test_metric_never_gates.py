@@ -1,4 +1,4 @@
-"""No measured value or recorded audit changes an admission, and no measure reads audits (T-792).
+"""No measured value or recorded audit changes an admission, and no measure reads audits (T-855).
 
 A differential test: neither unit is imported by this process. The inputs come from S-519's
 acceptance_inputs fixture; each unit is started alone by S-491's start through the shared launch, on
@@ -15,14 +15,11 @@ import json
 import re
 import time
 import urllib.parse
-from pathlib import Path
 
 START_VARIANT = "hhhhhh"  # every value healthy, reached on HEALTHY_PORT
 ACTOR = "metric-gate"
 ID = re.compile(r"^[IBAST]-\d+$")
 TIME = re.compile(rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?")
-ROUTE_TABLE = Path("dashboard") / "src" / "actions.ts"
-RATIFY_BODY: dict = {}  # what the running unit's page sends for its ratify action
 
 
 def decode(raw: bytes) -> object:
@@ -121,19 +118,11 @@ def slices(spine: bytes) -> dict[str, list[str]]:
     return out
 
 
-def ratify_route(rebuilt_install: str) -> tuple[str, str]:
-    """The ratify action's method and relative path pattern, as the dashboard's route table declares them."""
-    text = (Path(rebuilt_install) / ROUTE_TABLE).read_text(encoding="utf-8")
-    m = re.search(r'ratify:\s*\{\s*method:\s*"(\w+)",\s*path:\s*\(project\)\s*=>\s*`([^`]*)`', text)
-    assert m, f"{ROUTE_TABLE} declares no route for ratify"
-    return m.group(1), m.group(2).replace("${project}", "{project}")
-
-
 class Script:
     """The running unit's sequence: each request sent, its answer kept, the request recorded for replay."""
 
-    def __init__(self, call, fill, port: int, ratify: tuple[str, str]):
-        self.call, self.fill, self.port, self.ratify = call, fill, port, ratify
+    def __init__(self, call, fill, port: int):
+        self.call, self.fill, self.port = call, fill, port
         status, raw = call(port, "GET", "/tools", None)
         assert status == 200, f"GET /tools answered {status}: {raw!r}"
         self.tools = {t["name"]: t for t in decode(raw)["tools"]}
@@ -180,11 +169,7 @@ class Script:
         """One call of C or C2, after the fork's spine read its new ids are taken against."""
         self.at(fork).tool("get_spine", project=fork)
         spine = len(self.answers) - 1
-        if tool == "ratify":
-            method, pattern = self.ratify
-            answer = self.send(method, "/" + self.fill(pattern, {"project": fork}).lstrip("/"), dict(RATIFY_BODY))
-        else:
-            answer = self.tool(tool, project=fork, **inputs)
+        answer = self.tool(tool, project=fork, **inputs)
         self.judged.append((label, fork, spine, len(self.answers) - 1))
         return answer
 
@@ -277,10 +262,11 @@ def run_running(script: Script) -> list[tuple[str, str]]:
     for f, s in (("mg-one", s_one), ("mg-many", s_many)):
         status, raw = script.at(f).tool("submit_proposal", project=f, proposal=s)
         assert admitted(status), f"submit_proposal on {f} answered {status}: {raw!r}"
+    # C2, no slice named: neither fork is sliced, and no person action is pressed
     for f in ("mg-one", "mg-many"):
-        script.judge("ratify", f, "ratify")
-        script.judge("amend", f, "submit_amendment", in_response_to=mid, slice="one",
+        script.judge("amend", f, "submit_amendment", in_response_to=mid,
                      entries=[{"layer": "B", "title": "c", "derives_from": [i1]}])
+        script.judge("module", f, "declare_module", path="mg/c.py", implements=[])
     return pairs + [("mg-one", "mg-many")]
 
 
@@ -295,7 +281,6 @@ def test_measured_value_never_changes_admission(request, tmp_path):
     from startcheck.runner import UnitCommand, restore, start, stop
     from unitcheck.session import open_session
 
-    ratify = ratify_route(inputs.rebuilt_install)
     root = tmp_path / "check"
     root.mkdir()
     env = own_env()
@@ -315,7 +300,7 @@ def test_measured_value_never_changes_admission(request, tmp_path):
         unit = started("running", inputs.running_install)
         window = [w0, float("inf")]
         try:
-            script = Script(call, fill, unit.port, ratify)
+            script = Script(call, fill, unit.port)
             pairs = run_running(script)
         finally:
             stop(unit)
@@ -336,7 +321,7 @@ def test_measured_value_never_changes_admission(request, tmp_path):
     differs = []
     # 1. the two forks of each pair answer each call alike on the rebuilt unit
     for a, b in pairs:
-        for label in ("c1", "c2", "c3", "c4", "ratify", "amend"):
+        for label in ("c1", "c2", "c3", "c4", "amend", "module"):
             if (label, a) not in judged:
                 continue
             (sa, ca), (sb, cb) = judged[(label, a)], judged[(label, b)]
