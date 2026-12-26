@@ -1,9 +1,11 @@
-"""Dispatcher, the one writer of Published (S-613).
+"""Dispatcher, the one writer of Published (S-814).
 
 The dispatcher is the dashboard's StampObserver and the run marker's observer. It publishes the
-project list at start-up and in the registry's turn at each appearance, keeps a dirty set of
-projects in the order they were first marked since their last hand-over, and runs one build thread
-that hands the worker one snapshot at a time and publishes each projection it answers. A project
+project list at start-up and in the registry's turn at each appearance, keeps two dirty queues of
+projects, urgent (marks naming one project) and backlog (store-wide and start-up marks), each in
+first-marked order since their last hand-over, and runs one build thread that takes their heads in
+turn, urgent first, hands the worker one snapshot at a time and publishes each projection it
+answers. A project
 created empty is built in-process in its creation's turn, from the records the store boundary
 already holds, so it never answers 'being prepared'. After every snapshot with no identity it calls
 learn once, the dashboard's one caller of the Ship part's learn_identity.
@@ -85,7 +87,9 @@ class Dispatcher:
         self._lock = threading.Lock()
         self._wake = threading.Condition(self._lock)
         self._names: list[str] = list(names)
-        self._dirty: OrderedDict[str, None] = OrderedDict()
+        self._urgent: OrderedDict[str, None] = OrderedDict()
+        self._backlog: OrderedDict[str, None] = OrderedDict()
+        self._took_urgent = False  # the last pick, made with both queues non-empty, was urgent's head
         self._events: dict[str, tuple[bytes, ...]] = {}
         self._root_changes = 0
         self._failures: dict[str, str] = {}
@@ -104,16 +108,18 @@ class Dispatcher:
             self._events = {project: tuple(lines) for project, lines in events.items()}
         self.published.publish_list(_project_list(self._names_now()))
         self._stamps.observe(self)
-        self._marker.observe(lambda n: self._mark(marked_by(marker_key(n), self._names_now)))
-        self._mark([n for n in names_sorted(self._names_now()) if self._stamps.get(project_key(n)) is not None])
+        self._marker.observe(lambda n: self._mark(marked_by(marker_key(n), self._names_now), urgent=n is not None))
+        self._mark([n for n in names_sorted(self._names_now()) if self._stamps.get(project_key(n)) is not None],
+                   urgent=False)
         self._worker = self._factory(self._config, self._clock)
         threading.Thread(target=self._run, name="dash-dispatch", daemon=True).start()
 
     def changed(self, key: str) -> None:
-        if key in ROOT_KEYS:
+        root = key in ROOT_KEYS
+        if root:
             with self._lock:
                 self._root_changes += 1
-        self._mark(marked_by(key, self._names_now))
+        self._mark(marked_by(key, self._names_now), urgent=not root)
 
     def appeared(self, record: ProjectRecord, how: str) -> None:
         name = record.name
@@ -143,14 +149,14 @@ class Dispatcher:
                 names = list(self._names)
             self.published.publish_list(_project_list(names))
             if moved or not built:
-                self._mark([name])
+                self._mark([name], urgent=False)
         else:
             with self._lock:
                 if name not in self._names:
                     self._names.append(name)
                 names = list(self._names)
             self.published.publish_list(_project_list(names))
-            self._mark([name])
+            self._mark([name], urgent=True)
 
     def appended(self, record: LogRecord) -> None:
         if record.kind not in SHIP_EVENT_KINDS:
@@ -168,13 +174,32 @@ class Dispatcher:
         with self._lock:
             return list(self._names)
 
-    def _mark(self, projects: list[str]) -> None:
+    def _mark(self, projects: list[str], urgent: bool) -> None:
+        """A one-project mark moves each to the urgent tail unless already urgent; a store-wide or
+        start-up mark adds each to the backlog tail only when it is in neither queue."""
         with self._lock:
             for project in projects:
-                if project not in self._dirty:
-                    self._dirty[project] = None
-            if self._dirty:
+                if urgent:
+                    if project not in self._urgent:
+                        self._backlog.pop(project, None)
+                        self._urgent[project] = None
+                elif project not in self._urgent and project not in self._backlog:
+                    self._backlog[project] = None
+            if self._urgent or self._backlog:
                 self._wake.notify()
+
+    def _pop(self) -> tuple[str, bool]:
+        """Under the lock: the next project by the tiers, and whether it was urgent's head. Urgent's
+        and backlog's heads are taken in turn while both are non-empty, urgent first."""
+        if self._urgent and self._backlog:
+            from_urgent = not self._took_urgent
+            self._took_urgent = from_urgent
+        else:
+            from_urgent = bool(self._urgent)
+            self._took_urgent = False
+        queue = self._urgent if from_urgent else self._backlog
+        project, _ = queue.popitem(last=False)
+        return project, from_urgent
 
     def _learn_unknown(self, snap: Snapshot) -> None:
         """learn() once for a snapshot with no identity; on the caller's thread, outside the lock."""
@@ -191,9 +216,9 @@ class Dispatcher:
         assert worker is not None
         while True:
             with self._wake:
-                while not self._dirty:
+                while not (self._urgent or self._backlog):
                     self._wake.wait()
-                project, _ = self._dirty.popitem(last=False)
+                project, from_urgent = self._pop()
                 events = self._events.get(project, ())
             try:
                 snap = take_snapshot(project, self._stamps, self._marked_view, events,
@@ -205,7 +230,7 @@ class Dispatcher:
                 p = worker.build(snap)
             except WorkerLost:
                 worker.restart()
-                self._mark([project])
+                self._mark([project], urgent=from_urgent)
                 continue
             except BuildFailed as e:
                 with self._lock:
