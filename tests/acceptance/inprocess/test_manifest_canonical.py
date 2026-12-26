@@ -1,5 +1,5 @@
 """canonical_manifest writes the eight keys in order, members and implements as padded sorted sets, a
-normalised repo, labels, pickup and delegation, and leaves the document it is given unchanged (T-857).
+normalised repo, labels, pickup and delegation, and leaves the document it is given unchanged (T-890).
 
 An in-process check over the stored copy: it runs only the rebuilt mu_spec.manifest, in the test
 process, which the subtree's rebuilt_package fixture checks is imported from the rebuilt install. It
@@ -56,7 +56,7 @@ def test_canonical_manifest(acceptance_inputs):
         "zz": 1,
         "project": "p",
         "slices": {"b": {MK: ["S-100", "S-99", "S-9", "S-09", "S-9", "S-10"]}, "a": dict(ST), "B": dict(ST)},
-        "modules": {"z.py": {"implements": ["S-9", "S-09"]}, "a.py": {"implements": []}},
+        "modules": {"z.py": ["S-9", "S-09"], "a.py": []},
         "allocation": {"S": 100},
         "labels": ["b", "a", "b"],
     }
@@ -82,9 +82,9 @@ def test_canonical_manifest(acceptance_inputs):
     assert TK in c["slices"]["b"], c["slices"]["b"]
     assert c["slices"]["a"][MK] == sorted({canonical_id(x) for x in ST[MK]})
 
-    # 4. modules by path in sorted() order; implements as members are
+    # 4. modules by path in sorted() order, a module being path -> list of ids; the ids as members are
     assert list(c["modules"]) == ["a.py", "z.py"]
-    assert c["modules"]["z.py"]["implements"] == ["S-09"]
+    assert c["modules"]["z.py"] == ["S-09"]
 
     # 5. the defaults for absent keys; a non-empty labels list kept as stored
     assert c["repo"] is None
@@ -114,15 +114,18 @@ def test_canonical_manifest(acceptance_inputs):
         assert canonical_manifest(with_key("delegation", v))["delegation"] is None, f"delegation {v!r}"
     assert canonical_manifest(with_key("delegation", {"on": True}))["delegation"] == {"on": True}
 
-    # 7. members or implements that do not load
+    # 7. members or a module's ids that do not load
     bad_members = copy.deepcopy(d)
     bad_members["slices"]["b"][MK] = "S-1"
     bad_layer = copy.deepcopy(d)
     bad_layer["slices"]["b"][MK] = ["Q-1"]
-    bad_implements = copy.deepcopy(d)
-    bad_implements["modules"]["z.py"]["implements"] = ["Q-1"]
+    bad_module_layer = copy.deepcopy(d)
+    bad_module_layer["modules"]["z.py"] = ["Q-1"]
+    bad_module_text = copy.deepcopy(d)
+    bad_module_text["modules"]["z.py"] = "S-1"
     for label, doc, field in (("members 'S-1'", bad_members, "slices"), ("members ['Q-1']", bad_layer, "slices"),
-                              ("implements ['Q-1']", bad_implements, "modules")):
+                              ("modules['z.py'] ['Q-1']", bad_module_layer, "modules"),
+                              ("modules['z.py'] 'S-1'", bad_module_text, "modules")):
         e = refusal(ManifestUnloadable,canonical_manifest, doc)
         assert e.field == field, f"{label}: field {e.field!r}"
 

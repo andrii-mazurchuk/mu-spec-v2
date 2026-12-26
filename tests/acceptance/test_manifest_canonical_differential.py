@@ -1,5 +1,5 @@
 """Manifests saved by declare_module and submit_amendment, on plain forks and on forks edited to hold
-unpadded, legacy and repeated ids, match the running unit (T-858).
+unpadded, legacy and repeated ids, match the running unit (T-891).
 
 A differential test: neither unit is imported by this process. The inputs come from the acceptance
 conftest's acceptance_inputs fixture; each unit in turn is started alone by the start check's start
@@ -270,7 +270,7 @@ def test_saved_manifests_match_running_unit(request, tmp_path, record_property):
             head = X[MK][0]
             X[MK] = [unpadded(m) for m in X[MK]] + [head.split("-", 1)[0] + "·" + head.split("-", 1)[1]]
             X.pop(TK, None)
-            edited["modules"][SEED]["implements"] = [S0, unpadded(S0)]
+            edited["modules"][SEED] = [S0, unpadded(S0)]  # a module is path -> list of ids
             edited["repo"] = ""
             edited["labels"] = "ab"
             edited["delegation"] = []
