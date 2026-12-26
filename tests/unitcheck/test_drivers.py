@@ -2,9 +2,9 @@
 
 test_drivers_compose runs the real session and the real start check over two scratch installs whose start
 module, at the runner's ENTRY_FILE, serves from a ThreadingHTTPServer, and replaces the cost and browser runs
-with recorders; test_start_driver_end_to_end runs the start driver over the running unit, the install at
-MU_SPEC_REFERENCE_INSTALL, and the rebuilt unit, this repository. The modules under test are imported inside
-each test, so while they are absent only these tests fail.
+with recorders (T-883). The start driver over the real units, from the acceptance inputs, is
+tests/acceptance/test_drivers_end_to_end.py. The modules under test are imported inside the test, so while
+they are absent only this test fails.
 """
 
 import json
@@ -13,9 +13,6 @@ import socket
 from pathlib import Path
 
 import pytest
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-REFERENCE_VAR = "MU_SPEC_REFERENCE_INSTALL"
 
 # A scratch install's start module, the same on every install but for CONNECTING, doing all its work under
 # __main__ (the runner and the interposed bootstrap run ENTRY_MODULE as __main__): exits 1 on an empty or
@@ -112,13 +109,14 @@ def assert_startable(root):
 
 
 def check_root(tmp_path, name="check"):
-    """A fresh check root and its pristine copies, the store holding projects/."""
+    """A fresh check root and its pristine copies: the store holding an empty projects/, the prompts one tier."""
     root = tmp_path / name
     root.mkdir()
     pristine_store = tmp_path / f"{name}-store"
     (pristine_store / "projects").mkdir(parents=True)
     pristine_prompts = tmp_path / f"{name}-prompts"
     pristine_prompts.mkdir()
+    (pristine_prompts / "default.md").write_bytes(b"hi")
     return str(root), str(pristine_store), str(pristine_prompts)
 
 
@@ -168,6 +166,10 @@ def opened_sessions(monkeypatch):
 
 def test_drivers_compose(tmp_path, monkeypatch):
     import unitcheck.drivers
+    from shipcheck.standin import GITHUB_HOST
+    from startcheck.ownenv import own_env as launch_env
+    from startcheck.runner import REACH_HOST, UnitCommand
+    from startcheck.variants import QUICK
     from unitcheck.drivers import (
         DRIVEN_CHECKS,
         DriverVerdict,
@@ -175,16 +177,12 @@ def test_drivers_compose(tmp_path, monkeypatch):
         run_cost_check,
         run_start_check,
     )
-
-    from shipcheck.standin import GITHUB_HOST
-    from startcheck.runner import REACH_HOST, UnitCommand
-    from startcheck.variants import QUICK
     from unitcheck.launch import INTERPOSED_BOOTSTRAP
     from unitcheck.preflight import PreflightError
 
     assert DRIVEN_CHECKS == ("start", "cost", "browser")
 
-    own_env = dict(os.environ)
+    own_env = launch_env()
     installs = [scratch_install(tmp_path, name, connecting=name == "connecting")
                 for name in ("running", "rebuilt", "connecting")]
     for root in installs:
@@ -220,7 +218,7 @@ def test_drivers_compose(tmp_path, monkeypatch):
         assert argv[3] == INTERPOSED_BOOTSTRAP, argv
     assert report.passed is True, report
     assert v.outbound == (), v.outbound
-    assert v.passed == report.passed
+    assert v.passed is True, v
     assert refused(opened[-1].standin.port)
 
     # The rebuilt unit connects to 10.0.0.1:80 at start: its report still passes, its verdict fails on outbound.
@@ -306,31 +304,3 @@ def test_drivers_compose(tmp_path, monkeypatch):
         run_browser_check(running, rebuilt, *root, own_env)
     assert caught.value is error
     assert runs == []
-
-
-def test_start_driver_end_to_end(tmp_path):
-    from unitcheck.drivers import run_start_check
-
-    from startcheck.runner import UnitCommand
-    from startcheck.variants import QUICK
-
-    reference = os.environ.get(REFERENCE_VAR)
-    if not reference:
-        pytest.fail(f"{REFERENCE_VAR} is not set: it must name the running unit's install root")
-    running = UnitCommand("running", reference)
-    rebuilt = UnitCommand("rebuilt", str(REPO_ROOT))
-    root = tmp_path / "check"
-    root.mkdir()
-    pristine_store = tmp_path / "pristine_store"
-    (pristine_store / "projects").mkdir(parents=True)
-    pristine_prompts = REPO_ROOT / "prompts"
-
-    v = run_start_check(QUICK, running, rebuilt, str(root), str(pristine_store), str(pristine_prompts),
-                        dict(os.environ))
-
-    print(f"stand-in requests: {v.standin_requests}")
-    failing = "\n".join(repr(r) for r in v.report.verdicts if not r.passed)
-    detail = f"outbound: {v.outbound}\nfailing verdicts:\n{failing}"
-    assert v.outbound == (), detail
-    assert v.report.passed is True, detail
-    assert v.passed is True, detail
