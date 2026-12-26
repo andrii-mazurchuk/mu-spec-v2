@@ -1,5 +1,6 @@
-"""The differential action check, actioncheck: its case tables, its empty-log judgement and the check
-itself over both real units against the Ship check's stand-in (T-82, T-665, T-108).
+"""The differential action check, actioncheck: its case tables, its empty-log judgement, its record
+judgement and preparation, and the check itself over both real units against the Ship check's stand-in
+(T-861, T-863, T-864, T-862).
 
 The log test drives run over two fake units, each an install root holding a fake mu_spec package
 whose start module sits at the runner's ENTRY_FILE, so the Ship check's launch starts it like a real
@@ -277,6 +278,120 @@ def test_log_empty_judging(tmp_path, monkeypatch):
             continue
         assert v.log_empty is True, v
         assert v.passed is True, v
+
+
+def L(at, t="a") -> bytes:
+    """One cut-log-like line. ensure_ascii=False keeps a U+2028 in t as the raw character (for an ASCII t
+    the bytes are json.dumps' defaults exactly), so step 4's line holds a break splitlines would split on."""
+    return json.dumps({"seq": 1, "at": at, "t": t}, ensure_ascii=False).encode()
+
+
+def files_under(root: str) -> dict[str, bytes]:
+    """Every regular file under root by its '/'-separated relative path, with its bytes."""
+    top = Path(root)
+    return {p.relative_to(top).as_posix(): p.read_bytes() for p in top.rglob("*") if p.is_file()}
+
+
+def test_record_judging_and_prepare(tmp_path):
+    from actioncheck import (
+        CASE_PROJECT,
+        case_project,
+        cases,
+        mask,
+        masked_file,
+        prepare,
+        project_dir,
+        record_equal,
+        stored_files,
+    )
+    from shipcheck import judge
+    from shipcheck.judge import SCENARIO_PROJECT
+    from startcheck.runner import restore
+    from startcheck.variants import STORE
+
+    from mu_spec.codec import PROPOSAL_NAME
+    from mu_spec.outside import PROJECTS_SUBDIR
+
+    base = {
+        "m.json": b'{"project": "x", "delegation": {"enabled": true, "at": 1.5}}',
+        "c.jsonl": L(2.0) + b"\n" + L(3.0) + b"\n",
+        PROPOSAL_NAME: b'{"status": "none"}',
+        "b/h.jsonl": b'{"id": "B-01"}\n',
+    }
+
+    # 1. absent projects, and a record against its own copy
+    assert record_equal(None, None) is True
+    assert record_equal(None, {}) is False
+    assert record_equal({}, None) is False
+    assert record_equal(base, dict(base)) is True
+
+    # 2. only time values differ: a raw-byte comparison says False
+    timed = {**base, "m.json": b'{"project": "x", "delegation": {"enabled": true, "at": 9.5}}',
+             "c.jsonl": L(8.0) + b"\n" + L(8.0) + b"\n"}
+    assert record_equal(base, timed) is True
+
+    # 3. every other stored byte stays compared, over every file of the project
+    assert record_equal(base, {**base, PROPOSAL_NAME: b'{"status": "pending"}'}) is False
+    assert record_equal(base, {**base, "b/h.jsonl": b'{"id": "B-02"}\n'}) is False
+    assert record_equal(base, {**base, "z": b"{}"}) is False
+    assert record_equal({**base, "z": b"{}"}, base) is False
+    reordered = json.dumps({"at": 2.0, "seq": 1, "t": "a"}).encode()
+    assert json.loads(reordered) == json.loads(L(2.0))
+    assert record_equal(base, {**base, "c.jsonl": reordered + b"\n" + L(3.0) + b"\n"}) is False
+
+    # 4. only b'\n' splits a line: a U+2028 inside a string is not a break
+    t = "a" + chr(0x2028) + "b"
+    U, U2 = L(2.0, t), L(7.0, t)
+    assert json.loads(U)["t"] == t
+    assert len(U.decode().splitlines()) == 2
+    assert record_equal({"c.jsonl": U + b"\n"}, {"c.jsonl": U2 + b"\n"}) is True
+
+    # 5. a piece that is not JSON is kept as it is; one JSON value goes through the Ship check's mask
+    assert masked_file(b"torn{\n") == b"torn{\n"
+    assert record_equal({"c": b"torn{"}, {"c": b"torn}"}) is False
+    assert mask is judge.mask
+    assert masked_file(b'{"at": 1}') == mask(b'{"at": 1}')
+
+    # 6. the project's directory in the store copy, read whole
+    root = str(tmp_path / "files")
+    assert project_dir(root, "p") == os.path.join(root, STORE, PROJECTS_SUBDIR, "p")
+    folder = Path(project_dir(root, "p"))
+    (folder / "d").mkdir(parents=True)
+    (folder / "a").write_bytes(b"first\n")
+    (folder / "d" / "e").write_bytes(b'{"at": 1}')
+    assert stored_files(root, "p") == {"a": b"first\n", "d/e": b'{"at": 1}'}
+    assert stored_files(root, "q") is None
+
+    # 7. the one case project, and a name no prepared copy holds for unknown_project
+    assert CASE_PROJECT is SCENARIO_PROJECT
+    store, prompts = tmp_path / "pristine_store", tmp_path / "pristine_prompts"
+    (store / PROJECTS_SUBDIR).mkdir(parents=True)
+    prompts.mkdir()
+    (prompts / "default.md").write_bytes(b"d")
+    check = str(tmp_path / "check")
+    for c in cases():
+        if c.case != "unknown_project":
+            assert case_project(c) == CASE_PROJECT, (c.action, c.case)
+            continue
+        restore(check, str(store), str(prompts))
+        prepare(c.store_prep, check)
+        name = case_project(c)
+        assert name != CASE_PROJECT, (c.action, c.case)
+        assert not os.path.exists(project_dir(check, name)), (c.action, c.case, name)
+
+    # 8. prepare's domain, and no project overwritten; each refusal leaves the files as they were
+    restore(check, str(store), str(prompts))
+    before = files_under(check)
+    with pytest.raises(KeyError):
+        prepare("nope", check)
+    assert files_under(check) == before
+    first = cases()[0].store_prep
+    prepare(first, check)
+    before = files_under(check)
+    assert os.path.isdir(project_dir(check, CASE_PROJECT))
+    with pytest.raises(ValueError):
+        prepare(first, check)
+    assert files_under(check) == before
 
 
 @pytest.mark.acceptance
