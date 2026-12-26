@@ -1,13 +1,15 @@
-"""mu_spec.server: the request server and its one fixed route order (S-695).
+"""mu_spec.server: the request server and its one fixed route order (S-821).
 
-T-753 pins route's order: both dashboard reads take the raw bytes before today's body parse, the
+T-872 pins route's order: both dashboard reads take the raw bytes before today's body parse, the
 contract sees the stripped path, actions are tried before tools, a close is the Reply of nothing, an
 unrouted POST is logged even when the log cannot be written, and counts_for hands the contract the read
-for the route asked. T-754 pins serve: two requests on one kept-alive connection, a screen read answered
+for the route asked. T-873 pins serve: two requests on one kept-alive connection, a screen read answered
 while an action on another connection still waits, a close that reaches the client with no status
-line, and the request's X-Actor handed to route_action in any header case. T-755 pins, over a real
+line, and the request's X-Actor handed to route_action in any header case. T-874 pins, over a real
 listener, the split of the two count routes, a raw Outcome sent as its own bytes and content type, and
-an exception escaping an action or a tool sent as a closed connection.
+an exception escaping an action or a tool sent as a closed connection. T-875 pins that the path is
+percent-decoded exactly once and stripped of every trailing '/', and that every POST leaves exactly one
+mutation line: the router's own for the two POST read tools and an unrouted POST, none for a write tool.
 Modules under test are imported inside the test, so a module not yet written fails only the tests that
 need it. Nothing is imported from mu_spec.main, mu_spec.counts or mu_spec.slicing: the two count reads
 and the slicing facts are this file's own fakes.
@@ -225,7 +227,7 @@ def test_route_order(tmp_path, monkeypatch):
     assert J(r) == {"state": "refused", "reason": PROGRESS_BAD_INPUT}
     assert calls == []
 
-    # 3. the contract sees the path less its query string and one trailing '/', '/' itself kept
+    # 3. the contract sees the path less its query string and every trailing '/', '/' itself kept
     clear()
     r = route(served, "GET", "/health/?x=1", b"", 0.0)
     assert r.status == 200
@@ -509,3 +511,128 @@ def test_count_routes_raw_answers_and_escapes(tmp_path, monkeypatch):
     reset()
     status, _, _ = send("GET", "/health")
     assert status == 200
+
+
+def values_under(value, key):
+    """Every value under a key named key anywhere in the JSON value."""
+    found = []
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k == key:
+                found.append(v)
+            found.extend(values_under(v, key))
+    elif isinstance(value, list):
+        for v in value:
+            found.extend(values_under(v, key))
+    return found
+
+
+def string_values(value):
+    """Every string value anywhere in the JSON value."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in string_values(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in string_values(v)]
+    return []
+
+
+def test_path_decoding_and_router_log(tmp_path, monkeypatch):
+    import re
+
+    from mu_spec import server
+    from mu_spec.codec import MUTATION_KIND, encode_log_line
+    from mu_spec.contract import NOT_FOUND
+    from mu_spec.declarations import TOOLS
+    from mu_spec.server import route
+
+    fx = make_served(tmp_path, monkeypatch)
+    served = fx.served
+    runtime = served.runtime
+    dispatched: list[tuple[str, object]] = []
+    answered_paths: list[str] = []
+    real_dispatch = server.dispatch
+    real_answer = server.answer
+
+    def dispatch(*args, **kwargs):
+        dispatched.append(
+            (argument(real_dispatch, "name", args, kwargs), argument(real_dispatch, "args", args, kwargs))
+        )
+        return real_dispatch(*args, **kwargs)
+
+    def answer(*args, **kwargs):
+        answered_paths.append(argument(real_answer, "path", args, kwargs))
+        return real_answer(*args, **kwargs)
+
+    monkeypatch.setattr(server, "dispatch", dispatch)
+    monkeypatch.setattr(server, "answer", answer)
+
+    doc_path = discovery_path("get_doc")
+    (P,) = re.findall(r"\{(\w+)\}", doc_path)
+
+    def docs(name):
+        # the name as written, never escaped here
+        return doc_path.replace("{" + P + "}", name)
+
+    def muts():
+        return [rec for rec in runtime.store.read_log() if rec.kind == MUTATION_KIND]
+
+    def line(rec):
+        return json.loads(encode_log_line(rec))
+
+    # 1. get_doc's name arrives percent-decoded exactly once; a decoded '/' is not found
+    dispatched.clear()
+    route(served, "GET", docs("a%20b"), b"", 0.0)
+    assert [args[P] for tool, args in dispatched] == ["a b"]
+    dispatched.clear()
+    route(served, "GET", docs("a%2520b"), b"", 0.0)
+    assert [args[P] for tool, args in dispatched] == ["a%20b"]
+    dispatched.clear()
+    r = route(served, "GET", docs("a%2Fb"), b"", 0.0)
+    assert r.status == 404
+    assert J(r) == NOT_FOUND
+    assert dispatched == []
+
+    # 2. the query is dropped and every trailing '/' stripped before the contract sees the path
+    answered_paths.clear()
+    r = route(served, "GET", "/stats//?q=1", b"", 0.0)
+    assert r.status == 200
+    assert answered_paths == ["/stats"]
+
+    # 3. each POST read tool leaves exactly one mutation line, the router's, whatever its status
+    from mu_spec.calllog import ROUTER_LOGGED_TOOLS
+
+    for t in ROUTER_LOGGED_TOOLS:
+        (spec,) = [s for s in TOOLS if s.name == t]
+        assert spec.method == "POST"
+        m = len(muts())
+        r = route(served, "POST", discovery_path(t, project="p"), b'{"actor": "a"}', 0.0)
+        after = muts()
+        assert len(after) == m + 1, t
+        new = line(after[-1])
+        assert "a" in values_under(new, "actor")
+        assert r.status in values_under(new, "status")
+        assert t in string_values(new)
+
+    # 4. a write tool's POST is logged by its writer alone; dispatch gets the body apart from the path
+    from mu_spec.keys import CallArgs
+
+    sent = {"actor": "a", "entries": []}
+    m = len(muts())
+    dispatched.clear()
+    route(served, "POST", discovery_path("submit_amendment", project="p"), json.dumps(sent).encode("utf-8"), 0.0)
+    assert len(muts()) == m + 1
+    ((tool, args),) = dispatched
+    assert tool == "submit_amendment"
+    assert isinstance(args, CallArgs)
+    assert args.sent == sent
+    assert args["project"] == "p"
+
+    # 5. an unrouted POST leaves one mutation line with its 404
+    m = len(muts())
+    r = route(served, "POST", "/nowhere", b"{}", 0.0)
+    assert r.status == 404
+    after = muts()
+    assert len(after) == m + 1
+    assert 404 in values_under(line(after[-1]), "status")
