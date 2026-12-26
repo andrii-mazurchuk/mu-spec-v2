@@ -108,6 +108,33 @@ def changed_paths(base):
     return [p for p in out.splitlines() if p.strip()]
 
 
+# Generated files no unit owns, each with the manifest of its sources. The page is refreshed by the
+# developer's publish step (pagebuild.check.publish), never by a unit; forge runs that step and commits
+# the page into the unit's PR before merging. It may change here only beside a change to one of its
+# sources, and its bytes are proven by the pytest ratchet's tests/test_page_build.py (page_differs):
+# a page that is not a fresh build of the sources fails CI on its own. Forge PU 86e82670, 2026-12-26.
+GENERATED = {"mu_spec/dashboard.html": "dashboard/manifest.txt"}
+
+
+def generated_exempt(changed, root="."):
+    """The generated paths in `changed` that may sit outside the write_set: those whose sources
+    (the manifest, or a file it lists) changed in the same diff."""
+    out = []
+    for page, manifest in GENERATED.items():
+        if page not in changed:
+            continue
+        try:
+            with open(os.path.join(root, manifest), encoding="utf-8") as f:
+                entries = [e for e in f.read().splitlines() if e]
+        except OSError:
+            continue                      # no manifest: nothing to tie the page to, so no exemption
+        folder = os.path.dirname(manifest)
+        sources = {manifest} | {"%s/%s" % (folder, e) for e in entries}
+        if sources & set(changed):
+            out.append(page)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
@@ -127,7 +154,10 @@ def main():
     number, block = unit_issue(args.repo, key, token)
     write_set = block["write_set"]
     changed = changed_paths(args.base)
-    violations = sidecar.outside_write_set(changed, write_set)
+    exempt = generated_exempt(changed)
+    violations = [p for p in sidecar.outside_write_set(changed, write_set) if p not in exempt]
+    for p in exempt:
+        print("  generated, beside a change to its sources (proven by test_page_build): %s" % p)
 
     print("unit %s (issue #%d, cut %s)" % (key, number, block["cut_seq"]))
     print("  write_set (%d):" % len(write_set))
