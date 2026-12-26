@@ -98,10 +98,11 @@ if __name__ == "__main__":
 
 
 def scratch_install(base, name, main):
+    """An install whose program is its start module mu_spec/main.py, with no mu_spec/__main__.py."""
     package = base / name / "mu_spec"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
-    (package / "__main__.py").write_text(main)
+    (package / "main.py").write_text(main)
     return package.parent
 
 
