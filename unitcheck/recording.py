@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
 from mu_spec.dash.settle import NODE_TIMEOUT_S
@@ -247,15 +247,40 @@ def _sources(run: UnitRun) -> dict[str, Counter[bytes]]:
     return out
 
 
+def _under_every(setting: RunSetting) -> Callable[[int | None], bool]:
+    """Whether a report's span falls under 'every': all spans for all_records, the stretch's faulted calls."""
+    if setting.initial[0] == "every":
+        return lambda span: True
+    starts = [i for i, mode, _ in setting.faults if mode == "every"]
+    if not starts:
+        return lambda span: False
+    lo = starts[0]
+    hi = next((i for i, mode, _ in setting.faults if i > lo and mode != "every"), None)
+    return lambda span: span is not None and span >= lo and (hi is None or span < hi)
+
+
+def _record_key(data: bytes) -> bytes | None:
+    doc = _decoded(data)
+    return content_key(doc) if isinstance(doc, dict) else None
+
+
 def _drop_faults(healthy: UnitRun, faulted: UnitRun) -> tuple[str, ...]:
-    """Per source and content key: the faulted count never above the healthy count less the failed records."""
+    """Per source and content key: the faulted count never above the healthy count less failed(k).
+
+    failed(k) is the faulted run's 'failed' reports at a span not under 'every', plus every report the
+    healthy run made at a span under 'every': there the log's open is refused, so a unit opening its log
+    per append reports nothing failed, yet each such record was dropped. 'lost' is not failed.
+    """
+    under = _under_every(faulted.setting)
     failed: Counter[bytes] = Counter()
     for r in faulted.records:
-        if r.outcome != "failed":
-            continue
-        doc = _decoded(r.data)
-        if isinstance(doc, dict):
-            failed[content_key(doc)] += 1
+        key = _record_key(r.data) if r.outcome == "failed" and not under(r.call) else None
+        if key is not None:
+            failed[key] += 1
+    for r in healthy.records:
+        key = _record_key(r.data) if under(r.call) else None
+        if key is not None:
+            failed[key] += 1
     want = _sources(healthy)
     out: list[str] = []
     for source, counts in _sources(faulted).items():
