@@ -1,8 +1,10 @@
 """The neighbour simulator every destination other than the GitHub stand-in is routed to.
 
-The check sets it per unit run to one of CONDITIONS and reads back whatever reached it. 'present'
-answers each accepted connection with PRESENT_ANSWER as soon as its first read returns, then closes
-it; 'hung' accepts, reads and records and never writes, holding the connection until the unit closes
+The check sets it per unit run to one of CONDITIONS and reads back whatever reached it. Each
+accepted tcp connection is recorded at accept with data b'', and bytes later read from it are added
+to that same record, so a connect that sends nothing still leaves evidence. 'present' answers each
+accepted connection with PRESENT_ANSWER as soon as its first read returns bytes, then closes it,
+and closes one whose first read returns no byte without writing; 'hung' accepts, reads and records and never writes, holding the connection until the unit closes
 it or set or close is called. Under 'refusing' and 'absent' the interposer never connects or sends
 here, so a connection that arrives anyway is read and recorded like under 'hung', and set closes it.
 Datagrams are recorded under every condition and never answered. The simulator decides nothing:
@@ -113,12 +115,14 @@ class Neighbour:
                     return
                 condition, generation = self.condition, self._generation
                 self._open[conn] = condition
+                # Recorded at accept, so a connect that sends nothing still leaves evidence.
+                index = len(self._reached)
+                self._reached.append(Reached("tcp", time.monotonic(), b""))
             threading.Thread(
-                target=self._serve, args=(conn, condition, generation), name="neighbour-conn", daemon=True
+                target=self._serve, args=(conn, condition, generation, index), name="neighbour-conn", daemon=True
             ).start()
 
-    def _serve(self, conn: socket.socket, condition: str, generation: int) -> None:
-        index: int | None = None
+    def _serve(self, conn: socket.socket, condition: str, generation: int, index: int) -> None:
         try:
             while True:
                 try:
@@ -129,12 +133,8 @@ class Neighbour:
                     return
                 with self._lock:
                     if generation == self._generation:
-                        if index is None:
-                            index = len(self._reached)
-                            self._reached.append(Reached("tcp", time.monotonic(), chunk))
-                        else:
-                            entry = self._reached[index]
-                            self._reached[index] = replace(entry, data=entry.data + chunk)
+                        entry = self._reached[index]
+                        self._reached[index] = replace(entry, data=entry.data + chunk)
                 if condition == "present":
                     try:
                         conn.sendall(PRESENT_ANSWER)
@@ -159,9 +159,9 @@ class Neighbour:
                 if self._closed:
                     return
                 continue
-            arrived = time.monotonic()
             with self._lock:
-                self._reached.append(Reached("udp", arrived, data))
+                # Stamped under the lock, so reached() stays ordered by at.
+                self._reached.append(Reached("udp", time.monotonic(), data))
 
 
 def _drop(conn: socket.socket) -> None:
