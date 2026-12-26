@@ -152,7 +152,12 @@ def A(op, event, name=None, asked=None, numeric=False, process=0, child=None):
 def test_attempt_faults_table():
     from shipcheck.standin import GITHUB_HOST
     from unitcheck.interposer import OPS, REVERSE_LOOKUPS
-    from unitcheck.session import BOUND_REVERSE_EVENTS, JUDGED_OPS, NEVER_FAULT_OPS, attempt_faults
+    from unitcheck.session import (
+        BOUND_REVERSE_EVENTS,
+        JUDGED_OPS,
+        NEVER_FAULT_OPS,
+        attempt_faults,
+    )
 
     SI = ("127.0.0.1", 4443)
     B = A("bind", "bind", asked=("127.0.0.1", 19406))
