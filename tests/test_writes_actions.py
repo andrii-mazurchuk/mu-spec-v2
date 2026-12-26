@@ -1,9 +1,10 @@
-"""The six writer person-only actions' handlers in mu_spec.writes.actions (T-822, T-823, T-824).
+"""The six writer person-only actions' handlers in mu_spec.writes.actions (T-859, T-870, T-871).
 
 Their checks before the project lookup are held apart as PRE_ORDERS; cut units calls only take_cut,
 re-raising its refusals unchanged and returning its Built unchanged as a lines turn, judging neither
 soundness nor modules itself; the manifest actions change only their keys over literal manifests in
-today's layout, save the whole manifest as manifest_form gives it, and carry no rewrites. Through a
+today's layout, save the whole manifest as manifest_form (mu_spec.manifest's canonical_manifest itself)
+gives it, and carry no rewrites. Through a
 real writer a taken cut appends one cut-log line, leaves the manifest bytes as they were and records
 its one change line last, after the action's event, and a failed append raises out of submit with
 nothing appended or recorded. Ratify and reject are judged through one fake SlicingFacts: their
@@ -26,7 +27,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 ACTIONS_SOURCE = REPO_ROOT / "mu_spec" / "writes" / "actions.py"
 ACTIONS_PACKAGE = "mu_spec.writes"
 AT = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
-IMPORT_MODULES = ("mu_spec.writer", "mu_spec.refusals", "mu_spec.codec", "mu_spec.rules")
+IMPORT_MODULES = ("mu_spec.writer", "mu_spec.refusals", "mu_spec.codec", "mu_spec.manifest", "mu_spec.rules")
 # what the module may import beyond IMPORT_MODULES
 IMPORT_ALLOWED = ("__future__", "typing", "dataclasses", "datetime", "copy")
 
@@ -179,6 +180,9 @@ def test_writer_action_handlers():
     assert MANIFEST_KEYS["cut_units"] == ()
     assert MANIFEST_KEYS["set_labels"] == ("labels", "pickup")
     assert LABEL_MAX == 50
+    import mu_spec.manifest
+
+    assert manifest_form is mu_spec.manifest.canonical_manifest
 
     # 2. the checks before the project lookup, run with no state
     def pre(action, body):
