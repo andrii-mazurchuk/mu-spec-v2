@@ -1,15 +1,16 @@
-"""mu_spec.server: the request server and its one fixed route order (S-821).
+"""mu_spec.server: the request server and its one fixed route order (S-850).
 
-T-872 pins route's order: both dashboard reads take the raw bytes before today's body parse, the
+T-905 pins route's order: both dashboard reads take the raw bytes before today's body parse, the
 contract sees the stripped path, actions are tried before tools, a close is the Reply of nothing, an
 unrouted POST is logged even when the log cannot be written, and counts_for hands the contract the read
-for the route asked. T-873 pins serve: two requests on one kept-alive connection, a screen read answered
+for the route asked. T-906 pins serve: two requests on one kept-alive connection, a screen read answered
 while an action on another connection still waits, a close that reaches the client with no status
-line, and the request's X-Actor handed to route_action in any header case. T-874 pins, over a real
+line, and the request's X-Actor handed to route_action in any header case. T-907 pins, over a real
 listener, the split of the two count routes, a raw Outcome sent as its own bytes and content type, and
-an exception escaping an action or a tool sent as a closed connection. T-875 pins that the path is
-percent-decoded exactly once and stripped of every trailing '/', and that every POST leaves exactly one
-mutation line: the router's own for the two POST read tools and an unrouted POST, none for a write tool.
+an exception escaping an action or a tool sent as a closed connection. T-908 pins that the path is
+percent-decoded exactly once and stripped of every trailing '/', that the catalogue gets a CallArgs with
+no route or path, and that every POST leaves exactly one mutation line: the router's own for the two
+POST read tools, a write's dry run (admitted or refused) and an unrouted POST, none for a write tool.
 Modules under test are imported inside the test, so a module not yet written fails only the tests that
 need it. Nothing is imported from mu_spec.main, mu_spec.counts or mu_spec.slicing: the two count reads
 and the slicing facts are this file's own fakes.
@@ -99,8 +100,9 @@ def set_environment(monkeypatch, **texts: str) -> None:
         monkeypatch.setenv(ENV_NAMES[field], text)
 
 
-def make_served(tmp_path, monkeypatch) -> Fixture:
-    """A temporary state directory holding project "p", the runtime built over it, and its Served."""
+def make_served(tmp_path, monkeypatch, holding_p=True) -> Fixture:
+    """A temporary state directory, holding project "p" unless told not to, the runtime built over it,
+    and its Served."""
     from mu_spec.actions import action_handlers, bind_actions
     from mu_spec.codec import ProjectRecord
     from mu_spec.dash.assemble import build_dash_parts
@@ -115,7 +117,9 @@ def make_served(tmp_path, monkeypatch) -> Fixture:
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     config = load_config({ENV_NAMES["port"]: "9100", ENV_NAMES["state_dir"]: str(D)}, cwd)[0]
-    Store(config).create_project(ProjectRecord.from_doc("p", dict(DOC, name="p")))
+    store = Store(config)
+    if holding_p:
+        store.create_project(ProjectRecord.from_doc("p", dict(DOC, name="p")))
     monkeypatch.chdir(cwd)
     set_environment(monkeypatch, port="9100", state_dir=str(D))
     stamps = Stamps()
@@ -547,9 +551,19 @@ def test_path_decoding_and_router_log(tmp_path, monkeypatch):
     from mu_spec.declarations import TOOLS
     from mu_spec.server import route
 
-    fx = make_served(tmp_path, monkeypatch)
+    fx = make_served(tmp_path, monkeypatch, holding_p=False)
     served = fx.served
     runtime = served.runtime
+
+    # the initiate request, and "p" created citing it, both through route
+    r = route(served, "POST", discovery_path("post_request"),
+              json.dumps({"type": "initiate", "title": "start p", "actor": "a"}).encode("utf-8"), 0.0)
+    assert "message_id" in J(r), f"fixture: post_request answered no 'message_id': {r.status} {r.body!r}"
+    rid = J(r)["message_id"]
+    r = route(served, "POST", discovery_path("create_project"),
+              json.dumps({"project": "p", "in_response_to": rid, "actor": "a"}).encode("utf-8"), 0.0)
+    assert r.status is not None and 200 <= r.status < 300, f"fixture: create_project: {r.status} {r.body!r}"
+
     dispatched: list[tuple[str, object]] = []
     answered_paths: list[str] = []
     real_dispatch = server.dispatch
@@ -615,21 +629,41 @@ def test_path_decoding_and_router_log(tmp_path, monkeypatch):
         assert r.status in values_under(new, "status")
         assert t in string_values(new)
 
-    # 4. a write tool's POST is logged by its writer alone; dispatch gets the body apart from the path
+    # 4. a write tool's POST is logged by its writer alone; dispatch gets a CallArgs, the body apart
+    #    from the path, with no route or path of its own
     from mu_spec.keys import CallArgs
 
+    sa = discovery_path("submit_amendment", project="p")
     sent = {"actor": "a", "entries": []}
     m = len(muts())
     dispatched.clear()
-    route(served, "POST", discovery_path("submit_amendment", project="p"), json.dumps(sent).encode("utf-8"), 0.0)
+    route(served, "POST", sa + "/", json.dumps(sent).encode("utf-8"), 0.0)
     assert len(muts()) == m + 1
     ((tool, args),) = dispatched
     assert tool == "submit_amendment"
     assert isinstance(args, CallArgs)
     assert args.sent == sent
     assert args["project"] == "p"
+    assert not hasattr(args, "route")
+    assert not hasattr(args, "path")
 
-    # 5. an unrouted POST leaves one mutation line with its 404
+    # 5. a write's dry run, admitted or refused, leaves exactly one mutation line through the real router
+    dry = {"actor": "a", "in_response_to": rid, "dry_run": True}
+    for entries, admitted in (([{"layer": "I", "title": "x"}], True), ([], False)):
+        m = len(muts())
+        r = route(served, "POST", sa, json.dumps(dict(dry, entries=entries)).encode("utf-8"), 0.0)
+        if admitted:
+            assert r.status is not None and 200 <= r.status < 300, f"fixture: dry run: {r.status} {r.body!r}"
+            assert J(r).get("admitted") is True, f"fixture: dry run not admitted: {r.body!r}"
+        else:
+            assert J(r).get("admitted") is not True
+        after = muts()
+        assert len(after) == m + 1, entries
+        strings = string_values(line(after[-1]))
+        assert "submit_amendment" in strings
+        assert sa in strings
+
+    # 6. an unrouted POST leaves one mutation line with its 404
     m = len(muts())
     r = route(served, "POST", "/nowhere", b"{}", 0.0)
     assert r.status == 404
