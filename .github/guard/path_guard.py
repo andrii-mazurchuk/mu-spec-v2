@@ -165,7 +165,11 @@ def main():
     write_set = block["write_set"]
     changed = changed_paths(args.base)
     exempt = generated_exempt(changed)
-    violations = [p for p in sidecar.outside_write_set(changed, write_set) if p not in exempt]
+    # C (forge PU 8af8d739): a separate tester's frozen tests for this unit, written before the code from the
+    # contract's numbered Tests items. Only projects with test_rules.acceptance on have them.
+    frozen = "tests/forge/%s/" % key
+    violations = [p for p in sidecar.outside_write_set(changed, write_set)
+                  if p not in exempt and not p.startswith(frozen)]
     for p in exempt:
         print("  generated, beside a change to its sources (proven by test_page_build): %s" % p)
 
