@@ -1,11 +1,11 @@
-"""The recorded action answers the page's forms are held to: dashcheck.answers (S-227).
+"""The recorded action answers the page's forms are held to: dashcheck.answers (S-856).
 
-T-200 pins answer_faults: every 2xx holding its action's confirm keys and every refusal one of its
-action's refusal forms takes passes, anything else is one fault naming unit, action and source, and an
-action with no record from a unit is a 'no answers' fault. T-201 pins from_verdicts (one running and one
-rebuilt record per verdict but rollback_tickets) and from_forward (a rebuilt record per action entry
-with a unit answer). Modules under test are imported inside the test, so a module not yet written
-fails only the tests that need it.
+T-917 pins answer_faults: forms-conforming answers (a 2xx holding its action's confirm keys, a refusal
+one of its action's refusal forms takes) pass, any other is one fault naming unit, action and source,
+and a unit with no records for an action is a 'no answers' fault. T-918 pins from_verdicts (a running
+and a rebuilt record per verdict but rollback_tickets) and from_forward (a rebuilt record per action
+entry with a unit answer). Modules under test are imported inside the test, so a module not yet written
+fails only the tests that need it; no other test module is imported, the arrangement is restated here.
 """
 
 import json
@@ -28,10 +28,10 @@ def has_literal_dot(template: str) -> bool:
 def test_answer_faults():
     from dashcheck.answers import AnswerRecord, answer_faults
     from dashcheck.forms import pattern_of
-    from mu_spec.refusals import CATALOGUE
-    from mu_spec.writes.reasonform import REASON_FORM
+    from mu_spec.refusals import CATALOGUE, REASON_KEYS
 
-    # N as in the table_faults test, its field names also Python identifiers so TEXT can be formatted
+    # N: the first CATALOGUE name whose template has a '.' outside its fields and only identifier field
+    # names, so TEXT can be formatted
     chosen = [name for name in CATALOGUE
               if has_literal_dot(CATALOGUE[name].template)
               and all(f.isidentifier() for f in field_names(CATALOGUE[name].template))]
@@ -42,7 +42,7 @@ def test_answer_faults():
         return {
             "name": n,
             "status": CATALOGUE[n].status,
-            "field": "reason" if n in REASON_FORM else "error",
+            "field": "reason" if n in REASON_KEYS else "error",
             "pattern": pattern_of(CATALOGUE[n].template),
         }
 
