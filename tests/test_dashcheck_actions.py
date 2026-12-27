@@ -1,16 +1,17 @@
-"""The action page check: dashcheck.actions (S-678).
+"""The action page check: dashcheck.actions (S-857).
 
-T-695 runs the check end to end, the shipped page against the rebuilt unit on the acceptance copy;
-T-696 builds six page variants, each one change to the page source, and requires each to fail by the
-mode its walk names; T-699 pins scenarios() to the declared lists and prepared_project to the one
-project a preparation raised; T-698 applies every preparation scenarios() uses to a restored acceptance
-copy and requires it to raise exactly one project the rebuilt unit lists; T-697 pins ranked_projects
-against a fake unit answering recorded list_projects and get_spine answers; T-693 ranks the acceptance
-copy and compares with the reference unit's own reads; T-694 records the order of restore, preparation,
+T-921 runs the check end to end, the shipped page against the rebuilt unit on the acceptance copy;
+T-922 builds six page variants, each one change to the page source, and requires each to fail by the
+mode its walk names; T-925 pins scenarios() to the declared lists and prepared_project to the one
+project a preparation raised; T-924 applies every preparation scenarios() uses to a restored acceptance
+copy and requires it to raise exactly one project the rebuilt unit lists; T-923 pins ranked_projects
+against a fake unit answering recorded list_projects and get_spine answers; T-919 ranks the acceptance
+copy and compares with the reference unit's own reads; T-920 records the order of restore, preparation,
 pressed project, launch and ranking inside run, the project each scenario's actions name, and the
-'no answers' floor of an empty verdict list.
+'no answers' floor of an empty verdict list. Every unit started here is stopped, and every fake closed,
+on every path.
 
-The acceptance inputs are those of S-655's fixture: the reference install named by
+The acceptance inputs are those of the acceptance inputs fixture (S-782): the reference install named by
 MU_SPEC_REFERENCE_INSTALL, its prompts folder, and a staged store holding projects/ copied once from
 MU_SPEC_ACCEPTANCE_STORE; this module lies outside tests/acceptance, so it stages them the same way
 itself. Units are started through the shared launch (S-544) against a GitHub stand-in reset with the
@@ -47,7 +48,7 @@ BUILD_TIMEOUT_S = 120.0
 # --- the acceptance inputs ---------------------------------------------------------------------------
 
 class Acceptance:
-    """The acceptance inputs and S-680's verdicts, each made once per session on first use. Nothing is
+    """The acceptance inputs and the action check's (S-805) verdicts, each made once per session on first use. Nothing is
     read in fixture setup: a test reaches them only after importing the modules it judges, so an unset
     variable never hides the absent implementation behind a setup error."""
 
@@ -57,7 +58,7 @@ class Acceptance:
         self._verdicts = None
 
     def inputs(self):
-        """running_install, staged_store and pristine_prompts, as S-655's acceptance_inputs gives them."""
+        """running_install, staged_store and pristine_prompts, as S-782's acceptance_inputs gives them."""
         if self._inputs is None:
             running_install = os.environ.get(REFERENCE_INSTALL_VAR)
             if not running_install:
@@ -79,11 +80,10 @@ class Acceptance:
         return self._inputs
 
     def action_verdicts(self):
-        """S-680 run's verdicts over the running and the rebuilt unit, run once before the page check."""
+        """S-805 run's verdicts over the running and the rebuilt unit, run once before the page check."""
         if self._verdicts is None:
             from actioncheck import run
             from startcheck.ownenv import own_env
-
             from startcheck.runner import UnitCommand
 
             inputs = self.inputs()
@@ -172,8 +172,8 @@ def entry_count(port, project):
 
 
 def restored(tmp_path, name, inputs, store_prep=None):
-    """A check root under tmp_path restored from the staged store by S-491's restore, then, when
-    store_prep is given, raised by S-680's prepare."""
+    """A check root under tmp_path restored from the staged store by S-692's restore, then, when
+    store_prep is given, raised by S-805's prepare."""
     from startcheck.runner import restore
 
     root = check_root(tmp_path, name)
@@ -193,7 +193,6 @@ def unit_on(cmd, root):
     from shipcheck.launch import launch
     from shipcheck.standin import StandIn
     from startcheck.ownenv import own_env
-
     from startcheck.runner import stop
 
     standin = StandIn()
@@ -321,8 +320,8 @@ def variant_edits(give_up_status):
 
 def build_variant(where, rel, edit):
     """(page source root, install root) of one variant: the page source copied with one edit, built by
-    S-13's build into its own page, and a copy of the rebuilt package serving that page."""
-    from pagebuild.check import BUILD_COMMAND, COMMITTED_PAGE, OUT_PAGE
+    the page build (S-13) into its own page, and a copy of the rebuilt package serving that page."""
+    from pagebuild.check import BUILD_COMMAND, OUT_PAGE, PAGE_PATH
 
     page_root = where / "page"
     shutil.copytree(DASHBOARD, page_root, ignore=shutil.ignore_patterns("node_modules", "out"))
@@ -339,11 +338,11 @@ def build_variant(where, rel, edit):
 
     install = where / "install"
     shutil.copytree(REPO / "mu_spec", install / "mu_spec", ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copyfile(page, install / COMMITTED_PAGE)
+    shutil.copyfile(page, install / PAGE_PATH)
     return str(page_root), str(install)
 
 
-# --- T-695 ------------------------------------------------------------------------------------------------
+# --- T-921 ------------------------------------------------------------------------------------------------
 
 @pytest.mark.acceptance
 def test_action_page_check_end_to_end(tmp_path, acceptance):
@@ -384,7 +383,7 @@ def test_action_page_check_end_to_end(tmp_path, acceptance):
         assert p in set(projects) | prepared and a in ACTION_NAMES, (p, a, n)
 
 
-# --- T-696 ------------------------------------------------------------------------------------------------
+# --- T-922 ------------------------------------------------------------------------------------------------
 
 @pytest.mark.acceptance
 def test_page_variants_fail(tmp_path, acceptance):
@@ -393,7 +392,6 @@ def test_page_variants_fail(tmp_path, acceptance):
     from dashcheck.forms import read_tables
     from dashcheck.forward import NODE_GIVE_UP
     from startcheck.ownenv import own_env
-
     from startcheck.runner import UnitCommand
 
     inputs, action_verdicts = acceptance.inputs(), acceptance.action_verdicts()
@@ -450,7 +448,7 @@ def test_page_variants_fail(tmp_path, acceptance):
     assert not missed, "\n".join(missed)
 
 
-# --- T-699 ------------------------------------------------------------------------------------------------
+# --- T-925 ------------------------------------------------------------------------------------------------
 
 def test_scenarios_and_prepared_project(tmp_path):
     from actioncheck import cases
@@ -523,7 +521,7 @@ def test_scenarios_and_prepared_project(tmp_path):
         assert {Path(p) for p in stored_tree(pristine)} == set(originals), name
 
 
-# --- T-698 ------------------------------------------------------------------------------------------------
+# --- T-924 ------------------------------------------------------------------------------------------------
 
 @pytest.mark.acceptance
 def test_every_preparation_raises_one_project(tmp_path, acceptance):
@@ -552,7 +550,7 @@ def test_every_preparation_raises_one_project(tmp_path, acceptance):
         assert stored_tree(inputs.staged_store) == pristine, store_prep
 
 
-# --- T-697 ------------------------------------------------------------------------------------------------
+# --- T-923 ------------------------------------------------------------------------------------------------
 
 class FakeUnit:
     """Answers list_projects and get_spine for the projects in spines at their declared method and path,
@@ -608,7 +606,6 @@ class FakeUnit:
 @pytest.mark.acceptance
 def test_ranked_projects_order(tmp_path, acceptance):
     from dashcheck.actions import ranked_projects
-
     from startcheck.runner import REACH_HOST
 
     inputs = acceptance.inputs()
@@ -629,29 +626,30 @@ def test_ranked_projects_order(tmp_path, acceptance):
         return {**sp, sp_field: sp[sp_field][:n]}
 
     fake = FakeUnit(REACH_HOST, {**lp, lp_field: ["c", "b", "a"]}, {"c": spine(9), "b": spine(5), "a": spine(9)})
-    empty = FakeUnit(REACH_HOST, {**lp, lp_field: []}, {})
     try:
-        # (-count, name): a, c, b; name order alone gives a, b, c; the listing's order on ties c, a, b;
-        # ascending count b, a, c
-        assert ranked_projects(fake.port) == ("a", "c", "b")
-        # one list_projects and one get_spine per listed project, each at its declared method and path
-        seen = fake.seen()
-        assert len(seen) == 4 and sorted(seen) == sorted(
-            [tool_path("list_projects")] + [tool_path("get_spine", p) for p in "cba"]), seen
+        empty = FakeUnit(REACH_HOST, {**lp, lp_field: []}, {})
+        try:
+            # (-count, name): a, c, b; name order alone gives a, b, c; the listing's order on ties c, a, b;
+            # ascending count b, a, c
+            assert ranked_projects(fake.port) == ("a", "c", "b")
+            # one list_projects and one get_spine per listed project, each at its declared method and path
+            seen = fake.seen()
+            assert len(seen) == 4 and sorted(seen) == sorted(
+                [tool_path("list_projects")] + [tool_path("get_spine", p) for p in "cba"]), seen
 
-        with pytest.raises(ValueError):
-            ranked_projects(empty.port)
+            with pytest.raises(ValueError):
+                ranked_projects(empty.port)
+        finally:
+            empty.close()
     finally:
         fake.close()
-        empty.close()
 
 
-# --- T-693 ------------------------------------------------------------------------------------------------
+# --- T-919 ------------------------------------------------------------------------------------------------
 
 @pytest.mark.acceptance
 def test_ranked_projects_on_the_copy(tmp_path, acceptance):
     from dashcheck.actions import ranked_projects
-
     from startcheck.variants import STORE
 
     inputs = acceptance.inputs()
@@ -677,7 +675,7 @@ def test_ranked_projects_on_the_copy(tmp_path, acceptance):
     assert not changed, changed
 
 
-# --- T-694 ------------------------------------------------------------------------------------------------
+# --- T-920 ------------------------------------------------------------------------------------------------
 
 @pytest.mark.acceptance
 def test_run_prepares_and_presses_the_prepared_project(tmp_path, acceptance, monkeypatch):
