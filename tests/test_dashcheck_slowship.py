@@ -1,10 +1,10 @@
-"""The action page check's long Ship run: dashcheck.slowship (S-223).
+"""The action page check's long Ship run: dashcheck.slowship (S-854).
 
-T-193 pins slow_script: the base script with hold = RUN_HOLD_INDEX and every other field as it was,
-base itself unchanged. T-194 pins the Releaser against a fake stand-in: one release, RUN_HOLD_S after
-the hold arrives rather than after start(); a stop before the hold releases nothing; a stop during it
-releases once, within stop(), and nothing follows. Modules under test are imported inside the test, so
-a module not yet written fails only the tests that need it.
+T-913 pins slow_script: the base script with hold = RUN_HOLD_INDEX (S-852) and every other field as
+it was, base itself unchanged. T-914 pins the Releaser against a fake stand-in: one release,
+RUN_HOLD_S after the hold arrives rather than after start(); a stop before the hold releases nothing;
+a stop during it releases once, within stop(), and nothing follows. Modules under test are imported
+inside the test, so a module not yet written fails only the tests that need it.
 """
 
 import dataclasses
@@ -13,12 +13,12 @@ import time
 
 
 def empty_repository_script():
-    # the empty-repository script the action check resets the stand-in with (S-234): no issues,
-    # no links, numbering from 1, a login and push, no fault of any kind
-    from shipcheck.standin import Script
+    # the empty-repository script the action check uses (S-805): the script of the Ship check
+    # scenario whose preparation it applies, SHIP_PREP_SCENARIOS = ('empty_repo',)
+    from actioncheck import SHIP_PREP_SCENARIOS
+    from shipcheck.judge import scenario
 
-    return Script(issues=(), links=(), next_number=1, next_id=1, user={"login": "x"}, push=True,
-                  refuse={}, unanswered=frozenset(), hold=None)
+    return scenario(SHIP_PREP_SCENARIOS[0]).script
 
 
 def test_slow_script_changes_hold_only():
