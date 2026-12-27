@@ -1,10 +1,10 @@
-"""The six writer person-only actions' write handlers and their checks (S-757).
+"""The six writer person-only actions' write handlers and their checks (S-803).
 
 Cut units, ratify, reject, set repo, set labels and grant delegation each run as one turn on the
 project's writer, checked in the running unit's order with refusals from the one catalogue. The
 checks that come before the project lookup are held apart as PRE_ORDERS and run with no state. The
 three settings actions are manifest turns rewriting only their MANIFEST_KEYS, then saving the whole
-manifest as manifest_form gives it. Ratify is a manifest turn on slices followed by record rewrites (the held behaviour filed per
+manifest as manifest_form (mu_spec.manifest's canonical_manifest) gives it. Ratify is a manifest turn on slices followed by record rewrites (the held behaviour filed per
 receiving slice, then the unassigned rest, then the proposal state); reject rewrites the proposal
 state alone; both are judged through one SlicingFacts. Cut units is a lines turn: it returns the
 Ship part's take_cut Built unchanged, so the writer appends the one cut-log line and never writes
@@ -18,6 +18,8 @@ import datetime
 # typing's aliases, not collections.abc's: the module imports only typing beyond its four mu_spec parts
 from typing import Callable, Mapping, NamedTuple, Protocol, Sequence  # noqa: UP035
 
+# read qualified: its MANIFEST_KEYS and canonical_id clash with this module's names
+import mu_spec.manifest
 from mu_spec.codec import (
     MUTATION_KIND,
     LogRecord,
@@ -51,11 +53,12 @@ PROPOSAL_PENDING = "pending"
 # the running unit's service.ratify and reject_proposal
 RATIFIED_FIELD = "ratified"
 REJECTION_FIELD = "last_rejection"
-# storage's manifest save: the whole manifest, these keys in this order
-MANIFEST_ORDER = ("project", "slices", "allocation", "modules", "repo", "labels", "pickup", "delegation")
-MANIFEST_DEFAULTS: Mapping[str, object] = {"repo": None, "labels": [], "pickup": [], "delegation": None}
+# iss-4417: the whole manifest every save writes is mu_spec.manifest's alone; no form of its own here
+MANIFEST_ORDER = mu_spec.manifest.MANIFEST_KEYS
+MANIFEST_DEFAULTS = mu_spec.manifest.MANIFEST_DEFAULTS
 # storage.Slice.type's default, given a proposed slice with no stored namesake
 PROPOSED_TYPE = "slice"
+manifest_form = mu_spec.manifest.canonical_manifest
 
 # the running unit's storage layout: the behaviour layer's directory, its holding file, the proposal
 _BEHAVIOUR_DIR = "behaviour"
@@ -128,7 +131,7 @@ class SlicingFacts(Protocol):
 
 
 def _parse_id(raw: object) -> str:
-    """The canonical spelling of an identifier, or ValueError with identifiers.parse's message."""
+    """The canonical spelling of an identifier, or ValueError with identifiers.parse's message (UNREADABLE_ID's detail)."""
     text = str(raw)
     body = text.strip()
     if (len(body) < 3 or not "A" <= body[0] <= "Z" or body[1] not in _SEPARATORS
@@ -143,70 +146,23 @@ def _parse_id(raw: object) -> str:
 
 
 def canonical_id(raw: object) -> str | None:
-    """A proposed member in the running unit's spelling (identifiers.parse, then str); None when not one."""
+    """mu_spec.manifest.canonical_id of a str; None for a non-str or one it cannot read."""
     if not isinstance(raw, str):
         return None
     try:
-        return _parse_id(raw)
-    except ValueError:
+        return mu_spec.manifest.canonical_id(raw)
+    except mu_spec.manifest.ManifestUnloadable:
         return None
 
 
 def _canonical(raw: object) -> str:
     """raw's canonical spelling, or raw as text when it is not an identifier."""
-    try:
-        return _parse_id(raw)
-    except ValueError:
-        return str(raw)
-
-
-def _sorted_ids(ids: object, unique: bool) -> object:
-    """ids as canonical ids in str order (repeats removed when unique); ids itself when not a list."""
-    if not isinstance(ids, (list, tuple)):
-        return thaw_value(ids)
-    spelled = [canonical_id(i) or thaw_value(i) for i in ids]
-    if unique:
-        spelled = list(dict.fromkeys(spelled))
-    return sorted(spelled, key=str)
-
-
-def manifest_form(doc: Mapping) -> dict:
-    """The manifest as the running unit's storage saves it: MANIFEST_ORDER keys only, in that order."""
-    form: dict[str, object] = {}
-    form["project"] = thaw_value(doc.get("project"))
-    slices = doc.get("slices")
-    if isinstance(slices, Mapping):
-        out: dict[str, object] = {}
-        for name in sorted(slices, key=str):
-            value = slices[name]
-            if isinstance(value, Mapping):
-                one: dict[str, object] = {"members": _sorted_ids(value.get("members"), unique=True)}
-                if "type" in value:
-                    one["type"] = thaw_value(value["type"])
-                out[name] = one
-            else:
-                out[name] = thaw_value(value)
-        form["slices"] = out
-    else:
-        form["slices"] = {} if slices is None else thaw_value(slices)
-    allocation = doc.get("allocation")
-    form["allocation"] = {} if allocation is None else thaw_value(allocation)
-    modules = doc.get("modules")
-    if isinstance(modules, Mapping):
-        form["modules"] = {path: _sorted_ids(modules[path], unique=False) for path in sorted(modules, key=str)}
-    else:
-        form["modules"] = {} if modules is None else thaw_value(modules)
-    repo = doc.get("repo", MANIFEST_DEFAULTS["repo"])
-    form["repo"] = None if repo == "" else thaw_value(repo)
-    form["labels"] = thaw_value(doc.get("labels", MANIFEST_DEFAULTS["labels"]))
-    form["pickup"] = thaw_value(doc.get("pickup", MANIFEST_DEFAULTS["pickup"]))
-    delegation = doc.get("delegation")
-    form["delegation"] = thaw_value(delegation) if isinstance(delegation, Mapping) else None
-    return form
+    canon = canonical_id(raw)
+    return str(raw) if canon is None else canon
 
 
 def _save(doc: dict) -> None:
-    """Replace doc's content with its manifest_form."""
+    """Replace doc's content with its manifest_form; a ManifestUnloadable leaves build unwritten."""
     form = manifest_form(doc)
     doc.clear()
     doc.update(form)
