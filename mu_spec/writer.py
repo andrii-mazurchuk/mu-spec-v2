@@ -1,4 +1,4 @@
-"""One project's writer: a FIFO worker that checks against committed state, then commits (S-640).
+"""One project's writer: a FIFO worker that checks against committed state, then commits (S-848).
 
 Each ProjectWriter owns one queue and one worker thread; every write, dry run and snapshot of its
 project is one job on that queue, handled one at a time in arrival order. A job is one of three
@@ -35,8 +35,16 @@ from mu_spec.codec import (
     stored_form,
 )
 from mu_spec.keys import REPLAY_STATUS, key_line, lookup, replay_body
+from mu_spec.manifest import canonical_manifest
 from mu_spec.outside import Clock
-from mu_spec.refusals import CheckContext, CheckOrder, Refused, refusal_body, run_checks
+from mu_spec.refusals import (
+    REASON_KEYS,
+    CheckContext,
+    CheckOrder,
+    Refused,
+    refusal_body,
+    run_checks,
+)
 from mu_spec.store import Store
 
 # the running unit's Manifest.allocation: layer -> the last number handed out (storage.allocate)
@@ -155,6 +163,26 @@ class WriteHandler(Protocol):
     # optional: refusal_log_records(call, refused, at) -> tuple[LogRecord, ...], read by REFUSAL_RECORDS
 
 
+def _refused_outcome(r: Refused) -> Outcome:
+    """The refused answer at r.status: {'error': message}, or for a REASON_KEYS member the reason form,
+    r.extra's keys in order with the message under 'reason' (in its slot where extra holds one, else
+    right after the first False value, else last)."""
+    if r.refusal.name not in REASON_KEYS:
+        return Outcome(r.status, refusal_body(r))
+    if "reason" in r.extra:
+        return Outcome(r.status, {k: (r.message if k == "reason" else v) for k, v in r.extra.items()})
+    body: dict[str, object] = {}
+    placed = False
+    for k, v in r.extra.items():
+        body[k] = v
+        if not placed and v is False:
+            body["reason"] = r.message
+            placed = True
+    if not placed:
+        body["reason"] = r.message
+    return Outcome(r.status, body)
+
+
 @dataclass(frozen=True)
 class _Refusal:
     """A refused job that is not a dry run: its answer, and what the handler's records are made from."""
@@ -253,7 +281,7 @@ class ProjectWriter:
         with store.publishing(project):
             for i in range(len(rewrites) + 1):
                 if i == built.manifest_at:
-                    store.write_record(ProjectRecord.from_doc(project, doc))
+                    store.write_record(ProjectRecord.from_doc(project, canonical_manifest(doc)))
                 if i < len(rewrites):
                     store.replace_file(project, rewrites[i].relpath, rewrites[i].content)
 
@@ -308,7 +336,7 @@ class ProjectWriter:
         except Refused as r:
             if call.dry_run:
                 return handler.recast_dry(r)
-            return _Refusal(Outcome(r.status, refusal_body(r)), r, at)
+            return _Refusal(_refused_outcome(r), r, at)
         kind = self._kind(call, state, doc, built)
         if call.dry_run:
             return handler.recast_dry(built)
