@@ -3,8 +3,8 @@
 The three measuring tools call exactly the mu_spec.measure functions its CALLERS gives them, over the
 held record and after their checks have passed, and place each returned value where the running unit
 places that measurement; nothing here computes a measurement of its own. score_slicing is declared
-POST, as the running unit declares it, and writes nothing. get_proposal shows the stored proposal
-state and, for a pending proposal, the answer score_slicing gives for it (None where that refuses),
+POST, as the running unit declares it, and writes nothing. get_proposal refuses an unheld project
+(UNKNOWN_PROJECT), else shows the stored proposal state ('none' when no readable file is held) and, for a pending proposal, the answer score_slicing gives for it (None where that refuses),
 so the score it attaches is that tool's and never a second computation.
 """
 
@@ -121,7 +121,8 @@ def get_proposal(runtime, args: Mapping[str, object]) -> Outcome:
             )
         return out
 
-    return answer(runtime, args, (), form)
+    # UNKNOWN_PROJECT first: the running unit's proposal path refuses an unheld project before reading
+    return answer(runtime, args, (("project", check_project),), form)
 
 
 # -- get_insights ---------------------------------------------------------------------------------
