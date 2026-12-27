@@ -1,13 +1,14 @@
-"""The forwarding stand-in between the framed page and the rebuilt unit: dashcheck.forward (S-226).
+"""The forwarding stand-in between the framed page and the rebuilt unit: dashcheck.forward (S-855).
 
-T-198 pins that a dropped action closes the page's connection without reaching the unit and is still
+T-915 pins that a dropped action closes the page's connection without reaching the unit and is still
 counted where the page sends it, that requests are classed by kind, and that reset empties the log and
-returns every action to answer mode; T-199 pins commit_give_up (relayed at once, NODE_GIVE_UP no earlier
+returns every action to answer mode; T-916 pins commit_give_up (relayed at once, NODE_GIVE_UP no earlier
 than NODE_TIMEOUT_S, the unit's answer kept) and give_up_commit_late (the action relayed only after the
 answer to the first control-view screen read sent after its give-up). The unit is a fake http.server
 that records every request and answers 200 {"ok":1}. Action requests go over a raw socket, so a closed
 connection and a second response on one connection are both seen as such. Modules under test are
-imported inside the test, so a module not yet written fails only the tests that need it.
+imported inside the test, so a module not yet written fails only the tests that need it; no test module
+is imported. The stand-in may record an answer just after writing it, so the log is read once settled.
 """
 
 import http.client
@@ -154,7 +155,6 @@ def arrange():
     from mu_spec.dash.progress import PROGRESS_PATH
     from mu_spec.dash.read import SCREEN_PATH
     from mu_spec.declarations import ACTIONS, find_action
-
     from startcheck.runner import REACH_HOST
 
     names = [spec.name for spec in ACTIONS if spec.name != "rollback_tickets"]
@@ -179,10 +179,21 @@ def arrange():
     def scr(view):
         body = {"project": "p", "fallback": False, "view": view, "filter": None, "part": "whole",
                 "held": None, "list_token": None}
-        return PREFIX + SCREEN_PATH.lstrip("/"), json.dumps(body).encode("utf-8")
+        return url(PREFIX, SCREEN_PATH), json.dumps(body).encode("utf-8")
 
-    prg = (PREFIX + PROGRESS_PATH.lstrip("/"), json.dumps({"project": "p", "run": None}).encode("utf-8"))
-    return fake, f, PREFIX + act_rel, spec.method, scr, prg, "/" + act_rel
+    prg = (url(PREFIX, PROGRESS_PATH), json.dumps({"project": "p", "run": None}).encode("utf-8"))
+    return fake, f, url(PREFIX, act_rel), spec.method, scr, prg, "/" + act_rel
+
+
+def url(prefix, p):
+    """PREFIX and p joined by exactly one '/'."""
+    return prefix.rstrip("/") + "/" + p.lstrip("/")
+
+
+def settled(f, seconds=2.0):
+    """f.log() once every relayed entry, whose answer the page has read, has that answer recorded."""
+    wait_for(lambda: all(e.relayed_at is None or e.answered is not None for e in f.log()), seconds)
+    return f.log()
 
 
 def wait_for(cond, seconds):
@@ -196,7 +207,6 @@ def wait_for(cond, seconds):
 
 def test_drop_counts_and_kinds():
     from dashcheck.browser import PREFIX
-
     from startcheck.runner import REACH_HOST
 
     fake, f, act, method, scr, prg, unit_act = arrange()
@@ -227,11 +237,11 @@ def test_drop_counts_and_kinds():
         assert fake.seen() == [], fake.seen()
 
         # 2. page, screen and progress requests: classed by kind, relayed and answered unchanged
-        page = http_call(REACH_HOST, f.port, "GET", PREFIX)
+        page = http_call(REACH_HOST, f.port, "GET", url(PREFIX, ""))
         screen = http_call(REACH_HOST, f.port, "POST", *scr("ship"))
         progress = http_call(REACH_HOST, f.port, "POST", *prg)
         assert page == screen == progress == UNIT_ANSWER, (page, screen, progress)
-        log = f.log()
+        log = settled(f)
         assert [e.kind for e in log] == ["action", "page", "screen", "progress"], log
         assert [e.n for e in log] == [1, 2, 3, 4], log
         assert [e.at for e in log] == sorted(e.at for e in log), log
@@ -273,7 +283,6 @@ def test_give_up_modes():
     from dashcheck.browser import PREFIX
     from dashcheck.forward import NODE_GIVE_UP
     from mu_spec.dash.settle import NODE_TIMEOUT_S
-
     from startcheck.runner import REACH_HOST
 
     fake, f, act, method, scr, _, unit_act = arrange()
@@ -283,6 +292,8 @@ def test_give_up_modes():
     def unit_actions():
         return [r for r in fake.seen() if r[1].split("?", 1)[0] == unit_act]
 
+    done = threading.Event()
+    presser = None
     try:
         # Case A: commit_give_up relays at once and answers NODE_GIVE_UP at NODE_TIMEOUT_S
         f.set_mode("set_repo", "commit_give_up")
@@ -299,7 +310,7 @@ def test_give_up_modes():
         assert relayed[0][2] < t + 0.5, relayed[0][2] - t
         assert answer == tuple(NODE_GIVE_UP), (answer, NODE_GIVE_UP)
         assert answered_at >= t + NODE_TIMEOUT_S, answered_at - t
-        actions = [e for e in f.log() if e.kind == "action"]
+        actions = [e for e in settled(f) if e.kind == "action"]
         assert len(actions) == 1, f.log()
         assert actions[0].unit_answer == UNIT_ANSWER, actions[0]
         assert actions[0].answered == tuple(NODE_GIVE_UP), actions[0]
@@ -309,7 +320,6 @@ def test_give_up_modes():
         with fake.lock:
             fake.requests.clear()
         f.set_mode("set_repo", "give_up_commit_late")
-        done = threading.Event()
         page = {}
 
         def press():
@@ -343,7 +353,7 @@ def test_give_up_modes():
         assert page["answered_at"] >= t + NODE_TIMEOUT_S, page["answered_at"] - t
         assert page["after"] == b"", ("the action's connection got more than one response", page["after"])
 
-        log = f.log()
+        log = settled(f)
         screens = [e for e in log if e.kind == "screen"]
         assert [e.view for e in screens] == ["ship", "spine", "ship"], log
         for e in screens:
@@ -359,5 +369,8 @@ def test_give_up_modes():
         assert actions[0].answered == tuple(NODE_GIVE_UP), actions[0]
         assert f.received("set_repo") == 1
     finally:
+        done.set()
+        if presser is not None:
+            presser.join(CALL_TIMEOUT_S)
         f.close()
         fake.close()
