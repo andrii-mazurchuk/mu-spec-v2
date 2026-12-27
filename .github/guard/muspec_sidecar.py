@@ -21,9 +21,26 @@ MIDDLE_DOT = "·"
 REQUIRED = ("key", "anchor", "kind", "repo", "cut_seq", "write_set",
             "blocked_by", "mutex", "file_scope")
 
+# A withdrawal issue (mu-spec TICKETS.md section 4a, item 12): Ship asks for what a unit that left the cut
+# left behind to be removed. Its key is the unit's key plus this suffix; nothing waits on it.
+WITHDRAWAL_SUFFIX = "!withdrawn"
+WITHDRAWAL_REQUIRED = ("key", "anchor", "kind", "repo", "cut_seq", "withdrawn_after", "remove",
+                       "retired", "blocked_by")
+
 # git refuses these in a ref name. Keys are branch names verbatim, so a key
 # carrying one is unusable rather than merely ugly.
 _REF_ILLEGAL = set(":~^?*[\\ \t")
+
+
+# A test unit's key: S-n-T, or one of its parts S-n-T1, S-n-T2 ... (mu-spec splits an oversized test
+# unit by file, TICKETS.md section 8 item 10).
+_TEST_SUFFIX = re.compile(r"-T\d*$")
+
+
+def test_suffix(key):
+    """'-T', '-T2', ... when key names a test unit or one of its parts, else ''."""
+    m = _TEST_SUFFIX.search(key or "")
+    return m.group(0) if m else ""
 
 
 class Malformed(Exception):
@@ -48,15 +65,24 @@ def parse(body):
     try:
         d = json.loads(blocks[-1])
     except ValueError as e:
-        raise Malformed("last ```json fence is not valid JSON: %s" % e) from e
+        raise Malformed("last ```json fence is not valid JSON: %s" % e)
 
-    missing = [f for f in REQUIRED if f not in d]
-    if missing:
-        raise Malformed("sidecar missing %s" % ", ".join(missing))
-    if d["kind"] not in ("implementation", "test"):
-        raise Malformed("unknown kind %r" % d["kind"])
-    if not d["write_set"]:
-        raise Malformed("empty write_set: nothing to guard")
+    if d.get("kind") == "withdrawal":
+        missing = [f for f in WITHDRAWAL_REQUIRED if f not in d]
+        if missing:
+            raise Malformed("withdrawal sidecar missing %s" % ", ".join(missing))
+        if not d["key"].endswith(WITHDRAWAL_SUFFIX):
+            raise Malformed("withdrawal key %r lacks %s" % (d["key"], WITHDRAWAL_SUFFIX))
+        # its scope until withdrawal_scope() adds the withdrawn unit's own write set (see there)
+        d = {**d, "write_set": list(d["remove"]), "mutex": [], "file_scope": {}}
+    else:
+        missing = [f for f in REQUIRED if f not in d]
+        if missing:
+            raise Malformed("sidecar missing %s" % ", ".join(missing))
+        if d["kind"] not in ("implementation", "test"):
+            raise Malformed("unknown kind %r" % d["kind"])
+        if not d["write_set"]:
+            raise Malformed("empty write_set: nothing to guard")
 
     # Reject the pre-2026-09-29 spelling rather than normalising it. mu-spec
     # accepts both on input forever because its history holds the old form; we
@@ -76,6 +102,14 @@ def parse(body):
             raise Malformed("%s carries U+00B7 keys: %s" % (field, bad))
 
     return d
+
+
+def withdrawal_scope(block, withdrawn):
+    """A withdrawal's write set: the orphaned paths it must delete, plus the withdrawn unit's own last
+    write set (the sidecar of issue #withdrawn_after), where the code serving its retired entries lives.
+    A file there that a live unit still declares may be edited, never deleted whole: keeping what a live
+    unit needs is the role's rule, and CI judges it. Both forge and the target repo's path-guard use this."""
+    return {**block, "write_set": sorted(set(block["remove"]) | set(withdrawn.get("write_set") or []))}
 
 
 def branch_name(key):
@@ -161,6 +195,27 @@ def f(): return 1
         assert "U+00B7" in str(e)
     else:
         raise AssertionError("parse accepted a middle-dot key")
+
+    # a withdrawal issue (TICKETS.md 4a): parsed, its scope the paths to remove until widened
+    wd = parse('```json\n%s\n```' % json.dumps(
+        {"key": "S-9!withdrawn", "anchor": "S-9", "kind": "withdrawal", "repo": "o/r", "cut_seq": 5,
+         "withdrawn_after": 12, "claimed": False, "remove": ["a/old.py"],
+         "retired": [{"id": "S-9", "successor": None}], "blocked_by": []}))
+    assert wd["write_set"] == ["a/old.py"] and wd["mutex"] == [] and wd["file_scope"] == {}
+    assert withdrawal_scope(wd, {"write_set": ["a/x.py", "a/old.py"]})["write_set"] == ["a/old.py", "a/x.py"]
+    assert parse('```json\n{"key": "S-9!withdrawn", "anchor": "S-9", "kind": "withdrawal", "repo": "o/r", '
+                 '"cut_seq": 5, "withdrawn_after": 12, "remove": [], "retired": [], "blocked_by": []}\n```'
+                 )["write_set"] == []                     # retired entries only: scope comes from #12
+    for bad in ('{"key": "S-9", "anchor": "S-9", "kind": "withdrawal", "repo": "o/r", "cut_seq": 5, '
+                '"withdrawn_after": 1, "remove": [], "retired": [], "blocked_by": []}',
+                '{"key": "S-9!withdrawn", "kind": "withdrawal"}'):
+        try:
+            parse("```json\n%s\n```" % bad)
+        except Malformed:
+            pass
+        else:
+            raise AssertionError("parse accepted a bad withdrawal %s" % bad)
+    assert branch_name("S-9!withdrawn") == "S-9!withdrawn"     # '!' is legal in a git ref
 
     print("muspec_sidecar: all checks pass")
 
