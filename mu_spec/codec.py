@@ -1,4 +1,4 @@
-"""Lossless decode and encode of every stored record, in the running unit's exact form (S-758).
+"""Lossless decode and encode of every stored record, in the running unit's exact form (S-924).
 
 A project's manifest, its cut log, Ship log and key log, its further stored files (the proposal state
 and the entry files), the request inbox, the issue log and the one lifecycle log are decoded into a deeply immutable
@@ -92,6 +92,17 @@ def _host(text: bytes) -> bytes:
 
 # -- line files -----------------------------------------------------------------------------------
 
+# 'project' is the cut log and the Ship log; the running unit appends all five kinds in text mode
+LINE_FILES: tuple[str, ...] = ("project", "key", "inbox", "issues", "log")
+TEXT_MODE_LINE_FILES: tuple[str, ...] = LINE_FILES
+
+
+def line_end(kind: str) -> bytes:
+    """The bytes that end each encoded line of a line file of this kind, as its text-mode append writes them."""
+    if kind not in LINE_FILES:
+        raise ValueError(f"{kind!r} is not a line file kind")
+    return _host(b"\n") if kind in TEXT_MODE_LINE_FILES else b"\n"
+
 
 @dataclass(frozen=True)
 class ProjectLine:
@@ -166,12 +177,12 @@ def decode_project_log(location: str, data: bytes) -> ProjectLog:
 
 
 def encode_project_line(doc: Mapping[str, object]) -> bytes:
-    return _dumps(doc, ensure_ascii=False) + b"\n"
+    return _dumps(doc, ensure_ascii=False) + line_end("project")
 
 
 def encode_key_line(doc: Mapping[str, object]) -> bytes:
     # the running unit's ProjectStore.remember: json.dumps in its default form
-    return _dumps(doc) + b"\n"
+    return _dumps(doc) + line_end("key")
 
 
 def with_lines(
@@ -197,7 +208,7 @@ def decode_inbox(data: bytes) -> Inbox:
 
 
 def encode_inbox_line(doc: Mapping[str, object]) -> bytes:
-    return _dumps(doc) + b"\n"
+    return _dumps(doc) + line_end("inbox")
 
 
 def with_inbox_lines(inbox: Inbox | None, docs: Sequence[Mapping[str, object]]) -> Inbox:
@@ -231,7 +242,7 @@ def decode_issues(data: bytes) -> IssueLog:
 
 def encode_issue_line(doc: Mapping[str, object]) -> bytes:
     # the running unit's IssueLog._append: json.dumps in its default form
-    return _dumps(doc) + b"\n"
+    return _dumps(doc) + line_end("issues")
 
 
 def with_issue_lines(log: IssueLog | None, docs: Sequence[Mapping[str, object]]) -> IssueLog:
@@ -453,7 +464,7 @@ def log_path(state_dir: pathlib.Path) -> pathlib.Path:
 def encode_log_line(record: LogRecord) -> bytes:
     if record.doc.get("seq") is None:
         raise ValueError("a log record is encoded only once it has a seq")
-    return _dumps(record.doc, ensure_ascii=False, default=str) + b"\n"
+    return _dumps(record.doc, ensure_ascii=False, default=str) + line_end("log")
 
 
 def split_log(data: bytes) -> tuple[tuple[bytes, ...], bytes]:
