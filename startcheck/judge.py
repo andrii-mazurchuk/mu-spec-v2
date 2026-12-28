@@ -30,6 +30,7 @@ from startcheck.runner import (
     alive,
     restore,
     start,
+    start_at,
     stop,
 )
 from startcheck.verdicts import (
@@ -51,7 +52,7 @@ CALLS = (   # (method, path, body or None), in this order
     ("POST", "/health", b"{}"),          # last: a 405 POST writes to the change log
 )
 TIME_MARK = '"<time>"'
-INSTALL_FIELDS = ("git_sha",)          # in /stats and /stats/structure metrics; masked only where HOLONIC_GIT_SHA is missing or empty
+INSTALL_FIELDS = ("git_sha",)          # masked only where HOLONIC_GIT_SHA is missing or empty
 INSTALL_MARK = '"<install>"'
 
 HEALTHY_VARIANT = "hhhhhh"
@@ -134,9 +135,13 @@ class _Unit:
 
 
 def _drive(cmd: UnitCommand, variant: str, check_root: str, pristine_store: str,
-           pristine_prompts: str, own_env: Mapping[str, str], launcher: Launcher | None) -> _Unit:
+           pristine_prompts: str, own_env: Mapping[str, str], launcher: Launcher | None,
+           healthy_port: int | None) -> _Unit:
     restore(check_root, pristine_store, pristine_prompts)
-    started = start(cmd, variant, check_root, own_env, launcher=launcher)
+    if healthy_port is None:
+        started = start(cmd, variant, check_root, own_env, launcher)
+    else:
+        started = start_at(cmd, variant, check_root, own_env, healthy_port, launcher)
     if started.outcome != "listening":
         return _Unit(cmd, started, (), None)
     try:
@@ -171,10 +176,12 @@ def _masked(body: bytes, install_masked: bool) -> bytes:
 
 def judge_variant(variant: str, running: UnitCommand, rebuilt: UnitCommand, check_root: str,
                   pristine_store: str, pristine_prompts: str, own_env: Mapping[str, str],
-                  launcher: Launcher | None = None) -> VariantVerdict:
-    """Start the running unit, then the rebuilt unit, on one variant and judge the pair."""
+                  launcher: Launcher | None = None,
+                  healthy_port: int | None = None) -> VariantVerdict:
+    """Start the running unit, then the rebuilt unit, on one variant and judge the pair; with
+    healthy_port an int, both start at that healthy port, else at the fixed HEALTHY_PORT."""
     predicted = predicted_outcome(variant)
-    rest = (variant, check_root, pristine_store, pristine_prompts, own_env, launcher)
+    rest = (variant, check_root, pristine_store, pristine_prompts, own_env, launcher, healthy_port)
     r = _drive(running, *rest)
     b = _drive(rebuilt, *rest)
 
@@ -226,9 +233,9 @@ def judge_variant(variant: str, running: UnitCommand, rebuilt: UnitCommand, chec
 
 def run(variants: tuple[str, ...], running: UnitCommand, rebuilt: UnitCommand, check_root: str,
         pristine_store: str, pristine_prompts: str, own_env: Mapping[str, str],
-        launcher: Launcher | None = None) -> RunReport:
-    """Judge each id in the order given through the one launcher; a RunnerError halts the run and
-    every id left without a verdict is reported missing."""
+        launcher: Launcher | None = None, healthy_port: int | None = None) -> RunReport:
+    """Judge each id in the order given through the one launcher, at healthy_port when given; a
+    RunnerError halts the run and every id left without a verdict is reported missing."""
     if HEALTHY_VARIANT not in variants:
         raise ValueError(f"the variants hold no {HEALTHY_VARIANT!r}, so the run has no floor")
     if launcher is None:
@@ -237,7 +244,8 @@ def run(variants: tuple[str, ...], running: UnitCommand, rebuilt: UnitCommand, c
     for variant in variants:
         try:
             verdicts.append(judge_variant(variant, running, rebuilt, check_root, pristine_store,
-                                          pristine_prompts, own_env, launcher=launcher))
+                                          pristine_prompts, own_env, launcher=launcher,
+                                          healthy_port=healthy_port))
         except RunnerError:
             break
     judged = {v.variant for v in verdicts}
