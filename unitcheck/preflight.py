@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from shipcheck.standin import GITHUB_HOST, IDENTITY_REQUEST, Script, StandIn
-from startcheck.runner import ENTRY_FILE, UnitCommand, start
+from startcheck.runner import ENTRY_FILE, UnitCommand, alive, start, stop
 from startcheck.variants import WORK
 from unitcheck.interposer import (
     NUMERIC_ERROR_CASES,
@@ -168,6 +168,14 @@ class _Session:
             json.dump({"log": str(self.log), "steps": steps}, f)
         launcher = InterposedLauncher(self.standin, self.neighbour, mode, k)
         started = start(UnitCommand("probe", self.install), START_VARIANT, self.root, self.own_env, launcher)
+        try:
+            if alive(started):
+                # 'listening': another start module ran, or a process the probe started listens there.
+                raise _Failed(f"the probe launch ended {started.outcome!r}, not exited with exit code 0")
+        finally:
+            # Stopped before anything is judged, so reach_port(START_VARIANT) refuses for the next start.
+            if alive(started):
+                stop(started)
         if started.exit_code != 0:
             raise _Failed(f"the probe launch ended {started.outcome!r} with exit code {started.exit_code}, not 0: "
                           f"{started.stderr.decode(errors='replace')[-300:]}")
