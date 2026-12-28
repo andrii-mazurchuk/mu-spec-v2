@@ -1,8 +1,8 @@
-"""A pending manifest left by the running unit killed mid-save is settled as the running unit settles it (T-555).
+"""A pending manifest left by the running unit killed mid-save is settled as the running unit settles it (T-926).
 
-A differential test: neither unit is imported by this process. The inputs come from S-519's
-acceptance_inputs fixture; each unit is started alone by S-491's start, on a copy restored before
-every start, and reached only through S-519's call at the routes GET /tools lists. The running unit
+A differential test: neither unit is imported by this process. The inputs come from S-782's
+acceptance_inputs fixture; each unit is started alone by S-692's start, on a copy restored before
+every start, and reached only through S-782's call at the routes GET /tools lists. The running unit
 writes the journal 'manifest.pending.json', then the entry files, then 'manifest.json', then removes
 the journal; it never renames the journal. The pending manifest is made by this test's own launcher,
 which, once armed, ends the running unit the moment it would write a manifest beside a journal.
@@ -10,7 +10,6 @@ Modules under test are imported inside the test, so a module not yet written fai
 that need it.
 """
 
-import http.client
 import json
 import os
 import re
@@ -142,16 +141,15 @@ class KillLauncher:
 
 
 def test_pending_settled_as_running_unit(request, tmp_path, record_property):
-    # S-519's session fixture, looked up in the test; its helpers are taken from the conftest module
+    # S-782's session fixture, looked up in the test; its helpers are taken from the conftest module
     # that defined it, whatever name pytest imported that module under
     inputs = request.getfixturevalue("acceptance_inputs")
     conftest = sys.modules[type(inputs).__module__]
     call, fill = conftest.call, conftest.fill
 
     from startcheck.ownenv import own_env
-    from unitcheck.session import open_session
-
     from startcheck.runner import STORE, UnitCommand, alive, restore, start, stop
+    from unitcheck.session import open_session
 
     root = tmp_path / "check"
     root.mkdir()
@@ -182,7 +180,7 @@ def test_pending_settled_as_running_unit(request, tmp_path, record_property):
         arm = tmp_path / "kill.arm"
         killer = KillLauncher(tmp_path / "kill.made", arm)
         unit = start(units["running"], START_VARIANT, str(root), env, killer)
-        unanswered = False
+        unanswered, status, raw = False, None, b""
         try:
             assert unit.outcome == "listening" and unit.port is not None, (unit.outcome, unit.stderr)
             tool = Tools(call, fill, unit.port)
@@ -193,10 +191,12 @@ def test_pending_settled_as_running_unit(request, tmp_path, record_property):
             status, raw = tool("create_project", project=PROJECT, in_response_to=rid)
             assert 200 <= status < 300, f"create_project answered {status}: {raw!r}"
             arm.touch()
+            # call reports a closed connection as status 0; a ConnectionError it lets out is the same
             try:
                 status, raw = tool("submit_amendment", project=PROJECT, in_response_to=rid,
                                    entries=[{"layer": "I", "title": "pending"}])
-            except (http.client.RemoteDisconnected, ConnectionError):
+                unanswered = status == 0
+            except ConnectionError:
                 unanswered = True
             deadline = time.monotonic() + END_WAIT_S
             while alive(unit) and time.monotonic() < deadline:
