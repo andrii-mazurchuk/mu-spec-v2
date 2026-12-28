@@ -4,7 +4,8 @@ Acceptance and test only; never imported by mu_spec. Each unit under check reach
 resolution wrapped from outside (shipcheck.launch), trusting CERT_FIXTURE for GITHUB_HOST. Its
 answers depend only on the Script it was reset to and the requests it has received. Every request is
 recorded on arrival; the scripted faults count indexed requests, every request but IDENTITY_REQUEST,
-numbered from 1 since reset. A digest of the state it holds equals its script's right after reset.
+numbered from 1 since reset; the login may be held and delayed on its own connection while others are
+answered. A digest of the state it holds equals its script's right after reset.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import socketserver
 import ssl
 import tempfile
 import threading
+import time
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -124,6 +126,8 @@ class Script:
     unanswered: frozenset[int]  # indexed requests whose connection is closed with no answer
     hold: int | None  # indexed request held open until release()
     silent: frozenset[int] = frozenset()  # indexed requests read in full and never answered
+    user_hold: bool = False  # each IDENTITY_REQUEST held open until release()
+    user_delay_s: float = 0.0  # each IDENTITY_REQUEST answered this long after it is read or released
 
 
 @dataclass(frozen=True)
@@ -167,11 +171,22 @@ class _State:
     failures: list[StandInError] = field(default_factory=list)
     released: threading.Event = field(default_factory=threading.Event)
     held: bool = False
+    user_waiting: list[threading.Event] = field(default_factory=list)  # held IDENTITY_REQUESTs
+    user_answered_at: float | None = None
 
 
 def _fresh(script: Script) -> _State:
     return _State(script, [dict(i) for i in script.issues], [(n, b) for n, b in script.links],
                   script.next_number, script.next_id)
+
+
+@dataclass(frozen=True)
+class _Login:
+    """An IDENTITY_REQUEST's answer, and the state whose user_answered_at it sets once written."""
+
+    state: _State
+    status: int
+    payload: Any
 
 
 def _label_names(labels: Any) -> list[str]:
@@ -216,22 +231,29 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(length) if length > 0 else b""
         parts = urllib.parse.urlsplit(self.path)
         recorded = Recorded(self.command, parts.path, parts.query, tuple(self.headers.items()), body)
-        answer = self.server.standin._arrive(recorded)
-        if answer == "unanswered":
+        standin = self.server.standin
+        answer = standin._arrive(recorded)
+        if isinstance(answer, _Login):
+            self._write(answer.status, answer.payload)
+            standin._user_answered(answer.state)
+        elif answer == "unanswered":
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
         elif answer == "silent":
             self.close_connection = True
             self.server.standin._linger(self.connection)
         else:
-            status, payload = answer
-            data = b"" if payload is None else json.dumps(payload).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(data)
+            self._write(*answer)
+
+    def _write(self, status: int, payload: Any) -> None:
+        data = b"" if payload is None else json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+        self.wfile.flush()
 
 
 class StandIn:
@@ -251,9 +273,9 @@ class StandIn:
         self._thread.start()
 
     def reset(self, script: Script) -> None:
-        """Issues, links, the index counter, log and hold back to the script."""
+        """Issues, links, the index counter, log and hold back to the script, user_answered_at to None."""
         with self._lock:
-            self._state.released.set()
+            self._free(self._state)
             self._state = _fresh(script)
 
     def log(self) -> tuple[Recorded, ...]:
@@ -262,13 +284,19 @@ class StandIn:
             return tuple(self._state.log)
 
     def held(self) -> bool:
-        """Whether the hold request has arrived and is waiting."""
+        """Whether the hold request, or a held IDENTITY_REQUEST, is waiting."""
         with self._lock:
-            return self._state.held
+            return self._state.held or bool(self._state.user_waiting)
 
     def release(self) -> None:
+        """Frees every held request."""
         with self._lock:
-            self._state.released.set()
+            self._free(self._state)
+
+    def user_answered_at(self) -> float | None:
+        """time.monotonic() once the latest IDENTITY_REQUEST since reset was answered; None before."""
+        with self._lock:
+            return self._state.user_answered_at
 
     def state_digest(self) -> str:
         """Digest of the DIGEST_FIELDS values the stand-in holds now."""
@@ -280,12 +308,37 @@ class StandIn:
     def close(self) -> None:
         self._closed.set()
         with self._lock:
-            self._state.released.set()
+            self._free(self._state)
         self._server.shutdown()
         self._server.server_close()
         self._thread.join()
 
     # -- one request -------------------------------------------------------------------------------
+
+    @staticmethod
+    def _free(state: _State) -> None:
+        """Free the hold request and every held IDENTITY_REQUEST of one state; the caller holds the lock."""
+        state.released.set()
+        for waiting in state.user_waiting:
+            waiting.set()
+        state.user_waiting.clear()
+
+    def _user_answered(self, state: _State) -> None:
+        moment = time.monotonic()
+        with self._lock:
+            state.user_answered_at = moment
+
+    @staticmethod
+    def _login(state: _State, waiting: threading.Event | None) -> _Login:
+        """An IDENTITY_REQUEST, on its own connection's thread: held under user_hold, then delayed."""
+        if waiting is not None:
+            waiting.wait()
+        if state.script.user_delay_s > 0:
+            time.sleep(state.script.user_delay_s)
+        user = state.script.user
+        if user is None:
+            return _Login(state, 401, {"message": "Bad credentials"})
+        return _Login(state, 200, _plain(user))
 
     def _arrive(self, recorded: Recorded) -> Any:
         """Record a request, apply its scripted fault or hold, and give its answer from the state."""
@@ -294,24 +347,29 @@ class StandIn:
             state.log.append(recorded)
             if self._closed.is_set():
                 return self._fail(state, recorded, "a request while closed")
-            if (recorded.method, recorded.path) == IDENTITY_REQUEST:
-                user = state.script.user
-                return (401, {"message": "Bad credentials"}) if user is None else (200, _plain(user))
-            state.index += 1
-            index = state.index
             script = state.script
-            if index in script.refuse:
-                status, message = script.refuse[index]
-                return status, {"message": message}
-            if index in script.unanswered:
-                return "unanswered"
-            if index in script.silent:
-                return "silent"
-            if script.hold != index:
-                return self._answer(state, recorded)
-            state.held = True
-            released = state.released
-        released.wait()
+            waiting: threading.Event | None = None
+            login = (recorded.method, recorded.path) == IDENTITY_REQUEST
+            if login:
+                if script.user_hold:
+                    waiting = threading.Event()
+                    state.user_waiting.append(waiting)
+            else:
+                state.index += 1
+                index = state.index
+                if index in script.refuse:
+                    status, message = script.refuse[index]
+                    return status, {"message": message}
+                if index in script.unanswered:
+                    return "unanswered"
+                if index in script.silent:
+                    return "silent"
+                if script.hold != index:
+                    return self._answer(state, recorded)
+                state.held = True
+        if login:
+            return self._login(state, waiting)
+        state.released.wait()
         with self._lock:
             state.held = False
             if self._state is not state:
