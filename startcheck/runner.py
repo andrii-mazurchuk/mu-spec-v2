@@ -53,6 +53,7 @@ HASH_SEED_RANGE = (0, 4294967295)  # inclusive; the values the interpreter accep
 WINDOWS_REQUIRED = ("SYSTEMROOT",)  # names every start's environment must hold on win32
 # Every name start_env can ever hold; a launcher's extra_env may hold none of them.
 RESERVED_NAMES = PASS_THROUGH + VALUE_NAMES + (ROOT_NAME, HASH_SEED_NAME)
+FREE_PORT_RANGE = (1, 65535)  # inclusive; the ports start_on accepts
 
 _CONNECT_TIMEOUT_S = 5.0
 
@@ -240,8 +241,48 @@ def start(
     launcher: Launcher | None = None,
 ) -> Started:
     """Start one unit on a variant and class its start as listening, exited or hung."""
+    return _start(cmd, variant, check_root, own_env, launcher, None)
+
+
+def free_port() -> int:
+    """A TCP port the OS assigned on REACH_HOST just now; nothing listens on it afterwards."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((REACH_HOST, 0))
+        port: int = s.getsockname()[1]
+    return port
+
+
+def start_on(
+    cmd: UnitCommand,
+    variant: str,
+    check_root: str,
+    own_env: Mapping[str, str],
+    port: int,
+    launcher: Launcher | None = None,
+) -> Started:
+    """`start` on a healthy-port variant, with the unit given, guarded and reached at port."""
+    if variant[2:3] != "h":
+        raise ValueError(f"variant {variant!r} has port code {variant[2:3]!r}, not 'h'")
+    low, high = FREE_PORT_RANGE
+    if isinstance(port, bool) or not isinstance(port, int) or not low <= port <= high:
+        raise ValueError(f"port is {port!r}, not an int in {FREE_PORT_RANGE}")
+    return _start(cmd, variant, check_root, own_env, launcher, port)
+
+
+def _start(
+    cmd: UnitCommand,
+    variant: str,
+    check_root: str,
+    own_env: Mapping[str, str],
+    launcher: Launcher | None,
+    given_port: int | None,
+) -> Started:
+    """The one start: given_port None is `start`'s own ports, else the unit's MU_SPEC_PORT,
+    the only port guarded and the one reached."""
     _check_seed(cmd)
     env = start_env(cmd, variant, check_root, own_env)
+    if given_port is not None:
+        env["MU_SPEC_PORT"] = str(given_port)
     prepared = None
     argv = unit_argv(cmd)
     if launcher is not None:
@@ -254,14 +295,15 @@ def start(
         if missing:
             raise RunnerError(f"the environment of {cmd.label} lacks {', '.join(missing)}, "
                               f"without which it cannot listen on Windows")
-    for guarded in (HEALTHY_PORT, FALLBACK_PORT):
+    guards = (HEALTHY_PORT, FALLBACK_PORT) if given_port is None else (given_port,)
+    for guarded in guards:
         if not _refused(guarded):
             raise RunnerError(f"port {guarded} answers before starting {cmd.label}")
     stray = sorted(n for n in env if n.upper().startswith("PYTHON") and n != HASH_SEED_NAME)
     if stray:
         raise RunnerError(f"the environment of {cmd.label} holds {', '.join(stray)}, "
                           f"which would reach the unit")
-    port = reach_port(variant)
+    port = reach_port(variant) if given_port is None else given_port
     began = time.monotonic()
     proc = subprocess.Popen(
         list(argv),
