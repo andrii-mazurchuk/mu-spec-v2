@@ -17,7 +17,7 @@ jobs:
   write-set:
     # Only branches named after a unit key. A human PR is not a unit and has no
     # write_set to check it against, so the guard has nothing to say about it.
-    if: startsWith(github.head_ref, 'S-') || startsWith(github.head_ref, 'A-') || startsWith(github.head_ref, 'I-')
+    if: startsWith(github.head_ref, 'S-') || startsWith(github.head_ref, 'A-') || startsWith(github.head_ref, 'I-') || startsWith(github.head_ref, 'B-')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

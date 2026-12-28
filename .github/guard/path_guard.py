@@ -52,6 +52,8 @@ def unit_issue(repo, key, token):
     test = re.search(r"-T\d*$", key)       # S-n-T, or a split part S-n-T1, S-n-T2 ... (mu-spec 79dca78)
     anchor = key[:test.start()] if test else key
     kind = "test" if test else "implementation"
+    if key.endswith(sidecar.WITHDRAWAL_SUFFIX):  # S-n!withdrawn: Ship's removal request (TICKETS.md 4a)
+        anchor, kind = key[:-len(sidecar.WITHDRAWAL_SUFFIX)], "withdrawal"
     label = "mu-spec:%s" % anchor
 
     found = []
@@ -152,10 +154,22 @@ def main():
     key = sidecar.branch_name(args.branch)
 
     number, block = unit_issue(args.repo, key, token)
+    if block["kind"] == "withdrawal":
+        # its scope: `remove` plus the withdrawn unit's own last write set, read from that issue (forge does the same)
+        orig = _gh("/repos/%s/issues/%d" % (args.repo, block["withdrawn_after"]), token)
+        try:
+            withdrawn = sidecar.parse(orig.get("body") or "")
+        except sidecar.Malformed:
+            withdrawn = {}
+        block = sidecar.withdrawal_scope(block, withdrawn)
     write_set = block["write_set"]
     changed = changed_paths(args.base)
     exempt = generated_exempt(changed)
-    violations = [p for p in sidecar.outside_write_set(changed, write_set) if p not in exempt]
+    # C (forge PU 8af8d739): a separate tester's frozen tests for this unit, written before the code from the
+    # contract's numbered Tests items. Only projects with test_rules.acceptance on have them.
+    frozen = "tests/forge/%s/" % key
+    violations = [p for p in sidecar.outside_write_set(changed, write_set)
+                  if p not in exempt and not p.startswith(frozen)]
     for p in exempt:
         print("  generated, beside a change to its sources (proven by test_page_build): %s" % p)
 
