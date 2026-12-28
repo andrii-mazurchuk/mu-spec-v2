@@ -1,4 +1,4 @@
-"""Lossless decode and encode of every stored record, in the running unit's exact form (S-924).
+"""Lossless decode and encode of every stored record, in the running unit's exact form (S-930).
 
 A project's manifest, its cut log, Ship log and key log, its further stored files (the proposal state
 and the entry files), the request inbox, the issue log and the one lifecycle log are decoded into a deeply immutable
@@ -14,7 +14,9 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import types
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -78,9 +80,71 @@ def thaw_value(value: object) -> object:
     return value
 
 
+class _Stored:
+    """A number whose stored text is not the json module's text for its value ('1.50', '1e5', '-0'):
+    equal to that value, and encoded back as the stored text, so its digits are kept."""
+
+    __slots__ = ()
+    text: str
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"a stored number is immutable: {name}")
+
+
+class _StoredFloat(_Stored, float):
+    __slots__ = ("text",)
+
+    def __new__(cls, text: str) -> _StoredFloat:  # noqa: PYI034 -- typing.Self is newer than 3.10
+        self = float.__new__(cls, text)
+        object.__setattr__(self, "text", text)
+        return self
+
+
+class _StoredInt(_Stored, int):
+    def __new__(cls, text: str) -> _StoredInt:  # noqa: PYI034 -- typing.Self is newer than 3.10
+        self = int.__new__(cls, text)
+        object.__setattr__(self, "text", text)
+        return self
+
+
+def _float(text: str) -> float:
+    value = float(text)
+    return value if repr(value) == text else _StoredFloat(text)
+
+
+def _int(text: str) -> int:
+    # '-0' is the one JSON integer text whose value the json module writes otherwise
+    return _StoredInt(text) if text == "-0" else int(text)
+
+
+def _loads(text: str) -> object:
+    return json.loads(text, parse_float=_float, parse_int=_int)
+
+
+_NUMBER_MARK = f"mu-spec-number-{uuid.uuid4().hex}-"
+_NUMBER_AT = re.compile(rb'"' + re.escape(_NUMBER_MARK.encode("ascii")) + rb'(\d+)"')
+
+
+def _plain(value: object, texts: list[str]) -> object:
+    """value thawed, each stored number replaced by a mark naming its text in texts."""
+    if isinstance(value, Mapping):
+        return {k: _plain(v, texts) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v, texts) for v in value]
+    if isinstance(value, _Stored):
+        texts.append(value.text)
+        return f"{_NUMBER_MARK}{len(texts) - 1}"
+    return value
+
+
 def _dumps(doc: object, **form: Any) -> bytes:
-    """doc, frozen or thawed, through the json module's encoder in the given form, as UTF-8."""
-    return json.dumps(thaw_value(doc), **form).encode("utf-8")
+    """doc, frozen or thawed, through the json module's encoder in the given form, as UTF-8; a
+    decoded number is written with its stored digits."""
+    texts: list[str] = []
+    out = json.dumps(_plain(doc, texts), **form).encode("utf-8")
+    if not texts:
+        return out
+    return _NUMBER_AT.sub(lambda m: texts[int(m.group(1))].encode("ascii"), out)
 
 
 def _host(text: bytes) -> bytes:
@@ -159,7 +223,7 @@ def _parse(data: bytes) -> tuple[object | None, str | None]:
     """(doc, detail) of bytes read as the running unit reads its files: UTF-8 text, then json.loads
     of that text, so a byte order mark or a UTF-16 text is unreadable rather than sniffed."""
     try:
-        return freeze(json.loads(data.decode("utf-8"))), None
+        return freeze(_loads(data.decode("utf-8"))), None
     except ValueError as exc:
         return None, str(exc)
 
@@ -376,7 +440,7 @@ def temp_path(final: pathlib.Path) -> pathlib.Path:
 
 def decode_record(project: str, data: bytes) -> ProjectRecord:
     try:
-        doc = json.loads(data.decode("utf-8"))
+        doc = _loads(data.decode("utf-8"))
     except ValueError as exc:
         raise RecordUnreadable(project, str(exc)) from exc
     if not isinstance(doc, Mapping):
@@ -474,7 +538,7 @@ def split_log(data: bytes) -> tuple[tuple[bytes, ...], bytes]:
 
 def decode_log_line(line: bytes) -> LogRecord:
     try:
-        doc = json.loads(line.decode("utf-8"))
+        doc = _loads(line.decode("utf-8"))
     except ValueError as exc:
         raise RecordUnreadable(LOG_NAME, str(exc)) from exc
     if not isinstance(doc, Mapping):
