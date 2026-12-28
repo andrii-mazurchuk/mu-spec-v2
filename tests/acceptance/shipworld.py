@@ -1,4 +1,4 @@
-"""The ship_check harness, tests.acceptance.shipworld: both units in turn against one GitHub stand-in (S-896).
+"""The ship_check harness, tests.acceptance.shipworld: both units in turn against one GitHub stand-in (S-925).
 
 Started product processes, both units in turn (running first), each unmodified, from its own install,
 plus one fake neighbour in the test process: the scripted TLS stand-in for GitHub (shipcheck.standin).
@@ -29,7 +29,7 @@ from startcheck.variants import HEALTHY_PORT
 from tests.acceptance.conftest import REFERENCE_INSTALL_VAR, AcceptanceInputs
 
 CONFIG_VARIANT = "hhhhhh"   # the variant config_pair's direct start uses: every value healthy, the same token as the stand-in launch
-CONFIG_ROUTE = ("GET", "/config")   # the configuration route of the unit contract's ROUTES
+CONFIG_ROUTE = "/config"   # GET; a literal: no mu_spec import here (S-782)
 OUTLIVED_TEXT = "a unit outlived scenario {name}"
 UNKNOWN_TEXT = "{name!r} is not a Ship check scenario: not in SCENARIOS"
 MATCH_FIELDS = ("requests_match", "answers_match", "reads_match", "run_ids_well_formed")   # ScenarioVerdict's, in declared order
@@ -92,16 +92,13 @@ def verdict_text(v: ScenarioVerdict) -> str:
 
 
 def _get_config() -> bytes:
-    from mu_spec.contract import ROUTES
-
-    assert CONFIG_ROUTE in ROUTES, f"{CONFIG_ROUTE} is not one of the unit contract's ROUTES"
-    method, path = CONFIG_ROUTE
-    request = urllib.request.Request(f"http://{REACH_HOST}:{HEALTHY_PORT}{path}", method=method)
+    """GET CONFIG_ROUTE from the unit on HEALTHY_PORT: the body as received; any answer but 200 fails the test."""
     try:
-        with urllib.request.urlopen(request, timeout=CALL_TIMEOUT_S) as resp:
+        with urllib.request.urlopen(f"http://{REACH_HOST}:{HEALTHY_PORT}{CONFIG_ROUTE}", timeout=CALL_TIMEOUT_S) as resp:
             return resp.read()
     except urllib.error.HTTPError as e:
-        return e.read()
+        body = e.read()
+        pytest.fail(f"GET {CONFIG_ROUTE} answered {e.code}, not 200: {body!r}", pytrace=False)
 
 
 def config_pair(world: ShipWorld, cmd: UnitCommand) -> tuple[bytes, bytes]:

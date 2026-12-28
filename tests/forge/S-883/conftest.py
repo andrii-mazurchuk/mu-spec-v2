@@ -1,7 +1,7 @@
 """S-883: the declared acceptance fixtures, made visible to this test directory.
 
 shipworld.py is tested against the inputs the harness declares (S-782) and its own session fixture
-ship_world (S-896). When tests.acceptance.shipworld cannot be imported yet, ship_world fails every
+ship_world (S-925). When tests.acceptance.shipworld cannot be imported yet, ship_world fails every
 test that requests it, naming the import error, so the other tests still run.
 """
 
