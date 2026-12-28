@@ -18,7 +18,16 @@ from dataclasses import dataclass
 import pytest
 
 from startcheck.ownenv import own_env
-from startcheck.runner import RunnerError, Started, UnitCommand, alive, free_port, restore, start_on, stop
+from startcheck.runner import (
+    RunnerError,
+    Started,
+    UnitCommand,
+    alive,
+    free_port,
+    restore,
+    start_on,
+    stop,
+)
 from startcheck.variants import STORE
 from tests.acceptance.conftest import STAGED_PROJECTS, AcceptanceInputs, call, fill
 
