@@ -21,7 +21,7 @@ import pytest
 from actioncheck import ActionCase, ActionVerdict, cases, run
 from startcheck.runner import REACH_HOST
 from startcheck.variants import HEALTHY_PORT
-from tests.acceptance.shipworld import ShipWorld
+from tests.acceptance.shipworld import ShipWorld, ship_world  # noqa: F401 -- the fixture action_world asks for, registered with it
 
 OUTLIVED_TEXT = "a unit outlived the action check"
 UNKNOWN_TEXT = "{pair} is not an action check case: not in cases()"
@@ -43,7 +43,7 @@ _VERDICTS: dict[int, tuple[ActionWorld, tuple[ActionVerdict, ...]]] = {}
 
 
 @pytest.fixture(scope="session")
-def action_world(ship_world: ShipWorld, tmp_path_factory) -> ActionWorld:
+def action_world(ship_world: ShipWorld, tmp_path_factory) -> ActionWorld:  # noqa: F811 -- the fixture by name
     return ActionWorld(ship_world, str(tmp_path_factory.mktemp("action_check")))
 
 
