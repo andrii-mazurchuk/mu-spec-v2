@@ -474,8 +474,13 @@ PROPOSAL_NONE_STATE = {"status": "none", "proposal": {}, "note": "", "last_rejec
 
 
 def E(i):
-    """A behaviour entry as slicing answers it."""
-    return {"id": i, "layer": "behaviour", "title": i}
+    """A behaviour entry as held_behaviour answers it: id first, no 'layer'."""
+    return {"id": i, "derives_from": ["A-1"], "title": i}
+
+
+def SE(i):
+    """A behaviour entry as slice_behaviour answers it, its keys in another order."""
+    return {"title": i, "id": i, "derives_from": ["A-1"]}
 
 
 def PENDING(prop, note="n"):
@@ -656,7 +661,7 @@ def test_ratify_and_reject_handlers():
     ps = PENDING({"zeta": S([raw(3), raw(1)]), "mid": S([raw(9)])})
     assert sorted(["zeta", "mid"]) == ["mid", "zeta"]  # so name order would put 'mid' first
     assert sorted([b(3), b(1)]) != [b(3), b(1)]  # so proposal order and str order differ
-    press = ratify(ps, held=(E(b(3)), E(b(1)), E(b(7)), E(b(9))), stored={"zeta": (E(b(2)),)})
+    press = ratify(ps, held=(E(b(3)), E(b(1)), E(b(7)), E(b(9))), stored={"zeta": (SE(b(2)),)})
     built = press()
     doc, before = press.doc, press.before
     # a new slice takes PROPOSED_TYPE, never the proposal's 'feature'
@@ -676,7 +681,18 @@ def test_ratify_and_reject_handlers():
     assert ids_in(content_of(built, "behaviour", "zeta")) == sorted([b(2), b(3), b(1)])
     assert ids_in(content_of(built, "behaviour", "mid")) == [b(9)]
     assert ids_in(content_of(built, "behaviour", None)) == [b(7)]
-    proposal = content_of(built, "proposal", None)
+    # each filed entry is written as slicing answered it: same keys, key order and values, no 'layer'
+    zeta = {entry["id"]: entry for entry in content_of(built, "behaviour", "zeta")}
+    for n in (3, 1):
+        assert zeta[b(n)] == E(b(n))
+        assert list(zeta[b(n)]) == ["id", "derives_from", "title"]
+    assert zeta[b(2)] == SE(b(2))
+    assert list(zeta[b(2)]) == ["title", "id", "derives_from"]
+    for name, n in (("mid", 9), (None, 7)):
+        item, = content_of(built, "behaviour", name)
+        assert item == E(b(n))
+        assert list(item) == ["id", "derives_from", "title"]
+    proposal =content_of(built, "proposal", None)
     assert proposal["status"] == "none"
     # the proposal is kept as stored, its raw spellings not rewritten
     assert proposal[RATIFIED_FIELD] == ps["proposal"]
