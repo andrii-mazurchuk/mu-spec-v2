@@ -95,7 +95,7 @@ function pressBody(action: ActionName, v: number): { [k: string]: unknown } {
   }
 }
 
-/** Every EFFECT_READS name, showing exactly the listed presses' targets; without fields, the spine read alone. */
+/** Every EFFECT_READS name, showing exactly the listed presses' targets (all of the answered project); without fields, the spine read alone. */
 function stateFields(listed: Press[], withFields: boolean): Fields {
   const proposal: { [k: string]: unknown } = { status: "pending", last_rejection: null };
   const slices = new Map<string, string | null>(SPINE_IDS.map((id) => [id, null]));
@@ -391,7 +391,8 @@ export function runActions(trace: ActionTrace) {
     if (a.cls === "unchanged" && sent.held !== null) Object.assign(body, { status: "unchanged", token: sent.held.token });
     else if (a.cls === "preparing") Object.assign(body, { status: "preparing" });
     else {
-      const listed = a.shows.flatMap((i) => (t.presses[i] === undefined ? [] : [t.presses[i]]));
+      // only the answered project's presses shape its state: another project's listed press is not in it
+      const listed = a.shows.flatMap((i) => (t.presses[i] === undefined || t.presses[i].project !== project ? [] : [t.presses[i]]));
       Object.assign(body, {
         status: "parts", token: `t${info.seq}`, complete: true, head: { fields: stateFields(listed, a.fields) }, rest: null,
       });
