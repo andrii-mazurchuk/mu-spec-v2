@@ -1,4 +1,4 @@
-"""S-883: tests.acceptance.shipworld, the ship_check harness (S-896).
+"""S-883: tests.acceptance.shipworld, the ship_check harness (S-925).
 
 Modules under test are imported inside each test, so a module not yet written fails only the
 tests that use it.
@@ -117,11 +117,11 @@ def _verdict(**overrides):
     return ScenarioVerdict(**fields)
 
 
-# ---- S-896#1 -------------------------------------------------------------------------------------
+# ---- S-925#1 -------------------------------------------------------------------------------------
 
 
 def test_world_holds_two_units_from_different_installs(acceptance_inputs, tmp_path_factory):
-    """S-896#1: running and rebuilt from the inputs' two installs, each holding a unit; the rest as declared."""
+    """S-925#1: running and rebuilt from the inputs' two installs, each holding a unit; the rest as declared."""
     from shipcheck.standin import StandIn
     from startcheck.inputs import holds_unit
     from startcheck.ownenv import own_env
@@ -149,7 +149,7 @@ def test_world_holds_two_units_from_different_installs(acceptance_inputs, tmp_pa
 
 
 def test_session_fixture_gives_the_two_units(ship_world, acceptance_inputs):
-    """S-896#1: the ship_world session fixture yields running first and rebuilt, from different installs."""
+    """S-925#1: the ship_world session fixture yields running first and rebuilt, from different installs."""
     from startcheck.inputs import holds_unit
 
     assert ship_world.running.install_root == acceptance_inputs.running_install
@@ -159,7 +159,7 @@ def test_session_fixture_gives_the_two_units(ship_world, acceptance_inputs):
 
 
 def test_reference_naming_the_rebuilt_install_fails_through_not_a_unit(acceptance_inputs, tmp_path_factory):
-    """S-896#1: a world whose reference install is the rebuilt one fails through NotAUnit, never a skip."""
+    """S-925#1: a world whose reference install is the rebuilt one fails through NotAUnit, never a skip."""
     from startcheck.inputs import NotAUnit
     from tests.acceptance.conftest import REFERENCE_INSTALL_VAR
 
@@ -176,11 +176,11 @@ def test_reference_naming_the_rebuilt_install_fails_through_not_a_unit(acceptanc
     assert not _health_answers()
 
 
-# ---- S-896#2 -------------------------------------------------------------------------------------
+# ---- S-925#2 -------------------------------------------------------------------------------------
 
 
 def test_empty_repo_passes_over_the_two_real_units(ship_world):
-    """S-896#2: ship_verdict(world, 'empty_repo') over the two real units passes."""
+    """S-925#2: ship_verdict(world, 'empty_repo') over the two real units passes."""
     from shipcheck.judge import ScenarioVerdict
     from tests.acceptance.shipworld import ship_verdict, verdict_text
 
@@ -192,7 +192,7 @@ def test_empty_repo_passes_over_the_two_real_units(ship_world):
 
 
 def test_name_outside_scenarios_fails_naming_it_without_a_start(ship_world, monkeypatch):
-    """S-896#2: a name outside SCENARIOS fails the test naming it, and no unit is started."""
+    """S-925#2: a name outside SCENARIOS fails the test naming it, and no unit is started."""
     from shipcheck import judge, launch
     from startcheck import runner
     from tests.acceptance import shipworld
@@ -219,11 +219,11 @@ def test_name_outside_scenarios_fails_naming_it_without_a_start(ship_world, monk
     assert not _health_answers()
 
 
-# ---- S-896#3 -------------------------------------------------------------------------------------
+# ---- S-925#3 -------------------------------------------------------------------------------------
 
 
 def test_a_listener_left_on_the_healthy_port_fails_the_test(ship_world, monkeypatch):
-    """S-896#3: run_scenario leaving a listener on HEALTHY_PORT fails with 'a unit outlived scenario <name>'."""
+    """S-925#3: run_scenario leaving a listener on HEALTHY_PORT fails with 'a unit outlived scenario <name>'."""
     from tests.acceptance import shipworld
 
     assert not _health_answers()
@@ -244,7 +244,7 @@ def test_a_listener_left_on_the_healthy_port_fails_the_test(ship_world, monkeypa
 
 
 def test_a_raise_still_runs_the_probe(ship_world, monkeypatch):
-    """S-896#3: with run_scenario raising, the GET /health probe on HEALTHY_PORT still runs."""
+    """S-925#3: with run_scenario raising, the GET /health probe on HEALTHY_PORT still runs."""
     from tests.acceptance import shipworld
 
     assert not _health_answers()
@@ -265,7 +265,7 @@ def test_a_raise_still_runs_the_probe(ship_world, monkeypatch):
 
 
 def test_a_raise_with_a_free_port_passes_through_unchanged(ship_world, monkeypatch):
-    """S-896#3: with run_scenario raising and the port free, the very same exception reaches the caller."""
+    """S-925#3: with run_scenario raising and the port free, the very same exception reaches the caller."""
     from tests.acceptance import shipworld
 
     assert not _health_answers()
@@ -281,7 +281,7 @@ def test_a_raise_with_a_free_port_passes_through_unchanged(ship_world, monkeypat
 
 
 def test_a_return_with_a_free_port_is_the_verdict_unchanged(ship_world, monkeypatch):
-    """S-896#3: run_scenario called with the world's parts and no launcher; its verdict returned unchanged."""
+    """S-925#3: run_scenario called with the world's parts and no launcher; its verdict returned unchanged."""
     from shipcheck import judge
     from tests.acceptance import shipworld
 
@@ -312,12 +312,12 @@ def test_a_return_with_a_free_port_is_the_verdict_unchanged(ship_world, monkeypa
     assert a["foreign"] is None
 
 
-# ---- S-896#4 -------------------------------------------------------------------------------------
+# ---- S-925#4 -------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("label", ["running", "rebuilt"])
 def test_config_pair_equal_for_each_real_unit(ship_world, label):
-    """S-896#4: config_pair gives equal configuration bytes with and without the stand-in, for each unit."""
+    """S-925#4: config_pair gives equal configuration bytes with and without the stand-in, for each unit."""
     from tests.acceptance.shipworld import config_pair
 
     cmd = getattr(ship_world, label)
@@ -326,6 +326,46 @@ def test_config_pair_equal_for_each_real_unit(ship_world, label):
     assert with_standin, "the configuration answer is not empty"
     assert with_standin == without
     assert not _health_answers()
+
+
+def _direct_config(world, cmd) -> tuple[int, bytes]:
+    """Restore, start cmd directly on the healthy variant, GET /config ourselves: (status, body)."""
+    from startcheck.runner import restore, start, stop
+
+    restore(world.check_root, world.pristine_store, world.pristine_prompts)
+    started = start(cmd, "hhhhhh", world.check_root, world.own_env)
+    try:
+        assert started.outcome == "listening", (started.outcome, started.stderr[-2000:])
+        try:
+            with urllib.request.urlopen(f"http://{REACH_HOST}:{_healthy_port()}/config", timeout=10) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+    finally:
+        stop(started)
+
+
+@pytest.mark.parametrize("label", ["running", "rebuilt"])
+def test_config_pair_bytes_are_a_200_configuration_answer(ship_world, label):
+    """S-925#4: each GET config_pair makes is answered 200: its bytes are the unit's 200 answer on /config."""
+    from tests.acceptance.shipworld import config_pair
+
+    cmd = getattr(ship_world, label)
+    with_standin, without = config_pair(ship_world, cmd)
+    status, body = _direct_config(ship_world, cmd)
+    assert status == 200, body
+    assert without == body
+    assert with_standin == body
+    assert b'"not found"' not in with_standin
+    assert not _health_answers()
+
+
+def test_config_route_and_variant_are_the_declared_literals():
+    """S-925#4: config_pair GETs CONFIG_ROUTE '/config' with CONFIG_VARIANT 'hhhhhh' for its direct start."""
+    from tests.acceptance import shipworld
+
+    assert shipworld.CONFIG_ROUTE == "/config"
+    assert shipworld.CONFIG_VARIANT == "hhhhhh"
 
 
 FAKE_MAIN = '''
@@ -366,7 +406,7 @@ if __name__ == "__main__":
 
 
 def test_config_pair_unequal_for_a_unit_reporting_its_github_address(ship_world, tmp_path):
-    """S-896#4: a build reporting the GitHub address it reaches in /config gives unequal bytes."""
+    """S-925#4: a build reporting the GitHub address it reaches in /config gives unequal bytes."""
     from startcheck.runner import UnitCommand
     from tests.acceptance.shipworld import config_pair
 
@@ -383,11 +423,11 @@ def test_config_pair_unequal_for_a_unit_reporting_its_github_address(ship_world,
     assert not _health_answers()
 
 
-# ---- S-896#5 -------------------------------------------------------------------------------------
+# ---- S-925#5 -------------------------------------------------------------------------------------
 
 
 def test_verdict_text_names_false_fields_and_foreign_only():
-    """S-896#5: requests_match False with foreign ('example.com',) is named; True fields are not."""
+    """S-925#5: requests_match False with foreign ('example.com',) is named; True fields are not."""
     from tests.acceptance.shipworld import verdict_text
 
     v = _verdict(name="adopt_open", requests_match=False, foreign=("example.com",), passed=False)
@@ -400,7 +440,7 @@ def test_verdict_text_names_false_fields_and_foreign_only():
 
 
 def test_verdict_text_keeps_declared_order_and_leaves_empty_parts_out():
-    """S-896#5: false fields in declared order, then foreign; a passing verdict is its name alone."""
+    """S-925#5: false fields in declared order, then foreign; a passing verdict is its name alone."""
     from tests.acceptance.shipworld import verdict_text
 
     v = _verdict(name="no_repo", requests_match=False, run_ids_well_formed=False,
@@ -415,11 +455,11 @@ def test_verdict_text_keeps_declared_order_and_leaves_empty_parts_out():
     assert "foreign" not in clean
 
 
-# ---- S-896#6 -------------------------------------------------------------------------------------
+# ---- S-925#6 -------------------------------------------------------------------------------------
 
 
 def test_standin_port_refuses_after_teardown(acceptance_inputs, tmp_path_factory):
-    """S-896#6: after ship_world's teardown the stand-in's port refuses a connection."""
+    """S-925#6: after ship_world's teardown the stand-in's port refuses a connection."""
     gen = _raw_ship_world()(acceptance_inputs, tmp_path_factory)
     world = next(gen)
     port = world.standin.port
@@ -432,7 +472,7 @@ def test_standin_port_refuses_after_teardown(acceptance_inputs, tmp_path_factory
 
 
 def test_standin_closed_when_the_session_ends_in_error(acceptance_inputs, tmp_path_factory):
-    """S-896#6: teardown after a raise into the fixture still closes the stand-in."""
+    """S-925#6: teardown after a raise into the fixture still closes the stand-in."""
     gen = _raw_ship_world()(acceptance_inputs, tmp_path_factory)
     world = next(gen)
     port = world.standin.port
