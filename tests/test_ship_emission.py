@@ -1,6 +1,6 @@
-"""mu_spec.ship.emission: the emission read's derived values (T-643, T-647, T-648).
+"""mu_spec.ship.emission: the emission read's derived values (T-643, T-1045, T-648).
 
-Every expected value is the S-650 rule walked by hand on the test's own small inputs; each
+Every expected value is the S-736 rule walked by hand on the test's own small inputs; each
 function is called on deep-copied arguments' originals and checked to leave them unchanged.
 """
 
@@ -31,7 +31,7 @@ def line_bytes(doc):
 
 
 def log_of(pieces):
-    """The ProjectLog S-600 decodes from the given line bytes, each ended with b'\\n'."""
+    """The ProjectLog S-930 decodes from the given line bytes, each ended with b'\\n'."""
     from mu_spec.codec import SHIP_LOG_NAME, decode_project_log
 
     return decode_project_log(SHIP_LOG_NAME, b"\n".join(pieces) + b"\n")
@@ -76,8 +76,8 @@ def test_emission_summaries():
 
 TEXTS = {
     "S-1-T": [
-        "Checks p/w.py", "Reads a.b", "Writes x/y.py with no quotes round it.\nsee Exercises: S-07",
-        "", "", "Intro\n  Exercises: S-04, `S-06`, S-09 S-07\nExercises: S-07",
+        "Checks p/w.py", "Reads a.b", "Writes x/y.py with no quotes round it.\nsee Exercises: S-7",
+        "", "", "Intro\n  Exercises: S-04, `S-6`, S-9 S-7\nExercises: S-7",
     ],
     "S-8-T": ["", "", "Reads tests/t.py and zz/none.py."],
 }
@@ -120,13 +120,13 @@ def test_uses_and_test_lists():
     assert [p for p, _ in body_paths("see p/x.py and a/b.toml, tests/fixtures/ too")] == [
         "p/x.py", "a/b.toml", "tests/fixtures/"]
     assert body_paths("x.py and/or a.b/c") == []
-    body = "x\n  Exercises: S-04, S" + chr(0x00B7) + "05, `S-06`, S-01 S-02\nExercises: S-09"
+    body = "x\n  Exercises: S-4, S" + chr(0x00B7) + "05, `S-6`, S-1 S-2\nExercises: S-9"
     assert exercised_ids(body) == [("S", 4), ("S", 5)]
-    assert exercised_ids("see Exercises: S-04") == []
-    assert exercised_ids("a" + chr(0x20) + "Exercises: S-07") == []
-    assert exercised_ids("  Exercises: S-07") == [("S", 7)]
-    LS = "a" + chr(0x2028) + "Exercises: S-07"
-    assert LS.splitlines() == ["a", "Exercises: S-07"]
+    assert exercised_ids("see Exercises: S-4") == []
+    assert exercised_ids("a" + chr(0x20) + "Exercises: S-7") == []
+    assert exercised_ids("  Exercises: S-7") == [("S", 7)]
+    LS = "a" + chr(0x2028) + "Exercises: S-7"
+    assert LS.splitlines() == ["a", "Exercises: S-7"]
     assert exercised_ids(LS) == [("S", 7)]
 
     # 3. unassigned tests in identifier order
