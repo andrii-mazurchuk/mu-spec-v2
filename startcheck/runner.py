@@ -53,7 +53,7 @@ HASH_SEED_RANGE = (0, 4294967295)  # inclusive; the values the interpreter accep
 WINDOWS_REQUIRED = ("SYSTEMROOT",)  # names every start's environment must hold on win32
 # Every name start_env can ever hold; a launcher's extra_env may hold none of them.
 RESERVED_NAMES = PASS_THROUGH + VALUE_NAMES + (ROOT_NAME, HASH_SEED_NAME)
-FREE_PORT_RANGE = (1, 65535)  # inclusive; the ports start_on accepts
+FREE_PORT_RANGE = (1, 65535)  # inclusive; the ports start_on and start_at accept
 
 _CONNECT_TIMEOUT_S = 5.0
 
@@ -241,7 +241,33 @@ def start(
     launcher: Launcher | None = None,
 ) -> Started:
     """Start one unit on a variant and class its start as listening, exited or hung."""
-    return _start(cmd, variant, check_root, own_env, launcher, None)
+    return _start(cmd, variant, check_root, own_env, launcher, HEALTHY_PORT,
+                  (HEALTHY_PORT, FALLBACK_PORT))
+
+
+def _check_port(port: object, name: str) -> None:
+    low, high = FREE_PORT_RANGE
+    if isinstance(port, bool) or not isinstance(port, int) or not low <= port <= high:
+        raise ValueError(f"{name} is {port!r}, not an int in {FREE_PORT_RANGE}")
+
+
+def reach_port_at(variant: str, healthy_port: int) -> int | None:
+    """reach_port with the healthy port moved to healthy_port; a missing port stays FALLBACK_PORT."""
+    return healthy_port if variant[2] == "h" else reach_port(variant)
+
+
+def start_at(
+    cmd: UnitCommand,
+    variant: str,
+    check_root: str,
+    own_env: Mapping[str, str],
+    healthy_port: int,
+    launcher: Launcher | None = None,
+) -> Started:
+    """`start` on any variant, with the healthy port healthy_port instead of HEALTHY_PORT."""
+    _check_port(healthy_port, "healthy_port")
+    return _start(cmd, variant, check_root, own_env, launcher, healthy_port,
+                  (healthy_port, HEALTHY_PORT, FALLBACK_PORT))
 
 
 def free_port() -> int:
@@ -263,10 +289,8 @@ def start_on(
     """`start` on a healthy-port variant, with the unit given, guarded and reached at port."""
     if variant[2:3] != "h":
         raise ValueError(f"variant {variant!r} has port code {variant[2:3]!r}, not 'h'")
-    low, high = FREE_PORT_RANGE
-    if isinstance(port, bool) or not isinstance(port, int) or not low <= port <= high:
-        raise ValueError(f"port is {port!r}, not an int in {FREE_PORT_RANGE}")
-    return _start(cmd, variant, check_root, own_env, launcher, port)
+    _check_port(port, "port")
+    return _start(cmd, variant, check_root, own_env, launcher, port, (port,))
 
 
 def _start(
@@ -275,14 +299,15 @@ def _start(
     check_root: str,
     own_env: Mapping[str, str],
     launcher: Launcher | None,
-    given_port: int | None,
+    healthy_port: int,
+    guards: tuple[int, ...],
 ) -> Started:
-    """The one start: given_port None is `start`'s own ports, else the unit's MU_SPEC_PORT,
-    the only port guarded and the one reached."""
+    """The one start: a healthy port variant's MU_SPEC_PORT is healthy_port, each of guards
+    must refuse first, and the unit is reached at reach_port_at(variant, healthy_port)."""
     _check_seed(cmd)
     env = start_env(cmd, variant, check_root, own_env)
-    if given_port is not None:
-        env["MU_SPEC_PORT"] = str(given_port)
+    if variant[2] == "h":
+        env["MU_SPEC_PORT"] = str(healthy_port)
     prepared = None
     argv = unit_argv(cmd)
     if launcher is not None:
@@ -295,15 +320,14 @@ def _start(
         if missing:
             raise RunnerError(f"the environment of {cmd.label} lacks {', '.join(missing)}, "
                               f"without which it cannot listen on Windows")
-    guards = (HEALTHY_PORT, FALLBACK_PORT) if given_port is None else (given_port,)
-    for guarded in guards:
+    for guarded in dict.fromkeys(guards):
         if not _refused(guarded):
             raise RunnerError(f"port {guarded} answers before starting {cmd.label}")
     stray = sorted(n for n in env if n.upper().startswith("PYTHON") and n != HASH_SEED_NAME)
     if stray:
         raise RunnerError(f"the environment of {cmd.label} holds {', '.join(stray)}, "
                           f"which would reach the unit")
-    port = reach_port(variant) if given_port is None else given_port
+    port = reach_port_at(variant, healthy_port)
     began = time.monotonic()
     proc = subprocess.Popen(
         list(argv),
