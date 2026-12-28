@@ -101,7 +101,7 @@ jobs:
         run: |
           redefined=""
           case "${{ github.head_ref }}" in
-            S-*-T|S-*-T[0-9]*) redefined=$(git diff --name-only HEAD^1 HEAD -- '*.py') ;;
+            S-*-T|S-*-T[0-9]*|*!withdrawn) redefined=$(git diff --name-only HEAD^1 HEAD -- '*.py') ;;
           esac
           python3 .github/guard/pytest_ratchet.py --compare base.json head.json . $redefined
 
@@ -110,6 +110,6 @@ jobs:
         run: |
           redefined=""
           case "${{ github.head_ref }}" in
-            S-*-T|S-*-T[0-9]*) redefined=$(git diff --name-only HEAD^1 HEAD -- 'dashboard/*.test.ts' | sed 's|^dashboard/||') ;;
+            S-*-T|S-*-T[0-9]*|*!withdrawn) redefined=$(git diff --name-only HEAD^1 HEAD -- 'dashboard/*.test.ts' | sed 's|^dashboard/||') ;;
           esac
           python3 .github/guard/bun_ratchet.py ../base/dashboard dashboard $redefined
