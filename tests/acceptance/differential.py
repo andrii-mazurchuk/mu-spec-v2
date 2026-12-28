@@ -5,12 +5,17 @@ through the runner's free-port start, on its own restored check root under the t
 before the next one starts, so the two are never alive at once. A sequence drives one Unit through
 its discovered tools or raw requests and returns its answers; same compares the two lists under the
 clock rule, which masks only the stamps a unit took after its own start.
+
+The swap (S-872): unit_session_over starts a unit on a copy of a store another session wrote, and
+crossed has each unit read the store each unit wrote, so a store written through one unit can be
+checked to answer the same opened by the other.
 """
 
 import contextlib
 import json
 import os
 import re
+import shutil
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -36,14 +41,17 @@ __all__ = [
     "LABELS",
     "START_VARIANT",
     "Answer",
+    "Read",
     "RunnerError",
     "Started",
     "Unit",
     "alive",
+    "crossed",
     "differential",
     "masked",
     "same",
     "unit_session",
+    "unit_session_over",
 ]
 
 START_VARIANT = "hhhhhh"  # every value healthy
@@ -137,6 +145,57 @@ def unit_session(
     restore(unit_root, inputs.staged_store, inputs.pristine_prompts)
     with _started(inputs, label, unit_root, hash_seed) as unit:
         yield unit
+
+
+def _under(path: str, root: str) -> bool:
+    path, root = (os.path.normcase(os.path.realpath(p)) for p in (path, root))
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # different drives
+        return False
+
+
+@contextlib.contextmanager
+def unit_session_over(
+    inputs: AcceptanceInputs, label: str, check_root: str, store_from: str, hash_seed: int | None = None
+) -> Iterator[Unit]:
+    """unit_session, its restored projects folder replaced whole by a copy of store_from before the start."""
+    unit_root = os.path.join(check_root, label)
+    if not os.path.isdir(store_from):
+        raise ValueError(f"store_from {store_from!r} does not name a directory")
+    if _under(store_from, unit_root):
+        raise ValueError(f"store_from {store_from!r} lies under the session's own {unit_root!r}")
+    os.makedirs(unit_root, exist_ok=True)
+    restore(unit_root, inputs.staged_store, inputs.pristine_prompts)
+    projects = os.path.join(unit_root, STORE, STAGED_PROJECTS)
+    shutil.rmtree(projects)
+    shutil.copytree(store_from, projects)
+    with _started(inputs, label, unit_root, hash_seed) as unit:
+        yield unit
+
+
+@dataclass(frozen=True)
+class Read:
+    since: float  # the reading unit's Unit.since
+    answers: list[Answer]
+
+
+def crossed(
+    inputs: AcceptanceInputs,
+    check_root: str,
+    write: Callable[[Unit], object],
+    read: Callable[[Unit], list[Answer]],
+) -> dict[tuple[str, str], Read]:
+    """Each unit writes a store; each unit then reads every written store, one unit alive at a time."""
+    reads: dict[tuple[str, str], Read] = {}
+    for w in LABELS:
+        with unit_session(inputs, w, os.path.join(check_root, f"w-{w}")) as unit:
+            write(unit)
+            written = unit.store_root
+        for r in LABELS:
+            with unit_session_over(inputs, r, os.path.join(check_root, f"{w}-to-{r}"), written) as unit:
+                reads[(w, r)] = Read(unit.since, list(read(unit)))
+    return reads
 
 
 def differential(
