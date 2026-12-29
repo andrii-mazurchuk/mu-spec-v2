@@ -1,17 +1,20 @@
-"""submit_amendment dry runs carry would_ship as the running unit's preview does (T-889).
+"""submit_amendment dry runs carry would_ship as the running unit's preview does (T-1047).
 
 A differential test: neither unit is imported by this process. The harness is the acceptance convention
 of tests/acceptance/test_refusal_catalogue.py: the inputs from S-782's acceptance_inputs fixture, failing
 and never skipping; each unit started alone by S-692's start through the shared launch, the same healthy
 variant and the build G on both, over its own copy restored from the staged store, stopped on every path;
-tool calls only, at the method and path GET /tools lists; the GitHub stand-in a fresh instance per unit
-run, recording every request. No person-only action is pressed: forks have no Ship log, so the shipped
-state is the acceptance copy's own and the shipped previews run on an acceptance project itself. The
-source P, its spec entry S0, the cited request and every slice a supersession names are chosen on the
-running unit alone and reused on the rebuilt one; then the whole sequence runs on the running unit and,
-the copy restored, on the rebuilt unit, every answer compared call for call under the clock rule of
+tool calls at the method and path GET /tools lists; the GitHub stand-in a fresh instance per unit run,
+recording every request. No person-only action is pressed and there is no 'cd-ship' fork: P's Ship log is
+the acceptance copy's own, so the shipped previews run on an acceptance project itself. The source P, its
+spec entry S0, the cited request and the slices each supersession tries are chosen on the running unit
+alone, within 40 dry runs, and reused on the rebuilt one; then the whole sequence runs on the running unit
+and, the copy restored, on the rebuilt unit, every answer compared call for call under the clock rule of
 test_replayed_store_equals_running_unit. The 'cd-none' fork is seeded with an intent amendment citing its
 own initiate request, so no preview citing that request originates.
+
+The choice rests on the store's precondition that (c)'s would_ship is null exactly when the graph after
+(c) is unsound: (c) admitted with would_ship null is taken as the soundness gate answering.
 """
 
 import re
@@ -24,7 +27,6 @@ from tests.acceptance.test_refusal_catalogue import (
     Unit,
     conftest_of,
     decode,
-    strings,
     take,
     under,
 )
@@ -33,28 +35,41 @@ from tests.acceptance.test_replay_identical import text_differs
 ACTOR = "contracts-diff"
 NONE = "cd-none"
 SEED = {"entries": [{"layer": "I", "title": "cd seed"}]}
-WOULD_SHIP_FIELDS = ["key", "number", "ship"]  # S-753's, mirrored: this process imports no mu_spec module
+WOULD_SHIP_FIELDS = ["key", "number", "ship"]  # S-950's, mirrored: this process imports no mu_spec module
 SHIP_KINDS = ("edit", "follow_up")
 S_ID = re.compile(r"^S-\d+$")
 A_ID = re.compile(r"^A-\d+$")
-REQUESTS = 10  # how many of P's listed requests the choice tries as the cited one
+TRIES = 40  # the choice's dry runs, at most
+SLICES = 3  # how many of get_spine's distinct slices a supersession tries
+EXHAUSTED = f"no movable shipped contract in {TRIES} tries"
+
+
+class Exhausted(Precondition):
+    """The store's precondition failure: the choice spent its dry runs; never a rebuild verdict."""
 
 
 class Recorder(Unit):
     """A started unit whose answers are kept in order, (tool, status, body bytes), and whose actor is this
     test's wherever a tool declares one. The tool name is positional-only, so no tool argument (fork_project's
-    'name') can collide with it. Answers are kept only while keep is set."""
+    'name') can collide with it. Answers are kept only while keep is set; with limit set, a dry run past
+    limit raises Exhausted instead of being sent."""
 
     def __init__(self, call, fill, port: int):
         super().__init__(call, fill, port, {})
         self.answers: list[tuple[str, int, bytes]] = []
         self.keep = True
+        self.limit: int | None = None
+        self.dry_runs = 0
 
     def send(self, name: str, /, args: dict) -> tuple[int, bytes]:
         args = dict(args)
         spec = self.tools.get(name)
         if spec is not None and "actor" in spec.get("input_schema", {}).get("properties", {}):
             args.setdefault("actor", ACTOR)
+        if name == "submit_amendment" and args.get("dry_run") is True:
+            if self.limit is not None and self.dry_runs >= self.limit:
+                raise Exhausted(EXHAUSTED)
+            self.dry_runs += 1
         status, raw = super().send(name, args)
         if self.keep:
             self.answers.append((name, status, raw))
@@ -72,10 +87,9 @@ def admitted(answer: tuple[int, bytes]) -> bool:
     return answer[0] == 200 and isinstance(doc, dict) and doc.get("admitted") is True
 
 
-def shipping(answer: tuple[int, bytes]) -> bool:
-    """Admitted, with a non-empty would_ship list."""
+def would_ship(answer: tuple[int, bytes]) -> object:
     doc = decode(answer[1])
-    return admitted(answer) and isinstance(doc.get("would_ship"), list) and bool(doc["would_ship"])
+    return doc.get("would_ship", "absent") if isinstance(doc, dict) else "absent"
 
 
 def request_ids(doc: object) -> list[str]:
@@ -85,14 +99,17 @@ def request_ids(doc: object) -> list[str]:
 
 
 class Project:
-    """One project F as its own answers give it: E(x), its get_spine slices, and the previews citing req.
-    chosen maps a supersession to the slice the running unit chose for it, filled on the running unit and
-    reused on the rebuilt one."""
+    """One project F as its own answers give it: E(x), its get_spine rows and slices, and the previews citing
+    req. tried maps a supersession to the slices the running unit tried for it, in order, the last the one
+    admitted (or the last tried); filled on the running unit and replayed on the rebuilt one. key names req in
+    that map, for a request whose id each run makes afresh."""
 
-    def __init__(self, unit: Recorder, name: str, req: str, chosen: dict):
-        self.unit, self.name, self.req, self.chosen = unit, name, req, chosen
+    def __init__(self, unit: Recorder, name: str, req: str, tried: dict, key: str | None = None):
+        self.unit, self.name, self.req, self.tried, self.key = unit, name, req, tried, key
         self.spine = decode(unit.ok("get_spine", {"project": name}))
-        self.slices = list(dict.fromkeys(v for v in under(self.spine, "slice") if isinstance(v, str)))
+        self.ids = [v for v in under(self.spine, "id") if isinstance(v, str)]
+        slices = dict.fromkeys(v for v in under(self.spine, "slice") if isinstance(v, str))
+        self.slices = list(slices)[:SLICES]
         self._entries: dict[str, dict] = {}
 
     def E(self, x: str) -> dict:
@@ -108,28 +125,21 @@ class Project:
                               {"project": self.name, "in_response_to": self.req, "dry_run": True, **amendment})
 
     def superseding(self, x: str, entry: dict) -> tuple[int, bytes]:
-        """The preview of entry superseding x under Sl: no slice when get_spine names none; the slice chosen
-        before for this supersession; otherwise the first get_spine slice, in first-appearance order, whose
-        dry run is admitted, searched with nothing recorded and its answer then recorded once."""
-        key = (self.name, x, self.req)
-        if not self.slices:
-            self.chosen[key] = None
-        if key in self.chosen:
-            sl = self.chosen[key]
-            return self.preview({"entries": [entry]} if sl is None else {"entries": [entry], "slice": sl})
-        keep, self.unit.keep = self.unit.keep, False
-        try:
-            for sl in self.slices:
-                answer = self.preview({"entries": [entry], "slice": sl})
+        """The preview of entry superseding x under Sl: no slice when get_spine names none; otherwise, of its
+        first SLICES distinct slices in order, the first whose dry run is admitted. Each dry run is sent and
+        kept; a supersession tried before replays the same slices, so both units see the same dry runs."""
+        key = (self.name, x, self.key or self.req)
+        if key not in self.tried:
+            order: list = []
+            for sl in self.slices or [None]:
+                order.append(sl)
+                answer = self.preview({"entries": [entry]} if sl is None else {"entries": [entry], "slice": sl})
                 if admitted(answer):
-                    self.chosen[key] = sl
                     break
-            else:
-                raise Precondition(f"{self.name}: no get_spine slice admits the preview superseding {x}")
-        finally:
-            self.unit.keep = keep
-        if keep:
-            self.unit.answers.append(("submit_amendment", *answer))
+            self.tried[key] = order
+            return answer
+        for sl in self.tried[key]:
+            answer = self.preview({"entries": [entry]} if sl is None else {"entries": [entry], "slice": sl})
         return answer
 
     def a(self, s0: str) -> tuple[int, bytes]:
@@ -141,9 +151,10 @@ class Project:
         return self.preview({"entries": [{"layer": "I", "title": "contracts untouched"}]})
 
     def c(self) -> tuple[int, bytes]:
-        a0 = next((s for s in strings(self.spine) if A_ID.match(s)), None)
+        """B0 the first parent of F's first live 'A-' id: get_spine lists live entries only."""
+        a0 = next((s for s in self.ids if A_ID.match(s)), None)
         if a0 is None:
-            raise Precondition(f"{self.name}: get_spine names no architecture entry")
+            raise Precondition(f"{self.name}: get_spine names no live architecture entry")
         parents = self.E(a0).get("derives_from")
         if not isinstance(parents, list) or not parents:
             raise Precondition(f"{self.name}: {a0} derives from nothing")
@@ -152,45 +163,73 @@ class Project:
                                      "derives_from": self.E(b0)["derives_from"], "supersedes": b0})
 
 
-def choose(harness: Harness, chosen: dict) -> tuple[str, str, str]:
-    """(P, S0, req), with Sl left in chosen: over the acceptance projects in sorted() order, each live unit of
-    get_units(P) carrying a spec entry (S0 its first), each of the first REQUESTS ids P's list_requests items
-    carry as req, the first whose preview (a) answers 200, admitted, with a non-empty would_ship; on the
-    running unit alone, nothing recorded."""
+def choose(harness: Harness, tried: dict) -> tuple[str, str, str]:
+    """(P, S0, req), with the slices tried left in tried: over the acceptance projects in sorted() order and
+    each live unit of get_units(P) carrying a spec entry (S0 its first), req the first id of P's list_requests
+    whose (a) is admitted; the first where (a)'s would_ship is non-empty and (c) is admitted with would_ship
+    null. On the running unit alone, nothing kept, each dry run a try, at most TRIES."""
     unit = started(harness, "running")
     unit.keep = False
-    tried: dict[str, str] = {}  # per project, what was tried, for the failure
+    unit.limit = TRIES
+    seen: list[str] = []  # per candidate, what its dry runs answered, for the failure
+
+    def outcome(answer: tuple[int, bytes]) -> str:
+        shipped = would_ship(answer)
+        return f"{answer[0]} admitted={admitted(answer)} would_ship=" + (
+            f"[{len(shipped)}]" if isinstance(shipped, list) else repr(shipped))
+
     try:
         for p in unit.projects():
             units = decode(unit.ok("get_units", {"project": p}))
             live = units.get("live") if isinstance(units, dict) else None
             members = live.get("units") if isinstance(live, dict) else None
             members = members if isinstance(members, list) else []
-            requests = request_ids(decode(unit.ok("list_requests", {"project": p})))[:REQUESTS]
-            spec_units = 0
-            project = Project(unit, p, "", chosen)
+            requests = request_ids(decode(unit.ok("list_requests", {"project": p})))
+            project = Project(unit, p, "", tried)
             for member in members:
-                s0 = next((e for e in member.get("entries", []) if isinstance(e, str) and S_ID.match(e)), None)
+                entries = member.get("entries", []) if isinstance(member, dict) else []
+                s0 = next((e for e in entries if isinstance(e, str) and S_ID.match(e)), None)
                 if s0 is None:
                     continue
-                spec_units += 1
+                answer = None
                 for req in requests:
                     project.req = req
                     try:
                         answer = project.a(s0)
+                    except Exhausted:
+                        raise
                     except Precondition:
-                        continue
-                    if shipping(answer):
-                        return p, s0, req
-                    chosen.pop((p, s0, req), None)
-            tried[p] = f"{len(members)} live unit(s), {spec_units} with a spec entry, {len(requests)} request(s)"
+                        answer = None
+                        break
+                    if admitted(answer):
+                        break
+                    seen.append(f"{p} {s0} {req} (a) {outcome(answer)}")
+                    answer = None
+                if answer is None:
+                    continue
+                seen.append(f"{p} {s0} {project.req} (a) {outcome(answer)}")
+                shipped = would_ship(answer)
+                if not isinstance(shipped, list) or not shipped:
+                    continue
+                try:
+                    unsound = project.c()
+                except Exhausted:
+                    raise
+                except Precondition as e:
+                    seen.append(f"{p} {s0} {project.req} (c) {e}")
+                    continue
+                seen.append(f"{p} {s0} {project.req} (c) {outcome(unsound)}")
+                if admitted(unsound) and would_ship(unsound) is None:
+                    return p, s0, project.req
+    except Exhausted:
+        raise Exhausted(f"store precondition: {EXHAUSTED} on the running unit; tried {seen!r}") from None
     finally:
         harness.stop()
-    raise AssertionError("precondition: no acceptance project, live unit, request and slice give an admitted (a) "
-                         f"with a non-empty would_ship on the running unit; tried {tried!r}")
+    raise Exhausted(f"store precondition: {EXHAUSTED} on the running unit ({unit.dry_runs} spent, no candidate "
+                    f"left); tried {seen!r}")
 
 
-def run_unit(harness: Harness, label: str, source: str, s0: str, req: str, chosen: dict) -> dict:
+def run_unit(harness: Harness, label: str, source: str, s0: str, req: str, tried: dict) -> dict:
     out: dict = {}
     unit = started(harness, label)
     w0 = harness.restored_at
@@ -199,11 +238,11 @@ def run_unit(harness: Harness, label: str, source: str, s0: str, req: str, chose
                    ("message_id", "msg-"))
         unit.ok("fork_project", {"project": source, "name": NONE, "in_response_to": rid})
         unit.ok("submit_amendment", {"project": NONE, "in_response_to": rid, **SEED})
-        none = Project(unit, NONE, rid, chosen)
+        none = Project(unit, NONE, rid, tried, key="initiate")
         out["none_b"] = none.b()
         out["none_c"] = none.c()
         n0 = len(harness.standin.log())
-        p = Project(unit, source, req, chosen)
+        p = Project(unit, source, req, tried)
         out["p_a"] = p.a(s0)
         out["p_b"] = p.b()
         out["p_c"] = p.c()
@@ -219,14 +258,14 @@ def test_would_ship_matches_running_unit(acceptance_inputs, tmp_path, record_pro
     root = Path(tmp_path) / "check"
     root.mkdir()
     harness = Harness(acceptance_inputs, root)
-    chosen: dict = {}
+    tried: dict = {}
     runs = {}
     try:
-        source, s0, req = choose(harness, chosen)
-        record_property("source", f"{source} {s0} {req} {chosen.get((source, s0, req))}")
-        print(f"contracts diff source: {source}, S0 {s0}, req {req}, slice {chosen.get((source, s0, req))!r}")
+        source, s0, req = choose(harness, tried)
+        record_property("source", f"{source} {s0} {req} {tried.get((source, s0, req))}")
+        print(f"contracts diff source: {source}, S0 {s0}, req {req}, slices {tried.get((source, s0, req))!r}")
         for label in ("running", "rebuilt"):
-            runs[label] = run_unit(harness, label, source, s0, req, chosen)
+            runs[label] = run_unit(harness, label, source, s0, req, tried)
     finally:
         harness.stop()
     run, reb = runs["running"], runs["rebuilt"]
@@ -234,10 +273,9 @@ def test_would_ship_matches_running_unit(acceptance_inputs, tmp_path, record_pro
     # 3. preconditions on the running unit
     for name in ("none_b", "none_c", "p_a", "p_b", "p_c"):
         assert run[name][0] == 200, f"running unit: preview {name} answered {run[name][0]}: {run[name][1]!r}"
-    for name in ("none_b", "none_c"):
-        doc = decode(run[name][1])
-        assert isinstance(doc, dict) and "would_ship" in doc and doc["would_ship"] == [], \
-            f"{NONE}: {name}'s would_ship is not []: {doc!r}"
+    none_b = decode(run["none_b"][1])
+    assert isinstance(none_b, dict) and "would_ship" in none_b and none_b["would_ship"] == [], \
+        f"{NONE}: (b)'s would_ship is not []: {none_b!r}"
     p_a = decode(run["p_a"][1]).get("would_ship")
     assert isinstance(p_a, list) and p_a, f"{source}: (a)'s would_ship is not a non-empty list: {p_a!r}"
     for item in p_a:
