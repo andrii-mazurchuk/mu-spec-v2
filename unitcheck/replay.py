@@ -19,6 +19,8 @@ import json
 import os
 import re
 import shutil
+import socket
+import struct
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -866,17 +868,43 @@ def histories(lines, c: Classified, completions: Mapping[int, Completion]) -> tu
 # --- the runs ------------------------------------------------------------------------------------------------
 
 
+_CLOSE_WAIT_S = 1.0  # how long a closing answer's end is awaited before the connection is let go plainly
+
+
+def _let_go(held: socket.socket) -> None:
+    """Close a connection the unit closes first once its end has arrived, by reset, so the unit's port keeps no
+    TIME_WAIT socket after the run (one would hold HEALTHY_PORT against a later bind without SO_REUSEADDR)."""
+    try:
+        held.settimeout(_CLOSE_WAIT_S)
+        while held.recv(4096):
+            pass
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    except OSError:
+        pass
+    finally:
+        held.close()
+
+
 def _send(call: Call) -> tuple[int | None, bytes]:
     headers = {"Content-Type": "application/json"} if call.body is not None else {}
     conn = http.client.HTTPConnection(REACH_HOST, HEALTHY_PORT, timeout=CLIENT_TIMEOUT_S)
+    held: socket.socket | None = None
     try:
         conn.request(call.method, call.path, body=call.body, headers=headers)
+        held = conn.sock.dup() if conn.sock is not None else None
         resp = conn.getresponse()
-        return resp.status, resp.read()
+        status, body = resp.status, resp.read()
+        if held is not None and resp.will_close:
+            conn.close()
+            _let_go(held)
+            held = None
+        return status, body
     except (http.client.HTTPException, OSError):
         return None, b""
     finally:
         conn.close()
+        if held is not None:
+            held.close()
 
 
 def _stored_projects(pristine_store: str) -> tuple[str, ...]:
