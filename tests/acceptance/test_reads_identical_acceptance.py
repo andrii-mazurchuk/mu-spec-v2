@@ -11,10 +11,12 @@ are imported inside the tests, so a module not yet written fails only the tests 
 import itertools
 import json
 import re
+from pathlib import Path
 
 PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
 VALUES_PER_PLACEHOLDER = 3
-FIXED_PATHS = ("/health", "/stats", "/tools", "/actions")
+FIXED_PATHS = ("/health", "/tools", "/actions")
+OWN_METRICS = ("store_root", "git_sha")  # this session's or this install's own values, never compared
 REFUSED_IDS = ("S-1-T", "Q-1", "B-0", "B-999999")
 WORK_UNIT_KEY = "B-01"
 ABSENT_PROJECT = "no-such-project-zz"
@@ -47,6 +49,19 @@ def project_names(answer) -> list[str]:
     return sorted(p if isinstance(p, str) else p["name"] for p in lists[0])
 
 
+def own_stats(u, answer):
+    """The /stats answer with OWN_METRICS dropped from its metrics, and whether its store_root is u's own."""
+    doc = decode(answer.body)
+    metrics = doc.get("metrics") if isinstance(doc, dict) else None
+    if not isinstance(metrics, dict):
+        return answer, False
+    root = metrics.get("store_root")
+    own = isinstance(root, str) and Path(root).resolve() == Path(u.store_root).resolve()
+    kept = {k: v for k, v in metrics.items() if k not in OWN_METRICS}
+    body = json.dumps({**doc, "metrics": kept}, ensure_ascii=False).encode("utf-8")
+    return type(answer)(answer.status, body), own
+
+
 def strings_under(doc: object, key: str):
     """Every string under key, anywhere in a decoded answer, in document order."""
     if isinstance(doc, dict):
@@ -76,13 +91,16 @@ def test_every_read_of_every_project_agrees(acceptance_inputs, tmp_path):
     from tests.acceptance.differential import differential, same
 
     since: dict[str, float] = {}
+    own_root: dict[str, bool] = {}
     uncovered: dict[str, list[tuple[str, str]]] = {}
 
     def seq(u) -> list:
         since[u.label] = u.since
         missed = uncovered[u.label] = []
         answers = [u.request("GET", p) for p in FIXED_PATHS]
-        reads = get_tools(answers[2].body)
+        stats, own_root[u.label] = own_stats(u, u.request("GET", "/stats"))
+        answers.append(stats)
+        reads = get_tools(answers[1].body)
         project_only = [t for t in reads if placeholders(t["path"]) == ["project"]]
         further = [t for t in reads if "project" in placeholders(t["path"]) and placeholders(t["path"]) != ["project"]]
         listed = u.tool("list_projects")
@@ -108,7 +126,9 @@ def test_every_read_of_every_project_agrees(acceptance_inputs, tmp_path):
 
     # 1. every call agrees on status, fields, values and order, clocks of the run masked
     assert same(running, rebuilt, since["running"], since["rebuilt"]) == []
-    # 2. the same number of calls on both, so the uncovered placeholders agree
+    # 2. each unit's /stats names its own working copy of the store
+    assert own_root == {"running": True, "rebuilt": True}, own_root
+    # 3. the same number of calls on both, so the uncovered placeholders agree
     assert len(running) == len(rebuilt), (len(running), len(rebuilt))
     assert uncovered["running"] == uncovered["rebuilt"], uncovered
 
