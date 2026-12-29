@@ -19,8 +19,6 @@ import json
 import os
 import re
 import shutil
-import socket
-import struct
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -868,62 +866,17 @@ def histories(lines, c: Classified, completions: Mapping[int, Completion]) -> tu
 # --- the runs ------------------------------------------------------------------------------------------------
 
 
-_CLOSE_WAIT_S = 1.0  # how long a closing answer's end is awaited before the connection is let go plainly
-_PORT_FREE_S = 75.0  # how long the run waits, at its end, for HEALTHY_PORT to bind plainly (TIME_WAIT is 60 s)
-_PORT_POLL_S = 0.5
-
-
-def _await_port_free() -> None:
-    """Wait until HEALTHY_PORT binds without SO_REUSEADDR, bounded by _PORT_FREE_S: every answer the unit closes
-    first, the start's health probes among them, leaves a TIME_WAIT socket on the unit's port that holds it
-    against a later plain bind after the run."""
-    deadline = time.monotonic() + _PORT_FREE_S
-    while True:
-        with socket.socket() as probe:
-            try:
-                probe.bind((REACH_HOST, HEALTHY_PORT))
-                return
-            except OSError:
-                pass
-        if time.monotonic() >= deadline:
-            return
-        time.sleep(_PORT_POLL_S)
-
-
-def _let_go(held: socket.socket) -> None:
-    """Close a connection the unit closes first once its end has arrived, by reset, so the unit's port keeps no
-    TIME_WAIT socket after the run (one would hold HEALTHY_PORT against a later bind without SO_REUSEADDR)."""
-    try:
-        held.settimeout(_CLOSE_WAIT_S)
-        while held.recv(4096):
-            pass
-        held.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    except OSError:
-        pass
-    finally:
-        held.close()
-
-
 def _send(call: Call) -> tuple[int | None, bytes]:
     headers = {"Content-Type": "application/json"} if call.body is not None else {}
     conn = http.client.HTTPConnection(REACH_HOST, HEALTHY_PORT, timeout=CLIENT_TIMEOUT_S)
-    held: socket.socket | None = None
     try:
         conn.request(call.method, call.path, body=call.body, headers=headers)
-        held = conn.sock.dup() if conn.sock is not None else None
         resp = conn.getresponse()
-        status, body = resp.status, resp.read()
-        if held is not None and resp.will_close:
-            conn.close()
-            _let_go(held)
-            held = None
-        return status, body
+        return resp.status, resp.read()
     except (http.client.HTTPException, OSError):
         return None, b""
     finally:
         conn.close()
-        if held is not None:
-            held.close()
 
 
 def _stored_projects(pristine_store: str) -> tuple[str, ...]:
@@ -1183,8 +1136,6 @@ def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, 
             outbound.extend(attempt_faults(control.attempts(), standin))
     finally:
         session.close()
-        if controls:
-            _await_port_free()
     passed = not failures and not outbound
     report = ReplayReport(
         replayed=tallies, stored_state=not_sent, ending=dict(c.ending), no_project_ending=c.no_project_ending,
