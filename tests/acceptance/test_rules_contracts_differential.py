@@ -1,4 +1,4 @@
-"""submit_amendment dry runs carry would_ship as the running unit's preview does (T-1047).
+"""submit_amendment dry runs carry would_ship as the running unit's preview does (T-1049).
 
 A differential test: neither unit is imported by this process. The harness is the acceptance convention
 of tests/acceptance/test_refusal_catalogue.py: the inputs from S-782's acceptance_inputs fixture, failing
@@ -8,7 +8,7 @@ tool calls at the method and path GET /tools lists; the GitHub stand-in a fresh 
 recording every request. No person-only action is pressed and there is no 'cd-ship' fork: P's Ship log is
 the acceptance copy's own, so the shipped previews run on an acceptance project itself. The source P, its
 spec entry S0, the cited request and the slices each supersession tries are chosen on the running unit
-alone, within 40 dry runs, and reused on the rebuilt one; then the whole sequence runs on the running unit
+alone, within 40 dry runs per project, and reused on the rebuilt one; then the whole sequence runs on the running unit
 and, the copy restored, on the rebuilt unit, every answer compared call for call under the clock rule of
 test_replayed_store_equals_running_unit. The 'cd-none' fork is seeded with an intent amendment citing its
 own initiate request, so no preview citing that request originates.
@@ -39,7 +39,7 @@ WOULD_SHIP_FIELDS = ["key", "number", "ship"]  # S-950's, mirrored: this process
 SHIP_KINDS = ("edit", "follow_up")
 S_ID = re.compile(r"^S-\d+$")
 A_ID = re.compile(r"^A-\d+$")
-TRIES = 40  # the choice's dry runs, at most
+TRIES = 40  # the choice's dry runs per project, at most
 SLICES = 3  # how many of get_spine's distinct slices a supersession tries
 EXHAUSTED = f"no movable shipped contract in {TRIES} tries"
 
@@ -167,7 +167,8 @@ def choose(harness: Harness, tried: dict) -> tuple[str, str, str]:
     """(P, S0, req), with the slices tried left in tried: over the acceptance projects in sorted() order and
     each live unit of get_units(P) carrying a spec entry (S0 its first), req the first id of P's list_requests
     whose (a) is admitted; the first where (a)'s would_ship is non-empty and (c) is admitted with would_ship
-    null. On the running unit alone, nothing kept, each dry run a try, at most TRIES."""
+    null. On the running unit alone, nothing kept, each dry run a try, at most TRIES per P; a P whose tries
+    are spent is left for the next."""
     unit = started(harness, "running")
     unit.keep = False
     unit.limit = TRIES
@@ -180,53 +181,64 @@ def choose(harness: Harness, tried: dict) -> tuple[str, str, str]:
 
     try:
         for p in unit.projects():
-            units = decode(unit.ok("get_units", {"project": p}))
-            live = units.get("live") if isinstance(units, dict) else None
-            members = live.get("units") if isinstance(live, dict) else None
-            members = members if isinstance(members, list) else []
-            requests = request_ids(decode(unit.ok("list_requests", {"project": p})))
-            project = Project(unit, p, "", tried)
-            for member in members:
-                entries = member.get("entries", []) if isinstance(member, dict) else []
-                s0 = next((e for e in entries if isinstance(e, str) and S_ID.match(e)), None)
-                if s0 is None:
-                    continue
-                answer = None
-                for req in requests:
-                    project.req = req
-                    try:
-                        answer = project.a(s0)
-                    except Exhausted:
-                        raise
-                    except Precondition:
-                        answer = None
-                        break
-                    if admitted(answer):
-                        break
-                    seen.append(f"{p} {s0} {req} (a) {outcome(answer)}")
-                    answer = None
-                if answer is None:
-                    continue
-                seen.append(f"{p} {s0} {project.req} (a) {outcome(answer)}")
-                shipped = would_ship(answer)
-                if not isinstance(shipped, list) or not shipped:
-                    continue
-                try:
-                    unsound = project.c()
-                except Exhausted:
-                    raise
-                except Precondition as e:
-                    seen.append(f"{p} {s0} {project.req} (c) {e}")
-                    continue
-                seen.append(f"{p} {s0} {project.req} (c) {outcome(unsound)}")
-                if admitted(unsound) and would_ship(unsound) is None:
-                    return p, s0, project.req
-    except Exhausted:
-        raise Exhausted(f"store precondition: {EXHAUSTED} on the running unit; tried {seen!r}") from None
+            unit.dry_runs = 0  # the budget is per project
+            try:
+                found = choose_in(unit, p, tried, seen, outcome)
+            except Exhausted:
+                seen.append(f"{p}: {TRIES} dry runs spent")
+                continue
+            if found is not None:
+                return p, found[0], found[1]
     finally:
         harness.stop()
-    raise Exhausted(f"store precondition: {EXHAUSTED} on the running unit ({unit.dry_runs} spent, no candidate "
-                    f"left); tried {seen!r}")
+    raise Exhausted(f"store precondition: {EXHAUSTED} on the running unit (no candidate in any project); "
+                    f"tried {seen!r}")
+
+
+def choose_in(unit: Recorder, p: str, tried: dict, seen: list[str], outcome) -> tuple[str, str] | None:
+    """(S0, req) in one project P, or None when it has none; raises Exhausted once P's dry runs are spent."""
+    units = decode(unit.ok("get_units", {"project": p}))
+    live = units.get("live") if isinstance(units, dict) else None
+    members = live.get("units") if isinstance(live, dict) else None
+    members = members if isinstance(members, list) else []
+    requests = request_ids(decode(unit.ok("list_requests", {"project": p})))
+    project = Project(unit, p, "", tried)
+    for member in members:
+        entries = member.get("entries", []) if isinstance(member, dict) else []
+        s0 = next((e for e in entries if isinstance(e, str) and S_ID.match(e)), None)
+        if s0 is None:
+            continue
+        answer = None
+        for req in requests:
+            project.req = req
+            try:
+                answer = project.a(s0)
+            except Exhausted:
+                raise
+            except Precondition:
+                answer = None
+                break
+            if admitted(answer):
+                break
+            seen.append(f"{p} {s0} {req} (a) {outcome(answer)}")
+            answer = None
+        if answer is None:
+            continue
+        seen.append(f"{p} {s0} {project.req} (a) {outcome(answer)}")
+        shipped = would_ship(answer)
+        if not isinstance(shipped, list) or not shipped:
+            continue
+        try:
+            unsound = project.c()
+        except Exhausted:
+            raise
+        except Precondition as e:
+            seen.append(f"{p} {s0} {project.req} (c) {e}")
+            continue
+        seen.append(f"{p} {s0} {project.req} (c) {outcome(unsound)}")
+        if admitted(unsound) and would_ship(unsound) is None:
+            return s0, project.req
+    return None
 
 
 def run_unit(harness: Harness, label: str, source: str, s0: str, req: str, tried: dict) -> dict:
