@@ -1,7 +1,8 @@
-// Each action's effect (S-479): the reads its effect test reads, the views that draw its control,
+// Each action's effect (S-949): the reads its effect test reads, the views that draw its control,
 // the target a press records, and the fixed per-kind test of whether a state answer shows what the
 // press asked for. The proposal target's one maker is the action port's proposalTarget, re-exported
-// here with its mapping type, so no second maker exists. Every fact is read from a read's answer the
+// here with its mapping type, so no second maker exists. ProposalMapping is readonly: a mapping
+// formed here fills a local Record and is handed whole to proposalTarget or read from. Every fact is read from a read's answer the
 // way today's page reads it to draw it (views.ts dataOf). Pure; nothing here raises.
 
 import type { ActionName } from "./actions";
@@ -63,18 +64,18 @@ function outKeys(emission: Obj | null): Set<string> {
 }
 
 /** The mapping in a proposal target's text: the first element of its parsed text, each pair a slice and its members. */
-function pressedMapping(text: string): Map<string, unknown[]> | null {
+function pressedMapping(text: string): Record<string, string[]> | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
     return null;
   }
-  const out = new Map<string, unknown[]>();
+  const out: Record<string, string[]> = {};
   for (const pair of list(list(parsed)[0])) {
     const [slice, members] = list(pair);
     if (typeof slice !== "string") return null;
-    out.set(slice, list(members));
+    out[slice] = list(members).map(String);
   }
   return out;
 }
@@ -85,7 +86,7 @@ function showsRatify(text: string, parts: StateParts): boolean {
   if (m === null || proposal === null || spine === null) return false;
   if (proposal.status !== "none" || (proposal.last_rejection ?? null) !== null) return false;
   const rows = list(spine.spine).map(obj);
-  for (const [s, members] of m) {
+  for (const [s, members] of Object.entries(m)) {
     if (!sameSet(rows.filter((r) => (r.slice ?? null) === s).map((r) => r.id), members)) return false;
   }
   return true;
@@ -97,7 +98,7 @@ function showsReject(text: string, parts: StateParts): boolean {
   if (rejection === null) return false;
   const r = obj(rejection);
   const note = typeof r.note === "string" ? r.note : "";
-  const mapping: ProposalMapping = {};
+  const mapping: Record<string, string[]> = {};
   for (const [s, members] of Object.entries(obj(r.proposal))) mapping[s] = list(members).map(String);
   return proposalTarget(mapping, note) === text;
 }
