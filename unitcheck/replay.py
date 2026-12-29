@@ -52,7 +52,7 @@ from mu_spec.tools.schemas import BY_NAME
 from shipcheck.standin import Script
 from startcheck.runner import REACH_HOST, UnitCommand, restore, stop
 from startcheck.variants import HEALTHY_PORT, STORE
-from unitcheck.launch import Interposed, launch
+from unitcheck.launch import Control, Interposed, launch
 from unitcheck.masks import declared, mask, varying
 from unitcheck.runs import CLIENT_TIMEOUT_S, Call, ReplayHistory, confirm
 from unitcheck.session import attempt_faults, open_session
@@ -983,7 +983,7 @@ def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, 
     work = work if work is not None else os.path.join(check_root, "replay")
     os.makedirs(work, exist_ok=True)
     session = open_session(own_env)
-    controls = []
+    controls: list[Control] = []
     try:
         lines = read_lines(pristine_store)
         completions = {line.position: completion(pristine_store, lines, i)
@@ -1040,8 +1040,15 @@ def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, 
                 return None
             return body
 
+        reached: list[str] = []  # what reached the neighbour in each run before the last, which outbound reads
+
         def launched(cmd: UnitCommand, source: str) -> Interposed:
             restore(check_root, source, pristine_prompts)
+            if controls:
+                reached.extend(f"the neighbour was reached over {r.transport} at {r.at:.3f}: {r.data[:200]!r}"
+                               for r in session.neighbour.reached())
+            # Set before every launch, as unit_run does: the preflight's probes leave their own records.
+            session.neighbour.set("present")
             session.standin.reset(REPLAY_SCRIPT)
             interposed = launch(cmd, check_root, own_env, session.standin, session.neighbour)
             controls.append(interposed.control)
@@ -1124,7 +1131,7 @@ def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, 
         failures.extend(_against(finals_of(r1, asked), swap_running, "running on the rebuilt unit's store"))
         failures.extend(_against(finals_of(b, asked), swap_rebuilt, "rebuilt on the running unit's store"))
         standin = (REACH_HOST, session.standin.port)
-        outbound = list(session.outbound())
+        outbound = reached + list(session.outbound())
         for control in controls:
             outbound.extend(attempt_faults(control.attempts(), standin))
     finally:
