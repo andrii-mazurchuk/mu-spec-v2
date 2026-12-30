@@ -2,7 +2,7 @@
 
 Acceptance and test only; never imported by mu_spec. The projects are the pristine copy's folders holding a
 manifest; their facts are read on the running unit from four declared sources (the spine read, the entry read
-per id the spine leaves out, the issue read and the store-wide request read) in two unit runs over fresh
+per spine id, the issue read and the store-wide request read) in two unit runs over fresh
 copies of the pristine store. From those facts one builder per attempt forms a registered tool call; the
 attempts are built once, before any judged run, and the same bytes go to both units, each in one unit run of
 its own, every attempt bracketed by the project's reads. Seven attempts over the six guarded rules, a repeated
@@ -517,7 +517,9 @@ def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, 
         spine_tool = FACT_SOURCES["spine"].tool
         for p in projects:
             spine = answers[p].get(spine_tool)
-            for x in gap_ids(spine) if spine is not None else ():
+            ids = {el["id"] for el in elements(spine, "spine") if isinstance(el["id"], str)} \
+                if spine is not None else set()
+            for x in by_id(ids, lambda i: i):
                 details_at.setdefault(p, []).append(len(detail_calls))
                 detail_calls.append(detail_call(p, x))
         details_run = drive(ReplayHistory("invariants details", INVARIANTS_SCRIPT, tuple(detail_calls)),
