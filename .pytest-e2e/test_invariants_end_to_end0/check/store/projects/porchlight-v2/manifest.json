@@ -1,0 +1,969 @@
+{
+  "project": "porchlight-v2",
+  "slices": {
+    "alerting": {
+      "members": [
+        "A-51",
+        "A-52",
+        "A-53",
+        "A-54",
+        "A-55",
+        "A-56",
+        "A-57",
+        "A-58",
+        "A-72",
+        "A-73",
+        "A-75",
+        "A-76",
+        "A-85",
+        "B-13",
+        "B-14",
+        "B-15",
+        "B-29",
+        "B-41",
+        "B-71",
+        "B-72",
+        "B-87",
+        "S-129",
+        "S-130",
+        "S-132",
+        "S-135",
+        "S-181",
+        "S-183",
+        "S-82",
+        "S-83",
+        "S-84",
+        "S-85",
+        "S-86",
+        "S-87",
+        "S-88",
+        "S-89",
+        "S-97",
+        "S-99"
+      ],
+      "type": "slice"
+    },
+    "credentials-and-instances": {
+      "members": [
+        "A-104",
+        "A-105",
+        "A-106",
+        "A-22",
+        "A-23",
+        "A-24",
+        "A-25",
+        "A-26",
+        "A-27",
+        "A-28",
+        "A-29",
+        "A-30",
+        "A-31",
+        "A-32",
+        "A-33",
+        "A-48",
+        "A-49",
+        "A-69",
+        "B-32",
+        "B-34",
+        "B-43",
+        "B-59",
+        "B-60",
+        "B-64",
+        "B-65",
+        "S-111",
+        "S-112",
+        "S-113",
+        "S-131",
+        "S-133",
+        "S-134",
+        "S-136",
+        "S-139",
+        "S-166",
+        "S-169",
+        "S-170",
+        "S-182",
+        "S-184",
+        "S-65",
+        "S-66",
+        "S-67",
+        "S-68",
+        "S-69",
+        "S-70",
+        "S-71",
+        "S-72",
+        "S-73",
+        "S-74",
+        "S-75",
+        "S-76",
+        "S-77",
+        "S-80",
+        "S-81",
+        "S-94",
+        "S-96"
+      ],
+      "type": "slice"
+    },
+    "foundation": {
+      "members": [
+        "A-01",
+        "A-02",
+        "A-03",
+        "A-04",
+        "A-05",
+        "A-06",
+        "A-07",
+        "A-114",
+        "A-21",
+        "A-34",
+        "A-35",
+        "A-36",
+        "A-37",
+        "A-38",
+        "A-39",
+        "A-40",
+        "A-41",
+        "A-42",
+        "A-43",
+        "A-44",
+        "A-45",
+        "A-46",
+        "A-47",
+        "A-50",
+        "A-59",
+        "A-60",
+        "A-62",
+        "A-74",
+        "B-28",
+        "B-48",
+        "B-51",
+        "B-55",
+        "B-56",
+        "B-57",
+        "B-58",
+        "B-66",
+        "B-67",
+        "B-68",
+        "B-69",
+        "B-70",
+        "B-73",
+        "B-74",
+        "B-81",
+        "B-88",
+        "B-90",
+        "S-01",
+        "S-02",
+        "S-03",
+        "S-04",
+        "S-05",
+        "S-06",
+        "S-07",
+        "S-08",
+        "S-09",
+        "S-10",
+        "S-100",
+        "S-101",
+        "S-102",
+        "S-103",
+        "S-11",
+        "S-12",
+        "S-120",
+        "S-121",
+        "S-123",
+        "S-13",
+        "S-14",
+        "S-15",
+        "S-157",
+        "S-16",
+        "S-165",
+        "S-17",
+        "S-177",
+        "S-178",
+        "S-179",
+        "S-18",
+        "S-180",
+        "S-186",
+        "S-19",
+        "S-20",
+        "S-21",
+        "S-22",
+        "S-23",
+        "S-24",
+        "S-25",
+        "S-26",
+        "S-27",
+        "S-28",
+        "S-29",
+        "S-30",
+        "S-31",
+        "S-32",
+        "S-33",
+        "S-34",
+        "S-35",
+        "S-36",
+        "S-37",
+        "S-38",
+        "S-39",
+        "S-40",
+        "S-41",
+        "S-42",
+        "S-53",
+        "S-54",
+        "S-55",
+        "S-56",
+        "S-57",
+        "S-58",
+        "S-64",
+        "S-78",
+        "S-79",
+        "S-90",
+        "S-92",
+        "S-93",
+        "S-95"
+      ],
+      "type": "slice"
+    },
+    "housekeeping": {
+      "members": [
+        "A-108",
+        "A-109",
+        "A-63",
+        "A-64",
+        "A-65",
+        "A-66",
+        "A-67",
+        "A-68",
+        "B-22",
+        "B-46",
+        "B-75",
+        "B-76",
+        "B-77",
+        "B-89",
+        "S-104",
+        "S-105",
+        "S-106",
+        "S-107",
+        "S-108",
+        "S-109",
+        "S-110",
+        "S-114",
+        "S-137",
+        "S-138",
+        "S-140",
+        "S-171",
+        "S-173"
+      ],
+      "type": "slice"
+    },
+    "intake": {
+      "members": [
+        "A-08",
+        "A-09",
+        "A-10",
+        "A-11",
+        "A-12",
+        "A-13",
+        "A-14",
+        "A-15",
+        "A-16",
+        "A-17",
+        "A-18",
+        "A-19",
+        "A-20",
+        "A-61",
+        "A-70",
+        "A-71",
+        "A-81",
+        "B-04",
+        "B-05",
+        "B-06",
+        "B-09",
+        "B-10",
+        "B-12",
+        "B-44",
+        "B-52",
+        "B-53",
+        "B-54",
+        "S-126",
+        "S-127",
+        "S-128",
+        "S-43",
+        "S-44",
+        "S-45",
+        "S-46",
+        "S-47",
+        "S-48",
+        "S-49",
+        "S-50",
+        "S-51",
+        "S-52",
+        "S-59",
+        "S-60",
+        "S-61",
+        "S-62",
+        "S-63",
+        "S-91",
+        "S-98"
+      ],
+      "type": "slice"
+    },
+    "reading": {
+      "members": [
+        "A-77",
+        "A-78",
+        "A-79",
+        "A-80",
+        "A-82",
+        "A-83",
+        "A-84",
+        "B-24",
+        "B-30",
+        "B-42",
+        "B-45",
+        "B-49",
+        "B-61",
+        "B-78",
+        "B-79",
+        "B-80",
+        "S-115",
+        "S-116",
+        "S-117",
+        "S-118",
+        "S-119",
+        "S-122",
+        "S-124",
+        "S-125",
+        "S-141",
+        "S-142",
+        "S-143",
+        "S-144",
+        "S-145",
+        "S-172",
+        "S-185",
+        "S-187",
+        "S-188",
+        "S-189"
+      ],
+      "type": "slice"
+    },
+    "release-check": {
+      "members": [
+        "A-100",
+        "A-101",
+        "A-102",
+        "A-103",
+        "A-107",
+        "A-110",
+        "A-111",
+        "A-112",
+        "A-113",
+        "A-115",
+        "A-116",
+        "A-117",
+        "A-118",
+        "A-119",
+        "A-86",
+        "A-87",
+        "A-88",
+        "A-89",
+        "A-90",
+        "A-91",
+        "A-92",
+        "A-93",
+        "A-94",
+        "A-95",
+        "A-96",
+        "A-97",
+        "A-98",
+        "A-99",
+        "B-39",
+        "B-50",
+        "B-62",
+        "B-63",
+        "B-82",
+        "B-83",
+        "B-84",
+        "B-85",
+        "B-86",
+        "S-146",
+        "S-147",
+        "S-148",
+        "S-149",
+        "S-150",
+        "S-151",
+        "S-152",
+        "S-153",
+        "S-154",
+        "S-155",
+        "S-156",
+        "S-158",
+        "S-159",
+        "S-160",
+        "S-161",
+        "S-162",
+        "S-163",
+        "S-164",
+        "S-167",
+        "S-168",
+        "S-174",
+        "S-175",
+        "S-176",
+        "S-190",
+        "S-191",
+        "S-192"
+      ],
+      "type": "slice"
+    }
+  },
+  "allocation": {
+    "I": 47,
+    "B": 90,
+    "A": 119,
+    "S": 192,
+    "T": 284
+  },
+  "modules": {
+    "porchlight/alert_fold.py": [
+      "S-130"
+    ],
+    "porchlight/alert_part.py": [
+      "S-183"
+    ],
+    "porchlight/alert_reading.py": [
+      "S-188"
+    ],
+    "porchlight/alert_records.py": [
+      "S-129"
+    ],
+    "porchlight/alert_store.py": [
+      "S-132"
+    ],
+    "porchlight/alert_view.py": [
+      "S-85"
+    ],
+    "porchlight/batch_writer.py": [
+      "S-90"
+    ],
+    "porchlight/check_instances.py": [
+      "S-76"
+    ],
+    "porchlight/cli.py": [
+      "S-184"
+    ],
+    "porchlight/clock.py": [
+      "S-26"
+    ],
+    "porchlight/clock_commands.py": [
+      "S-72"
+    ],
+    "porchlight/clock_source.py": [
+      "S-25"
+    ],
+    "porchlight/credential_commands.py": [
+      "S-133"
+    ],
+    "porchlight/estate.py": [
+      "S-144"
+    ],
+    "porchlight/event_format.py": [
+      "S-59"
+    ],
+    "porchlight/event_store.py": [
+      "S-128"
+    ],
+    "porchlight/figures.py": [
+      "S-177"
+    ],
+    "porchlight/foundation.py": [
+      "S-103"
+    ],
+    "porchlight/highwater.py": [
+      "S-34"
+    ],
+    "porchlight/holding.py": [
+      "S-134"
+    ],
+    "porchlight/housekeeping.py": [
+      "S-110"
+    ],
+    "porchlight/ingest_records.py": [
+      "S-126"
+    ],
+    "porchlight/instance.py": [
+      "S-23"
+    ],
+    "porchlight/ledger.py": [
+      "S-120"
+    ],
+    "porchlight/moments.py": [
+      "S-17"
+    ],
+    "porchlight/places.py": [
+      "S-65"
+    ],
+    "porchlight/randomness.py": [
+      "S-74"
+    ],
+    "porchlight/read_gate.py": [
+      "S-143"
+    ],
+    "porchlight/reading_protocol.py": [
+      "S-189"
+    ],
+    "porchlight/reading_workers.py": [
+      "S-123"
+    ],
+    "porchlight/registry.py": [
+      "S-131"
+    ],
+    "porchlight/release_check/clock_model.py": [
+      "S-148"
+    ],
+    "porchlight/release_check/driver.py": [
+      "S-191"
+    ],
+    "porchlight/release_check/http.py": [
+      "S-147"
+    ],
+    "porchlight/release_check/phase_l.py": [
+      "S-190"
+    ],
+    "porchlight/release_check/phase_r.py": [
+      "S-156"
+    ],
+    "porchlight/release_check/phases_kmog.py": [
+      "S-192"
+    ],
+    "porchlight/release_check/plan.py": [
+      "S-164"
+    ],
+    "porchlight/release_check/restore.py": [
+      "S-155"
+    ],
+    "porchlight/release_check/rules.py": [
+      "S-151"
+    ],
+    "porchlight/release_check/runner.py": [
+      "S-149"
+    ],
+    "porchlight/release_check/timeline.py": [
+      "S-167"
+    ],
+    "porchlight/release_check/truth.py": [
+      "S-150"
+    ],
+    "porchlight/release_check/verdicts.py": [
+      "S-146"
+    ],
+    "porchlight/removal_decision.py": [
+      "S-127"
+    ],
+    "porchlight/removal_run.py": [
+      "S-173"
+    ],
+    "porchlight/resolver.py": [
+      "S-68"
+    ],
+    "porchlight/search.py": [
+      "S-142"
+    ],
+    "porchlight/send_edge.py": [
+      "S-186"
+    ],
+    "porchlight/sending_protocol.py": [
+      "S-61"
+    ],
+    "porchlight/sequencer.py": [
+      "S-121"
+    ],
+    "porchlight/serving_interfaces.py": [
+      "S-182"
+    ],
+    "porchlight/setting_commands.py": [
+      "S-171"
+    ],
+    "porchlight/settings.py": [
+      "S-21"
+    ],
+    "porchlight/status_command.py": [
+      "S-138"
+    ],
+    "porchlight/summary.py": [
+      "S-119"
+    ],
+    "porchlight/trouble_grouping.py": [
+      "S-141"
+    ],
+    "porchlight/unusual.py": [
+      "S-84"
+    ],
+    "tests/release_check/test_phases_kmog.py": [
+      "T-242",
+      "T-243",
+      "T-244",
+      "T-281"
+    ],
+    "tests/releasecheck/test_clockmodel.py": [
+      "T-203",
+      "T-204"
+    ],
+    "tests/releasecheck/test_driver.py": [
+      "T-238",
+      "T-240",
+      "T-280"
+    ],
+    "tests/releasecheck/test_end_to_end.py": [
+      "T-241"
+    ],
+    "tests/releasecheck/test_phase_load.py": [
+      "T-259",
+      "T-260",
+      "T-261"
+    ],
+    "tests/releasecheck/test_phase_room.py": [
+      "T-226",
+      "T-227"
+    ],
+    "tests/releasecheck/test_phase_timeline.py": [
+      "T-235",
+      "T-236",
+      "T-237"
+    ],
+    "tests/releasecheck/test_plan.py": [
+      "T-223",
+      "T-224",
+      "T-225"
+    ],
+    "tests/releasecheck/test_restore.py": [
+      "T-220",
+      "T-221",
+      "T-222"
+    ],
+    "tests/releasecheck/test_rules.py": [
+      "T-211",
+      "T-212",
+      "T-213",
+      "T-214",
+      "T-215"
+    ],
+    "tests/releasecheck/test_runner.py": [
+      "T-216",
+      "T-217",
+      "T-218",
+      "T-219"
+    ],
+    "tests/releasecheck/test_truth.py": [
+      "T-209",
+      "T-210"
+    ],
+    "tests/releasecheck/test_verdicts.py": [
+      "T-200",
+      "T-201",
+      "T-202"
+    ],
+    "tests/releasecheck/test_wire.py": [
+      "T-205",
+      "T-206",
+      "T-207",
+      "T-208"
+    ],
+    "tests/test_alert_fold.py": [
+      "T-114",
+      "T-115",
+      "T-116",
+      "T-117",
+      "T-118",
+      "T-122"
+    ],
+    "tests/test_alert_reading.py": [
+      "T-282",
+      "T-283",
+      "T-284"
+    ],
+    "tests/test_alert_records.py": [
+      "T-112",
+      "T-113"
+    ],
+    "tests/test_alert_store.py": [
+      "T-126",
+      "T-127",
+      "T-128",
+      "T-129",
+      "T-130",
+      "T-131",
+      "T-132"
+    ],
+    "tests/test_alert_view.py": [
+      "T-123",
+      "T-124",
+      "T-125"
+    ],
+    "tests/test_alerts.py": [
+      "T-133",
+      "T-134",
+      "T-135",
+      "T-136",
+      "T-137",
+      "T-139",
+      "T-140",
+      "T-141",
+      "T-142",
+      "T-274",
+      "T-275",
+      "T-276"
+    ],
+    "tests/test_batches.py": [
+      "T-16",
+      "T-17",
+      "T-263"
+    ],
+    "tests/test_checkinstances.py": [
+      "T-80",
+      "T-81",
+      "T-82",
+      "T-83",
+      "T-84",
+      "T-85",
+      "T-86",
+      "T-87",
+      "T-88"
+    ],
+    "tests/test_cli.py": [
+      "T-103",
+      "T-104",
+      "T-105",
+      "T-106",
+      "T-107",
+      "T-108",
+      "T-109",
+      "T-110",
+      "T-273"
+    ],
+    "tests/test_clock.py": [
+      "T-11",
+      "T-12"
+    ],
+    "tests/test_clockcommands.py": [
+      "T-76",
+      "T-77",
+      "T-78",
+      "T-79"
+    ],
+    "tests/test_clocksource.py": [
+      "T-10"
+    ],
+    "tests/test_credentialcommands.py": [
+      "T-94",
+      "T-95",
+      "T-96",
+      "T-97"
+    ],
+    "tests/test_edge.py": [
+      "T-266",
+      "T-267"
+    ],
+    "tests/test_estate.py": [
+      "T-186",
+      "T-187",
+      "T-188"
+    ],
+    "tests/test_event_format.py": [
+      "T-36",
+      "T-37",
+      "T-38"
+    ],
+    "tests/test_figures.py": [
+      "T-262"
+    ],
+    "tests/test_foundation.py": [
+      "T-264",
+      "T-265"
+    ],
+    "tests/test_grouping.py": [
+      "T-176",
+      "T-177",
+      "T-178"
+    ],
+    "tests/test_highwater.py": [
+      "T-13",
+      "T-14"
+    ],
+    "tests/test_holding.py": [
+      "T-100",
+      "T-101",
+      "T-102",
+      "T-98",
+      "T-99"
+    ],
+    "tests/test_housekeeping.py": [
+      "T-149",
+      "T-150"
+    ],
+    "tests/test_ingest_records.py": [
+      "T-145",
+      "T-146",
+      "T-147",
+      "T-148"
+    ],
+    "tests/test_instance.py": [
+      "T-04",
+      "T-05",
+      "T-06",
+      "T-07"
+    ],
+    "tests/test_ledger.py": [
+      "T-25",
+      "T-26",
+      "T-27",
+      "T-28",
+      "T-29"
+    ],
+    "tests/test_machine.py": [
+      "T-272",
+      "T-60",
+      "T-62",
+      "T-63",
+      "T-64"
+    ],
+    "tests/test_moments.py": [
+      "T-01",
+      "T-02"
+    ],
+    "tests/test_randomness.py": [
+      "T-69",
+      "T-70",
+      "T-71",
+      "T-72"
+    ],
+    "tests/test_read_gate.py": [
+      "T-179",
+      "T-180",
+      "T-185"
+    ],
+    "tests/test_reading_protocol.py": [
+      "T-193",
+      "T-194",
+      "T-195",
+      "T-196",
+      "T-197",
+      "T-198",
+      "T-199"
+    ],
+    "tests/test_reading_workers.py": [
+      "T-73",
+      "T-74",
+      "T-75"
+    ],
+    "tests/test_registry.py": [
+      "T-246",
+      "T-247",
+      "T-248",
+      "T-249",
+      "T-250",
+      "T-251",
+      "T-252"
+    ],
+    "tests/test_removal.py": [
+      "T-164",
+      "T-165",
+      "T-166",
+      "T-167",
+      "T-168",
+      "T-170",
+      "T-171",
+      "T-172",
+      "T-173",
+      "T-175",
+      "T-277",
+      "T-278"
+    ],
+    "tests/test_removal_batch.py": [
+      "T-271",
+      "T-54",
+      "T-56",
+      "T-57"
+    ],
+    "tests/test_roots.py": [
+      "T-65",
+      "T-66",
+      "T-67",
+      "T-68"
+    ],
+    "tests/test_search.py": [
+      "T-181",
+      "T-182",
+      "T-183",
+      "T-184"
+    ],
+    "tests/test_send_edge.py": [
+      "T-268",
+      "T-269",
+      "T-34",
+      "T-35"
+    ],
+    "tests/test_sending.py": [
+      "T-42",
+      "T-43",
+      "T-44",
+      "T-45"
+    ],
+    "tests/test_sequencer.py": [
+      "T-19",
+      "T-20",
+      "T-21"
+    ],
+    "tests/test_serving.py": [
+      "T-253",
+      "T-254",
+      "T-255",
+      "T-256",
+      "T-257",
+      "T-258"
+    ],
+    "tests/test_settingcommands.py": [
+      "T-151",
+      "T-152",
+      "T-153",
+      "T-154",
+      "T-155",
+      "T-156",
+      "T-157"
+    ],
+    "tests/test_settings.py": [
+      "T-08",
+      "T-09"
+    ],
+    "tests/test_statuscommand.py": [
+      "T-158",
+      "T-159",
+      "T-160",
+      "T-161",
+      "T-162",
+      "T-163"
+    ],
+    "tests/test_store.py": [
+      "T-270",
+      "T-47",
+      "T-48",
+      "T-49",
+      "T-50",
+      "T-52",
+      "T-53",
+      "T-58",
+      "T-59"
+    ],
+    "tests/test_summary.py": [
+      "T-189",
+      "T-190",
+      "T-191",
+      "T-192"
+    ],
+    "tests/test_unusual.py": [
+      "T-120",
+      "T-121"
+    ]
+  },
+  "repo": null,
+  "labels": [],
+  "pickup": [],
+  "delegation": null
+}

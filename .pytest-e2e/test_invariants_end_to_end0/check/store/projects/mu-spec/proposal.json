@@ -1,0 +1,41 @@
+{
+  "status": "none",
+  "ratified": {
+    "host-environment": [
+      "B-07",
+      "B-09",
+      "B-11"
+    ],
+    "store-and-tools": [
+      "B-12",
+      "B-13",
+      "B-14",
+      "B-17",
+      "B-18",
+      "B-33",
+      "B-34"
+    ],
+    "person-actions-and-ship": [
+      "B-15",
+      "B-20"
+    ],
+    "dashboard-reads": [
+      "B-26",
+      "B-27",
+      "B-35",
+      "B-04",
+      "B-05",
+      "B-06",
+      "B-08"
+    ],
+    "logging-and-events": [
+      "B-10",
+      "B-16"
+    ],
+    "dashboard-actions": [
+      "B-36",
+      "B-37",
+      "B-38"
+    ]
+  }
+}

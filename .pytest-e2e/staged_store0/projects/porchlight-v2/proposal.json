@@ -1,0 +1,45 @@
+{
+  "status": "none",
+  "ratified": {
+    "foundation": [
+      "B-48",
+      "B-28"
+    ],
+    "intake": [
+      "B-10",
+      "B-04",
+      "B-05",
+      "B-06",
+      "B-44",
+      "B-09",
+      "B-12"
+    ],
+    "credentials-and-instances": [
+      "B-43",
+      "B-32",
+      "B-34"
+    ],
+    "alerting": [
+      "B-13",
+      "B-14",
+      "B-15",
+      "B-29",
+      "B-41"
+    ],
+    "reading": [
+      "B-42",
+      "B-30",
+      "B-45",
+      "B-24",
+      "B-49"
+    ],
+    "housekeeping": [
+      "B-46",
+      "B-22"
+    ],
+    "release-check": [
+      "B-39",
+      "B-50"
+    ]
+  }
+}

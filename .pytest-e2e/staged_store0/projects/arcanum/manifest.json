@@ -1,0 +1,1494 @@
+{
+  "project": "arcanum",
+  "slices": {
+    "analysis": {
+      "members": [
+        "A-100",
+        "A-101",
+        "A-102",
+        "A-103",
+        "A-104",
+        "A-105",
+        "A-106",
+        "A-107",
+        "A-108",
+        "A-109",
+        "A-110",
+        "A-162",
+        "A-163",
+        "A-164",
+        "A-95",
+        "A-96",
+        "A-97",
+        "A-98",
+        "A-99",
+        "B-37",
+        "B-60",
+        "B-64",
+        "B-65",
+        "B-67",
+        "B-90",
+        "B-91",
+        "B-92",
+        "B-93",
+        "B-97",
+        "B-98",
+        "S-152",
+        "S-153",
+        "S-154",
+        "S-155",
+        "S-156",
+        "S-157",
+        "S-158",
+        "S-159",
+        "S-160",
+        "S-161",
+        "S-162",
+        "S-163",
+        "S-164",
+        "S-165",
+        "S-166",
+        "S-167",
+        "S-168",
+        "S-169",
+        "S-171"
+      ],
+      "type": "slice"
+    },
+    "answer-frame": {
+      "members": [
+        "A-01",
+        "A-02",
+        "A-03",
+        "A-04",
+        "A-05",
+        "A-06",
+        "A-07",
+        "A-08",
+        "A-09",
+        "A-10",
+        "A-11",
+        "A-12",
+        "A-13",
+        "A-148",
+        "A-28",
+        "A-29",
+        "A-30",
+        "A-31",
+        "A-33",
+        "A-77",
+        "A-78",
+        "B-07",
+        "B-08",
+        "B-09",
+        "B-34",
+        "B-70",
+        "B-71",
+        "B-72",
+        "S-01",
+        "S-02",
+        "S-03",
+        "S-04",
+        "S-05",
+        "S-06",
+        "S-07",
+        "S-08",
+        "S-09",
+        "S-10",
+        "S-108",
+        "S-109",
+        "S-11",
+        "S-12",
+        "S-13",
+        "S-131",
+        "S-132",
+        "S-133",
+        "S-134",
+        "S-135",
+        "S-136",
+        "S-14",
+        "S-151",
+        "S-182",
+        "S-183",
+        "S-184",
+        "S-185",
+        "S-186",
+        "S-229",
+        "S-242",
+        "S-257",
+        "S-49",
+        "S-50",
+        "S-51",
+        "S-52",
+        "S-53",
+        "S-54",
+        "S-55",
+        "S-56",
+        "S-57",
+        "S-69",
+        "S-81"
+      ],
+      "type": "slice"
+    },
+    "environment": {
+      "members": [
+        "A-119",
+        "A-14",
+        "A-142",
+        "A-149",
+        "A-15",
+        "A-16",
+        "A-166",
+        "A-17",
+        "A-171",
+        "A-172",
+        "A-173",
+        "A-18",
+        "A-19",
+        "A-20",
+        "A-21",
+        "A-22",
+        "A-23",
+        "A-24",
+        "A-25",
+        "A-26",
+        "A-27",
+        "A-32",
+        "A-79",
+        "A-80",
+        "B-15",
+        "B-46",
+        "B-49",
+        "B-51",
+        "B-73",
+        "B-99",
+        "S-110",
+        "S-111",
+        "S-187",
+        "S-188",
+        "S-211",
+        "S-212",
+        "S-213",
+        "S-230",
+        "S-231",
+        "S-240",
+        "S-241",
+        "S-244",
+        "S-245",
+        "S-246",
+        "S-247",
+        "S-252",
+        "S-254",
+        "S-255",
+        "S-256",
+        "S-34",
+        "S-35",
+        "S-36",
+        "S-37",
+        "S-38",
+        "S-39",
+        "S-40",
+        "S-41",
+        "S-42",
+        "S-43",
+        "S-44",
+        "S-45",
+        "S-46",
+        "S-47",
+        "S-48",
+        "S-58",
+        "S-59",
+        "S-60",
+        "S-61",
+        "S-62",
+        "S-63",
+        "S-64"
+      ],
+      "type": "slice"
+    },
+    "interfaces": {
+      "members": [
+        "A-111",
+        "A-112",
+        "A-113",
+        "A-114",
+        "A-115",
+        "A-116",
+        "A-117",
+        "A-118",
+        "A-120",
+        "A-121",
+        "A-122",
+        "A-123",
+        "A-124",
+        "A-125",
+        "A-126",
+        "A-144",
+        "A-145",
+        "A-146",
+        "A-147",
+        "A-157",
+        "A-165",
+        "A-170",
+        "B-100",
+        "B-29",
+        "B-30",
+        "S-172",
+        "S-173",
+        "S-174",
+        "S-175",
+        "S-176",
+        "S-177",
+        "S-178",
+        "S-179",
+        "S-180",
+        "S-181",
+        "S-190",
+        "S-191",
+        "S-223",
+        "S-224",
+        "S-248"
+      ],
+      "type": "slice"
+    },
+    "local-copy": {
+      "members": [
+        "A-138",
+        "A-139",
+        "A-140",
+        "A-141",
+        "A-161",
+        "A-51",
+        "A-52",
+        "A-53",
+        "A-54",
+        "A-55",
+        "A-56",
+        "A-57",
+        "B-06",
+        "B-44",
+        "B-52",
+        "B-53",
+        "B-58",
+        "B-81",
+        "B-82",
+        "S-113",
+        "S-137",
+        "S-138",
+        "S-139",
+        "S-140",
+        "S-141",
+        "S-70",
+        "S-71",
+        "S-72",
+        "S-73",
+        "S-74",
+        "S-75",
+        "S-76",
+        "S-77",
+        "S-78",
+        "S-79",
+        "S-80",
+        "S-87"
+      ],
+      "type": "slice"
+    },
+    "money": {
+      "members": [
+        "A-143",
+        "A-34",
+        "A-35",
+        "A-36",
+        "A-37",
+        "A-38",
+        "A-39",
+        "A-40",
+        "A-41",
+        "A-42",
+        "A-43",
+        "A-44",
+        "A-45",
+        "A-46",
+        "A-47",
+        "A-48",
+        "A-49",
+        "A-50",
+        "A-75",
+        "A-76",
+        "B-01",
+        "B-02",
+        "B-04",
+        "B-42",
+        "B-43",
+        "B-74",
+        "B-75",
+        "B-76",
+        "B-77",
+        "B-78",
+        "B-79",
+        "B-80",
+        "S-112",
+        "S-15",
+        "S-16",
+        "S-17",
+        "S-18",
+        "S-19",
+        "S-20",
+        "S-21",
+        "S-22",
+        "S-23",
+        "S-24",
+        "S-25",
+        "S-26",
+        "S-27",
+        "S-28",
+        "S-29",
+        "S-30",
+        "S-31",
+        "S-32",
+        "S-33",
+        "S-67",
+        "S-68",
+        "S-82",
+        "S-83",
+        "S-84",
+        "S-85",
+        "S-86"
+      ],
+      "type": "slice"
+    },
+    "questions": {
+      "members": [
+        "A-152",
+        "A-153",
+        "A-154",
+        "A-155",
+        "A-156",
+        "A-158",
+        "A-58",
+        "A-59",
+        "A-60",
+        "A-61",
+        "A-62",
+        "A-63",
+        "A-64",
+        "A-65",
+        "A-66",
+        "A-67",
+        "A-68",
+        "A-69",
+        "A-70",
+        "A-71",
+        "A-72",
+        "A-73",
+        "A-74",
+        "B-26",
+        "B-45",
+        "B-48",
+        "B-54",
+        "B-55",
+        "B-59",
+        "B-83",
+        "B-84",
+        "B-85",
+        "B-86",
+        "B-87",
+        "B-88",
+        "S-118",
+        "S-119",
+        "S-120",
+        "S-121",
+        "S-122",
+        "S-123",
+        "S-124",
+        "S-125",
+        "S-126",
+        "S-127",
+        "S-128",
+        "S-129",
+        "S-130",
+        "S-147",
+        "S-148",
+        "S-149",
+        "S-150",
+        "S-170"
+      ],
+      "type": "slice"
+    },
+    "sources-and-release": {
+      "members": [
+        "A-127",
+        "A-128",
+        "A-129",
+        "A-130",
+        "A-131",
+        "A-132",
+        "A-133",
+        "A-134",
+        "A-135",
+        "A-136",
+        "A-137",
+        "A-159",
+        "A-160",
+        "A-167",
+        "A-168",
+        "A-169",
+        "B-56",
+        "B-57",
+        "B-94",
+        "B-95",
+        "B-96",
+        "S-192",
+        "S-193",
+        "S-194",
+        "S-195",
+        "S-196",
+        "S-197",
+        "S-198",
+        "S-199",
+        "S-200",
+        "S-201",
+        "S-202",
+        "S-203",
+        "S-204",
+        "S-205",
+        "S-206",
+        "S-207",
+        "S-208",
+        "S-209",
+        "S-210",
+        "S-220",
+        "S-221",
+        "S-222",
+        "S-225",
+        "S-226",
+        "S-227",
+        "S-228",
+        "S-233",
+        "S-234",
+        "S-235",
+        "S-236",
+        "S-237",
+        "S-238",
+        "S-239",
+        "S-249",
+        "S-250",
+        "S-251",
+        "S-253",
+        "S-258",
+        "S-65",
+        "S-66"
+      ],
+      "type": "slice"
+    },
+    "sync": {
+      "members": [
+        "A-150",
+        "A-151",
+        "A-81",
+        "A-82",
+        "A-83",
+        "A-84",
+        "A-85",
+        "A-86",
+        "A-87",
+        "A-88",
+        "A-89",
+        "A-90",
+        "A-91",
+        "A-92",
+        "A-93",
+        "A-94",
+        "B-12",
+        "B-19",
+        "B-20",
+        "B-23",
+        "B-47",
+        "B-50",
+        "B-68",
+        "B-69",
+        "B-89",
+        "S-100",
+        "S-101",
+        "S-102",
+        "S-103",
+        "S-104",
+        "S-105",
+        "S-106",
+        "S-107",
+        "S-114",
+        "S-115",
+        "S-116",
+        "S-117",
+        "S-142",
+        "S-143",
+        "S-144",
+        "S-145",
+        "S-146",
+        "S-189",
+        "S-214",
+        "S-215",
+        "S-216",
+        "S-217",
+        "S-218",
+        "S-219",
+        "S-232",
+        "S-243",
+        "S-88",
+        "S-89",
+        "S-90",
+        "S-91",
+        "S-92",
+        "S-93",
+        "S-94",
+        "S-95",
+        "S-96",
+        "S-97",
+        "S-98",
+        "S-99"
+      ],
+      "type": "slice"
+    }
+  },
+  "allocation": {
+    "I": 17,
+    "B": 100,
+    "A": 173,
+    "S": 258,
+    "T": 411
+  },
+  "modules": {
+    ".github/workflows/ci.yml": [
+      "S-240"
+    ],
+    "Dockerfile": [
+      "S-246"
+    ],
+    "README.md": [
+      "S-258"
+    ],
+    "bun.lock": [
+      "S-240"
+    ],
+    "compose.push.yaml": [
+      "S-246"
+    ],
+    "compose.yaml": [
+      "S-246"
+    ],
+    "package.json": [
+      "S-240"
+    ],
+    "scripts/confinement.ts": [
+      "S-256"
+    ],
+    "src/analysis/health.ts": [
+      "S-167"
+    ],
+    "src/analysis/jar-activity.ts": [
+      "S-166"
+    ],
+    "src/analysis/ledger.ts": [
+      "S-156"
+    ],
+    "src/analysis/monthly-report.ts": [
+      "S-171"
+    ],
+    "src/analysis/patterns.ts": [
+      "S-158"
+    ],
+    "src/analysis/report-parts.ts": [
+      "S-162"
+    ],
+    "src/analysis/sections.ts": [
+      "S-165"
+    ],
+    "src/analysis/trends.ts": [
+      "S-159"
+    ],
+    "src/analysis/weekly-report.ts": [
+      "S-163"
+    ],
+    "src/analytics/behavioral.ts": [
+      "S-158"
+    ],
+    "src/analytics/currency.ts": [
+      "S-130",
+      "S-170"
+    ],
+    "src/analytics/dates.ts": [
+      "S-52"
+    ],
+    "src/analytics/health.ts": [
+      "S-167"
+    ],
+    "src/analytics/jars.ts": [
+      "S-166"
+    ],
+    "src/analytics/ledger.ts": [
+      "S-156"
+    ],
+    "src/analytics/monthly-report.ts": [
+      "S-171"
+    ],
+    "src/analytics/patterns.ts": [
+      "S-158"
+    ],
+    "src/analytics/periods.ts": [
+      "S-152"
+    ],
+    "src/analytics/report-parts.ts": [
+      "S-162"
+    ],
+    "src/analytics/reports.ts": [
+      "S-162"
+    ],
+    "src/analytics/savings.ts": [
+      "S-154"
+    ],
+    "src/analytics/sections.ts": [
+      "S-165"
+    ],
+    "src/analytics/signals.ts": [
+      "S-155",
+      "S-167"
+    ],
+    "src/analytics/spending.ts": [
+      "S-126"
+    ],
+    "src/analytics/trends.ts": [
+      "S-153"
+    ],
+    "src/analytics/weekly-report.ts": [
+      "S-163"
+    ],
+    "src/answers/row.ts": [
+      "S-147"
+    ],
+    "src/answers/text.ts": [
+      "S-118"
+    ],
+    "src/app/bin.ts": [
+      "S-249"
+    ],
+    "src/app/main.ts": [
+      "S-249"
+    ],
+    "src/app/network.ts": [
+      "S-253"
+    ],
+    "src/app/sources.ts": [
+      "S-221"
+    ],
+    "src/app/starters.ts": [
+      "S-196",
+      "S-253"
+    ],
+    "src/cli/ask.ts": [
+      "S-180"
+    ],
+    "src/cli/question.ts": [
+      "S-191"
+    ],
+    "src/config/settings.ts": [
+      "S-244"
+    ],
+    "src/core/compose.ts": [
+      "S-183"
+    ],
+    "src/core/core.ts": [
+      "S-185",
+      "S-186",
+      "S-229"
+    ],
+    "src/core/primitives.ts": [
+      "S-01"
+    ],
+    "src/core/question.ts": [
+      "S-134"
+    ],
+    "src/core/register.ts": [
+      "S-49"
+    ],
+    "src/db/index.ts": [
+      "S-257"
+    ],
+    "src/db/seed/mcc-categories.ts": [
+      "S-73"
+    ],
+    "src/db/seed/merchant-canonical.ts": [
+      "S-73"
+    ],
+    "src/families/balance.ts": [
+      "S-149"
+    ],
+    "src/families/breakdown.ts": [
+      "S-126"
+    ],
+    "src/families/foreign.ts": [
+      "S-170"
+    ],
+    "src/families/holdings.ts": [
+      "S-07"
+    ],
+    "src/families/jars.ts": [
+      "S-150"
+    ],
+    "src/families/movement.ts": [
+      "S-128"
+    ],
+    "src/families/new.ts": [
+      "S-148"
+    ],
+    "src/families/rates.ts": [
+      "S-130"
+    ],
+    "src/families/rows.ts": [
+      "S-147"
+    ],
+    "src/families/search.ts": [
+      "S-123"
+    ],
+    "src/frontends/cli.ts": [
+      "S-185"
+    ],
+    "src/ingest/classify.ts": [
+      "S-128"
+    ],
+    "src/ingest/merchant.ts": [
+      "S-73"
+    ],
+    "src/ingest/normalize.ts": [
+      "S-219"
+    ],
+    "src/ingest/pipeline.ts": [
+      "S-113"
+    ],
+    "src/interfaces/assistant-call.ts": [
+      "S-177"
+    ],
+    "src/interfaces/assistant-entry.ts": [
+      "S-190"
+    ],
+    "src/interfaces/assistant-http.ts": [
+      "S-248"
+    ],
+    "src/interfaces/catalogue.ts": [
+      "S-173"
+    ],
+    "src/interfaces/handoff.ts": [
+      "S-223"
+    ],
+    "src/interfaces/question-ask.ts": [
+      "S-180"
+    ],
+    "src/interfaces/question-entry.ts": [
+      "S-191"
+    ],
+    "src/interfaces/render.ts": [
+      "S-174"
+    ],
+    "src/local/classifier.ts": [
+      "S-73"
+    ],
+    "src/local/covered-ranges.ts": [
+      "S-77"
+    ],
+    "src/local/covered.ts": [
+      "S-71"
+    ],
+    "src/local/ingest.ts": [
+      "S-113"
+    ],
+    "src/local/pairing.ts": [
+      "S-78"
+    ],
+    "src/local/transactions.ts": [
+      "S-141"
+    ],
+    "src/local/translated.ts": [
+      "S-138"
+    ],
+    "src/localcopy/ingest.ts": [
+      "S-113"
+    ],
+    "src/localcopy/pairing.ts": [
+      "S-78"
+    ],
+    "src/mcp/server.ts": [
+      "S-190"
+    ],
+    "src/mcp/stdio.ts": [
+      "S-224"
+    ],
+    "src/mcp/tool-call.ts": [
+      "S-177"
+    ],
+    "src/mcp/tools/balance.ts": [
+      "S-149"
+    ],
+    "src/mcp/tools/behavioral.ts": [
+      "S-158"
+    ],
+    "src/mcp/tools/currency.ts": [
+      "S-130",
+      "S-170"
+    ],
+    "src/mcp/tools/events.ts": [
+      "S-148"
+    ],
+    "src/mcp/tools/jars.ts": [
+      "S-150"
+    ],
+    "src/mcp/tools/reports.ts": [
+      "S-163",
+      "S-171"
+    ],
+    "src/mcp/tools/search.ts": [
+      "S-123"
+    ],
+    "src/mcp/tools/signals.ts": [
+      "S-167"
+    ],
+    "src/mcp/tools/spending.ts": [
+      "S-126"
+    ],
+    "src/mcp/tools/trends.ts": [
+      "S-159"
+    ],
+    "src/money/context.ts": [
+      "S-86"
+    ],
+    "src/money/converter.ts": [
+      "S-85"
+    ],
+    "src/money/currencies.ts": [
+      "S-21"
+    ],
+    "src/money/exact.ts": [
+      "S-16"
+    ],
+    "src/money/money.ts": [
+      "S-22"
+    ],
+    "src/money/quarantine.ts": [
+      "S-83"
+    ],
+    "src/money/rate-view.ts": [
+      "S-84"
+    ],
+    "src/money/rates-used.ts": [
+      "S-29"
+    ],
+    "src/money/recorded-rates.ts": [
+      "S-112"
+    ],
+    "src/monobank/client.ts": [
+      "S-219"
+    ],
+    "src/monobank/types.ts": [
+      "S-219"
+    ],
+    "src/release/assistant-client.ts": [
+      "S-234"
+    ],
+    "src/release/assistant.ts": [
+      "S-234"
+    ],
+    "src/release/check.ts": [
+      "S-239"
+    ],
+    "src/release/dataset.ts": [
+      "S-233"
+    ],
+    "src/release/judges.ts": [
+      "S-238"
+    ],
+    "src/release/pinned-bun.ts": [
+      "S-240",
+      "S-246"
+    ],
+    "src/release/spawn.ts": [
+      "S-235"
+    ],
+    "src/release/stand-ins.ts": [
+      "S-236"
+    ],
+    "src/release/waits.ts": [
+      "S-237"
+    ],
+    "src/release/x.ts": [
+      "T-335"
+    ],
+    "src/second/source.ts": [
+      "S-192"
+    ],
+    "src/sources/monobank.ts": [
+      "S-219"
+    ],
+    "src/sources/monobank/client.ts": [
+      "S-219"
+    ],
+    "src/sources/monobank/source.ts": [
+      "S-219"
+    ],
+    "src/sources/second/source.ts": [
+      "S-192"
+    ],
+    "src/start-gate.ts": [
+      "S-213"
+    ],
+    "src/sync/backfill.ts": [
+      "S-216"
+    ],
+    "src/sync/balances.ts": [
+      "S-243"
+    ],
+    "src/sync/jobs.ts": [
+      "S-145"
+    ],
+    "src/sync/poller.ts": [
+      "S-104"
+    ],
+    "src/sync/progress.ts": [
+      "S-90"
+    ],
+    "src/sync/push-receiver.ts": [
+      "S-218"
+    ],
+    "src/sync/rate-gate.ts": [
+      "S-232"
+    ],
+    "src/sync/service.ts": [
+      "S-215"
+    ],
+    "src/sync/source-contract.ts": [
+      "S-217"
+    ],
+    "src/sync/startup.ts": [
+      "S-145"
+    ],
+    "src/sync/webhook-server.ts": [
+      "S-218"
+    ],
+    "src/sync/worker.ts": [
+      "S-104"
+    ],
+    "test/analysis/health.test.ts": [
+      "T-235",
+      "T-236",
+      "T-237"
+    ],
+    "test/analysis/jar-activity.test.ts": [
+      "T-232",
+      "T-233",
+      "T-234"
+    ],
+    "test/analysis/ledger.test.ts": [
+      "T-217",
+      "T-218",
+      "T-219"
+    ],
+    "test/analysis/measures.test.ts": [
+      "T-215"
+    ],
+    "test/analysis/monthly.test.ts": [
+      "T-239",
+      "T-240",
+      "T-360"
+    ],
+    "test/analysis/patterns.test.ts": [
+      "T-220",
+      "T-221",
+      "T-222",
+      "T-223"
+    ],
+    "test/analysis/periods.test.ts": [
+      "T-211",
+      "T-212",
+      "T-213"
+    ],
+    "test/analysis/report-parts.test.ts": [
+      "T-226",
+      "T-227"
+    ],
+    "test/analysis/sections.test.ts": [
+      "T-228",
+      "T-229"
+    ],
+    "test/analysis/stagnant.test.ts": [
+      "T-216"
+    ],
+    "test/analysis/tiers.test.ts": [
+      "T-214"
+    ],
+    "test/analysis/trends.test.ts": [
+      "T-224",
+      "T-225"
+    ],
+    "test/analysis/weekly.test.ts": [
+      "T-230",
+      "T-231"
+    ],
+    "test/app/entry.test.ts": [
+      "T-327",
+      "T-328",
+      "T-387"
+    ],
+    "test/app/lists.test.ts": [
+      "T-331",
+      "T-332",
+      "T-368"
+    ],
+    "test/app/sources.test.ts": [
+      "T-334",
+      "T-335"
+    ],
+    "test/app/spawn.test.ts": [
+      "T-329",
+      "T-330"
+    ],
+    "test/app/starters.test.ts": [
+      "T-336",
+      "T-337",
+      "T-338",
+      "T-339",
+      "T-388",
+      "T-408"
+    ],
+    "test/config/settings-names.test.ts": [
+      "T-381"
+    ],
+    "test/config/settings.test.ts": [
+      "T-242",
+      "T-244",
+      "T-245",
+      "T-246",
+      "T-247",
+      "T-382"
+    ],
+    "test/config/start-gate.e2e.test.ts": [
+      "T-375"
+    ],
+    "test/config/start-gate.test.ts": [
+      "T-248",
+      "T-249",
+      "T-250",
+      "T-374"
+    ],
+    "test/confinement/product.test.ts": [
+      "T-406"
+    ],
+    "test/confinement/scan.test.ts": [
+      "T-403",
+      "T-404",
+      "T-405",
+      "T-407",
+      "T-409"
+    ],
+    "test/core/answering.test.ts": [
+      "T-111",
+      "T-113",
+      "T-114",
+      "T-117",
+      "T-118",
+      "T-119",
+      "T-372",
+      "T-373"
+    ],
+    "test/core/assistant-side.test.ts": [
+      "T-203",
+      "T-204",
+      "T-205"
+    ],
+    "test/core/calendar.test.ts": [
+      "T-29",
+      "T-30",
+      "T-31",
+      "T-32",
+      "T-33"
+    ],
+    "test/core/command-line-side.test.ts": [
+      "T-201",
+      "T-206"
+    ],
+    "test/core/compose.test.ts": [
+      "T-115",
+      "T-37"
+    ],
+    "test/core/holdings.test.ts": [
+      "T-13"
+    ],
+    "test/core/primitives.test.ts": [
+      "T-01",
+      "T-02"
+    ],
+    "test/core/question.test.ts": [
+      "T-17",
+      "T-371"
+    ],
+    "test/core/register.test.ts": [
+      "T-03",
+      "T-04",
+      "T-05",
+      "T-06"
+    ],
+    "test/db/store.test.ts": [
+      "T-07",
+      "T-08",
+      "T-09",
+      "T-109",
+      "T-11",
+      "T-110",
+      "T-112",
+      "T-12",
+      "T-378",
+      "T-410"
+    ],
+    "test/interfaces/assistant-entry.test.ts": [
+      "T-290",
+      "T-291",
+      "T-292",
+      "T-293"
+    ],
+    "test/interfaces/assistant-http.test.ts": [
+      "T-386"
+    ],
+    "test/interfaces/catalogue.test.ts": [
+      "T-260",
+      "T-261",
+      "T-262",
+      "T-263",
+      "T-264",
+      "T-265",
+      "T-266",
+      "T-268",
+      "T-298",
+      "T-299"
+    ],
+    "test/interfaces/cli-ask.test.ts": [
+      "T-287",
+      "T-288",
+      "T-289"
+    ],
+    "test/interfaces/handoff.test.ts": [
+      "T-258",
+      "T-259"
+    ],
+    "test/interfaces/question-entry.test.ts": [
+      "T-294",
+      "T-295",
+      "T-297"
+    ],
+    "test/interfaces/render.test.ts": [
+      "T-270",
+      "T-271",
+      "T-272",
+      "T-273",
+      "T-274",
+      "T-275",
+      "T-276"
+    ],
+    "test/interfaces/stdio.test.ts": [
+      "T-282",
+      "T-283",
+      "T-284",
+      "T-285",
+      "T-286"
+    ],
+    "test/interfaces/tool-call.test.ts": [
+      "T-277",
+      "T-278",
+      "T-279",
+      "T-280",
+      "T-281"
+    ],
+    "test/local/classifier.test.ts": [
+      "T-88",
+      "T-89",
+      "T-90"
+    ],
+    "test/local/covered-ranges.test.ts": [
+      "T-91",
+      "T-92"
+    ],
+    "test/local/covered.test.ts": [
+      "T-85",
+      "T-86"
+    ],
+    "test/local/ingest.test.ts": [
+      "T-103",
+      "T-104",
+      "T-106",
+      "T-107",
+      "T-108"
+    ],
+    "test/local/pairing.test.ts": [
+      "T-100",
+      "T-96",
+      "T-97",
+      "T-98",
+      "T-99"
+    ],
+    "test/local/transactions.test.ts": [
+      "T-124",
+      "T-380",
+      "T-391",
+      "T-94",
+      "T-95"
+    ],
+    "test/local/translated.test.ts": [
+      "T-123",
+      "T-83"
+    ],
+    "test/money/context.test.ts": [
+      "T-79",
+      "T-81",
+      "T-82"
+    ],
+    "test/money/converter.test.ts": [
+      "T-76",
+      "T-77",
+      "T-78"
+    ],
+    "test/money/currencies.test.ts": [
+      "T-64"
+    ],
+    "test/money/exact.test.ts": [
+      "T-61",
+      "T-62",
+      "T-63"
+    ],
+    "test/money/money.test.ts": [
+      "T-65",
+      "T-66",
+      "T-67"
+    ],
+    "test/money/quarantine.test.ts": [
+      "T-72",
+      "T-73"
+    ],
+    "test/money/rate-view.test.ts": [
+      "T-74",
+      "T-75"
+    ],
+    "test/money/rates-used.test.ts": [
+      "T-70",
+      "T-71"
+    ],
+    "test/money/recorded-rates-service.test.ts": [
+      "T-377"
+    ],
+    "test/money/recorded-rates.test.ts": [
+      "T-68",
+      "T-69"
+    ],
+    "test/questions/balance.test.ts": [
+      "T-189",
+      "T-200"
+    ],
+    "test/questions/breakdown.test.ts": [
+      "T-182",
+      "T-183",
+      "T-184"
+    ],
+    "test/questions/foreign.test.ts": [
+      "T-194",
+      "T-197",
+      "T-198"
+    ],
+    "test/questions/jars.test.ts": [
+      "T-191",
+      "T-192"
+    ],
+    "test/questions/movement.test.ts": [
+      "T-176",
+      "T-199"
+    ],
+    "test/questions/new-since.test.ts": [
+      "T-186",
+      "T-188",
+      "T-196"
+    ],
+    "test/questions/rates.test.ts": [
+      "T-185"
+    ],
+    "test/questions/row.test.ts": [
+      "T-181"
+    ],
+    "test/questions/search.test.ts": [
+      "T-178",
+      "T-179",
+      "T-180"
+    ],
+    "test/questions/text.test.ts": [
+      "T-173",
+      "T-177"
+    ],
+    "test/release/assistant-client.test.ts": [
+      "T-317",
+      "T-352",
+      "T-367"
+    ],
+    "test/release/check-e2e.test.ts": [
+      "T-369"
+    ],
+    "test/release/check-faults.test.ts": [
+      "T-342"
+    ],
+    "test/release/check.test.ts": [
+      "T-343",
+      "T-344",
+      "T-349"
+    ],
+    "test/release/dataset.test.ts": [
+      "T-365",
+      "T-366",
+      "T-370"
+    ],
+    "test/release/judges.test.ts": [
+      "T-303",
+      "T-304",
+      "T-306",
+      "T-307",
+      "T-308",
+      "T-309",
+      "T-348"
+    ],
+    "test/release/pinned-bun.test.ts": [
+      "T-384",
+      "T-385"
+    ],
+    "test/release/stand-ins.test.ts": [
+      "T-314",
+      "T-319",
+      "T-347",
+      "T-350"
+    ],
+    "test/release/waits.test.ts": [
+      "T-310",
+      "T-311",
+      "T-312"
+    ],
+    "test/repository/build.test.ts": [
+      "T-355"
+    ],
+    "test/repository/ci.test.ts": [
+      "T-43"
+    ],
+    "test/repository/container.test.ts": [
+      "T-383"
+    ],
+    "test/repository/image-check-sources.test.ts": [
+      "T-359"
+    ],
+    "test/repository/image-check.test.ts": [
+      "T-356",
+      "T-357",
+      "T-358"
+    ],
+    "test/repository/pins.test.ts": [
+      "T-42"
+    ],
+    "test/repository/readme.test.ts": [
+      "T-411"
+    ],
+    "test/sources/second-source.test.ts": [
+      "T-320",
+      "T-321",
+      "T-322",
+      "T-323",
+      "T-324",
+      "T-325",
+      "T-326"
+    ],
+    "test/sync/backfill.test.ts": [
+      "T-161",
+      "T-162",
+      "T-163",
+      "T-164",
+      "T-169"
+    ],
+    "test/sync/balances.test.ts": [
+      "T-135",
+      "T-136",
+      "T-138",
+      "T-167"
+    ],
+    "test/sync/jobs.test.ts": [
+      "T-143",
+      "T-144",
+      "T-145",
+      "T-146",
+      "T-147",
+      "T-148",
+      "T-149",
+      "T-150",
+      "T-151"
+    ],
+    "test/sync/monobank.test.ts": [
+      "T-251",
+      "T-252",
+      "T-253",
+      "T-254",
+      "T-255",
+      "T-256",
+      "T-257"
+    ],
+    "test/sync/progress.test.ts": [
+      "T-131",
+      "T-132",
+      "T-165",
+      "T-166"
+    ],
+    "test/sync/push-receiver.test.ts": [
+      "T-139",
+      "T-140",
+      "T-141",
+      "T-142"
+    ],
+    "test/sync/rate-gate.test.ts": [
+      "T-126",
+      "T-127",
+      "T-128",
+      "T-130",
+      "T-168"
+    ],
+    "test/sync/service.test.ts": [
+      "T-171",
+      "T-172"
+    ],
+    "test/sync/source-contract.test.ts": [
+      "T-158",
+      "T-159"
+    ],
+    "test/sync/worker.test.ts": [
+      "T-152",
+      "T-153",
+      "T-154",
+      "T-155"
+    ],
+    "tools/image-check/judge.ts": [
+      "S-247"
+    ],
+    "tools/image-check/run.ts": [
+      "S-247"
+    ],
+    "tsconfig.json": [
+      "S-240"
+    ]
+  },
+  "repo": "andrii-mazurchuk/Arcanum-v2",
+  "labels": [
+    "team:cto"
+  ],
+  "pickup": [
+    "cto:admitted"
+  ],
+  "delegation": {
+    "enabled": true,
+    "note": "",
+    "actor": "dashboard",
+    "at": 1795357142.1930392
+  }
+}
