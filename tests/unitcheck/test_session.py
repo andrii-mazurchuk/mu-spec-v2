@@ -3,6 +3,7 @@
 test_attempt_faults_table judges the rule over built Attempts; test_session_lifecycle opens sessions with the
 preflight stubbed and starts scratch units through their launchers; test_listener_is_not_outbound runs the
 real preflight and two scratch units whose listeners are a ThreadingHTTPServer and a socketserver TCPServer.
+Every scratch unit serves on a free injected port, never HEALTHY_PORT; 19406 appears only as Attempt data.
 The modules under test are imported inside each test, so while they are absent only these tests fail.
 """
 
@@ -117,6 +118,17 @@ def check_root(tmp_path):
     return root, pristine_store, pristine_prompts
 
 
+def serving_port():
+    """A free port for a scratch unit to serve on, never HEALTHY_PORT."""
+    from startcheck.runner import free_port
+    from startcheck.variants import HEALTHY_PORT
+
+    port = free_port()
+    while port == HEALTHY_PORT:
+        port = free_port()
+    return port
+
+
 def get(port, path):
     from startcheck.runner import REACH_HOST
 
@@ -210,7 +222,7 @@ def test_session_lifecycle(tmp_path, monkeypatch):
     import unitcheck.session
     from mu_spec.outside import ENV_NAMES
     from shipcheck.standin import CERT_FIXTURE
-    from startcheck.runner import UnitCommand, restore, start, stop
+    from startcheck.runner import UnitCommand, restore, start_on, stop
     from unitcheck.launch import START_VARIANT
     from unitcheck.preflight import PreflightError
     from unitcheck.session import open_session
@@ -259,7 +271,7 @@ def test_session_lifecycle(tmp_path, monkeypatch):
         for _ in range(2):
             restore(str(root), str(pristine_store), str(pristine_prompts))
             launchers.append(s.launcher())
-            it = start(quiet, START_VARIANT, str(root), own_env, launchers[-1])
+            it = start_on(quiet, START_VARIANT, str(root), own_env, serving_port(), launchers[-1])
             started.append(it)
             assert it.outcome == "listening", (it.stdout, it.stderr)
             stop(it)
@@ -280,7 +292,7 @@ def test_session_lifecycle(tmp_path, monkeypatch):
     try:
         s.neighbour.set("present")
         restore(str(root), str(pristine_store), str(pristine_prompts))
-        it = start(reaching, START_VARIANT, str(root), own_env, s.launcher())
+        it = start_on(reaching, START_VARIANT, str(root), own_env, serving_port(), s.launcher())
         started.append(it)
         assert it.outcome == "listening", (it.stdout, it.stderr)
         assert get(it.port, "/health") == 200
@@ -299,7 +311,7 @@ def test_session_lifecycle(tmp_path, monkeypatch):
 
 def test_listener_is_not_outbound(tmp_path):
     from mu_spec.outside import ENV_NAMES
-    from startcheck.runner import UnitCommand, restore, start, stop
+    from startcheck.runner import UnitCommand, restore, start_on, stop
     from startcheck.variants import environment
     from unitcheck.launch import START_VARIANT
     from unitcheck.session import open_session
@@ -307,8 +319,8 @@ def test_listener_is_not_outbound(tmp_path):
     root, pristine_store, pristine_prompts = check_root(tmp_path)
     own_env = dict(os.environ)
     names = (ENV_NAMES["host"], ENV_NAMES["port"])
-    injected = environment(START_VARIANT, str(root), own_env)
-    host, port = injected[names[0]], int(injected[names[1]])
+    host = environment(START_VARIANT, str(root), own_env)[names[0]]
+    ports = []
     units = [
         UnitCommand("running", str(scratch_install(tmp_path, "http", HTTP_MAIN % names))),
         UnitCommand("running", str(scratch_install(tmp_path, "tcp", TCP_MAIN % names))),
@@ -320,7 +332,8 @@ def test_listener_is_not_outbound(tmp_path):
         s.neighbour.set("present")
         for cmd in units:
             restore(str(root), str(pristine_store), str(pristine_prompts))
-            it = start(cmd, START_VARIANT, str(root), own_env, s.launcher())
+            ports.append(serving_port())
+            it = start_on(cmd, START_VARIANT, str(root), own_env, ports[-1], s.launcher())
             started.append(it)
             assert it.outcome == "listening", (it.stdout, it.stderr)
             assert get(it.port, "/health") == 200
@@ -332,7 +345,7 @@ def test_listener_is_not_outbound(tmp_path):
 
         attempts = [a for a in http_control.attempts() if a.process == 0]
         binds = [i for i, a in enumerate(attempts)
-                 if a.op == "bind" and a.asked is not None and tuple(a.asked) == (host, port)]
+                 if a.op == "bind" and a.asked is not None and tuple(a.asked) == (host, ports[0])]
         assert binds, attempts
         assert any(a.op == "lookup" and a.event == "gethostbyaddr" and a.name == host
                    for a in attempts[binds[0] + 1:]), attempts
