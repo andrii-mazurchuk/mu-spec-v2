@@ -56,21 +56,8 @@ def unit_issue(repo, key, token):
         anchor, kind = key[:-len(sidecar.WITHDRAWAL_SUFFIX)], "withdrawal"
     label = "mu-spec:%s" % anchor
 
-    found = []
-    for state in ("open", "all"):          # prefer open; fall back for a merged re-run
-        issues = _gh("/repos/%s/issues?state=%s&labels=%s&per_page=100"
-                     % (repo, state, urllib.request.quote(label)), token)
-        if not issues:
-            # A revised unit keeps its sidecar key (S-178-T) but is labelled with its new
-            # anchor (mu-spec:S-224): scan every issue of this kind and match the key.
-            issues, page = [], 1
-            while True:
-                batch = _gh("/repos/%s/issues?state=%s&labels=%s&per_page=100&page=%d"
-                            % (repo, state, urllib.request.quote("kind:%s" % kind), page), token)
-                issues += batch
-                if len(batch) < 100:
-                    break
-                page += 1
+    def matching(issues):
+        out = []
         for issue in issues:
             names = [l["name"] for l in issue.get("labels", [])]
             if "kind:%s" % kind not in names:
@@ -79,9 +66,28 @@ def unit_issue(repo, key, token):
                 block = sidecar.parse(issue.get("body") or "")
             except sidecar.Malformed:
                 continue                   # not a unit we can guard; not ours to fix here
-            if block["key"] != key:
-                continue
-            found.append((block["cut_seq"], issue["number"], block))
+            if block["key"] == key:
+                out.append((block["cut_seq"], issue["number"], block))
+        return out
+
+    found = []
+    for state in ("open", "all"):          # prefer open; fall back for a merged re-run
+        found = matching(_gh("/repos/%s/issues?state=%s&labels=%s&per_page=100"
+                             % (repo, state, urllib.request.quote(label)), token))
+        if not found:
+            # A revised unit keeps its sidecar key (S-178-T) but is labelled with its new
+            # anchor (mu-spec:S-224): scan every issue of this kind and match the key. Also when the
+            # label holds only issues of another kind or key (a withdrawal shares its unit's anchor
+            # label: S-742 vs 'S-742-T: withdrawn after #889', 12-30).
+            issues, page = [], 1
+            while True:
+                batch = _gh("/repos/%s/issues?state=%s&labels=%s&per_page=100&page=%d"
+                            % (repo, state, urllib.request.quote("kind:%s" % kind), page), token)
+                issues += batch
+                if len(batch) < 100:
+                    break
+                page += 1
+            found = matching(issues)
         if found:
             break
 
