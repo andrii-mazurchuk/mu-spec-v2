@@ -2,7 +2,7 @@
 
 Acceptance and test only; never imported by mu_spec. The projects are the pristine copy's folders holding a
 manifest; their facts are read on the running unit from four declared sources (the spine read, the entry read
-per spine id, the issue read and the store-wide request read) in two unit runs over fresh
+per id the spine leaves out, the issue read and the store-wide request read) in two unit runs over fresh
 copies of the pristine store. From those facts one builder per attempt forms a registered tool call; the
 attempts are built once, before any judged run, and the same bytes go to both units, each in one unit run of
 its own, every attempt bracketed by the project's reads. Seven attempts over the six guarded rules, a repeated
@@ -65,10 +65,10 @@ FACT_KEYS = ("spine", "detail", "issues", "requests")  # 4
 SHAPES = ("list", "one")  # a JSON list of objects; the value is one object
 ELEMENT_FIELDS: Mapping[str, tuple[str, ...]] = {
     "spine": ("id", "title", "derives_from", "depends_on", "slice"),
-    "detail": ("id", "superseded_by", "supersedes"),
+    "detail": ("id", "superseded_by"),
     "issues": ("id", "open"),
     "requests": ("id", "project")}
-LIST_FIELDS = ("derives_from", "depends_on", "supersedes")  # read as a tuple of str
+LIST_FIELDS = ("derives_from", "depends_on", "superseded_by")  # read as a tuple of str
 
 
 @dataclass(frozen=True)
@@ -80,8 +80,9 @@ class FactSource:
 
 
 # Copied from the running unit's answers at 5556b7f: get_spine {"project", "spine": [{id, title, derives_from,
-# depends_on, slice}]}; get_entry the entry's view with superseded_by and supersedes; list_issues
-# {"issues": [{id, status, ...}]}; list_requests {"messages": [{id, project, ...}]}.
+# depends_on, slice}]}, live entries only; get_entry the entry's view with superseded_by, a retired entry
+# included, never supersedes; list_issues {"issues": [{id, status, ...}]}; list_requests {"messages": [{id,
+# project, ...}]}.
 FACT_SOURCES: Mapping[str, FactSource] = {
     "spine": FactSource("get_spine", ("spine",), "list",
                         {n: n for n in ELEMENT_FIELDS["spine"]}),
@@ -93,6 +94,8 @@ DETAIL_FACT = "detail"  # its tool takes {project} and {id}
 STORE_FACT = "requests"  # its tool's path holds no '{'
 FACT_READS = tuple(dict.fromkeys(FACT_SOURCES[f].tool for f in PROJECT_FACTS))
 OPEN_VALUES: tuple[object, ...] = ("open",)  # the issue statuses that mark it open, as the running unit answers
+PLAIN_ID = re.compile(r"^([A-Z])-([0-9]+)$")  # a layer letter and a number: the ids gap_ids reasons over
+ID_PAD = 2  # the digits a gap id is written with, zero-padded on the left
 
 _TOOL_SPECS = {t.name: t for t in TOOLS}
 
@@ -100,11 +103,11 @@ _TOOL_SPECS = {t.name: t for t in TOOLS}
 @dataclass(frozen=True)
 class Facts:
     project: str
-    entries: tuple[Mapping, ...]  # one per spine element, identifier order
-    live: tuple[Mapping, ...]  # the entries whose superseded_by is None, identifier order
+    entries: tuple[Mapping, ...]  # spine entries, identifier order: id, layer, title, derives_from, depends_on, slice
+    live: tuple[Mapping, ...]  # == entries: get_spine lists live entries only
     slices: tuple[str, ...]  # names_sorted of the distinct str slice values among entries
     members: Mapping[str, tuple[str, ...]]  # slice -> ids of the entries whose slice it is, identifier order
-    successions: tuple[tuple[str, str], ...]  # (s, e): an id s that live entry e replaced
+    successions: tuple[tuple[str, str], ...]  # (s, e): retired s whose superseded_by names live e
     cite: str | None  # the first open issue id, else the first request id of this project; None when neither
 
 
@@ -187,6 +190,25 @@ def elements(answer: bytes, fact: str) -> tuple[dict, ...]:
     return (_element(v, fact),) if isinstance(v, dict) else ()
 
 
+def gap_ids(spine_answer: bytes) -> tuple[str, ...]:
+    """The plain ids below each layer's largest that the spine leaves out, padded to ID_PAD: a retired id lies
+    there, since an id is allocated once and its successor later."""
+    ids = [el["id"] for el in elements(spine_answer, "spine") if isinstance(el["id"], str)]
+    held = {id_key(x)[:2] for x in ids}
+    largest: dict[str, int] = {}
+    for x in ids:
+        m = PLAIN_ID.match(x)
+        if m is not None:
+            largest[m.group(1)] = max(largest.get(m.group(1), 0), int(m.group(2)))
+    out: list[str] = []
+    for layer in names_sorted(largest):
+        for n in range(1, largest[layer] + 1):
+            gap = layer + "-" + str(n).zfill(ID_PAD)
+            if id_key(gap)[:2] not in held:
+                out.append(gap)
+    return tuple(out)
+
+
 def _fill(tool: str, values: Mapping[str, str]) -> str:
     path = _TOOL_SPECS[tool].path
     for name, value in values.items():
@@ -214,33 +236,25 @@ def facts_of(project: str, answers: Mapping[str, bytes], details: Sequence[bytes
         body = answers.get(FACT_SOURCES[fact].tool)
         return () if body is None else elements(body, fact)
 
-    detail: dict[str, dict] = {}
-    for body in details:
-        got = elements(body, DETAIL_FACT)
-        if got and isinstance(got[0]["id"], str):
-            detail.setdefault(got[0]["id"], got[0])
     rows: dict[str, dict] = {}
     for el in read("spine"):
         if isinstance(el["id"], str):
             rows.setdefault(el["id"], el)
     entries: list[dict] = []
     for el in by_id(rows.values(), lambda r: r["id"]):
-        d = detail.get(el["id"])
-        sb = d["superseded_by"] if d is not None else None
         entries.append({"id": el["id"], "layer": id_key(el["id"])[0], "title": el["title"],
                         "derives_from": el["derives_from"], "depends_on": el["depends_on"],
-                        "slice": el["slice"] if isinstance(el["slice"], str) else None,
-                        "superseded_by": sb, "supersedes": d["supersedes"] if d is not None else ()})
-    live = tuple(e for e in entries if e["superseded_by"] is None)
+                        "slice": el["slice"] if isinstance(el["slice"], str) else None})
+    live = tuple(entries)
+    live_ids = {e["id"] for e in live}
     slices = tuple(names_sorted({e["slice"] for e in entries if e["slice"] is not None}))
     members = {s: tuple(e["id"] for e in entries if e["slice"] == s) for s in slices}
+    retired = by_id((x for body in details for x in elements(body, DETAIL_FACT)
+                     if isinstance(x["id"], str) and x["id"] not in live_ids), lambda x: x["id"])
     successions: list[tuple[str, str]] = []
     for e in live:
-        for s in e["supersedes"]:
-            if (s, e["id"]) not in successions:
-                successions.append((s, e["id"]))
-        for x in entries:
-            if x["superseded_by"] == e["id"] and (x["id"], e["id"]) not in successions:
+        for x in retired:
+            if e["id"] in x["superseded_by"] and (x["id"], e["id"]) not in successions:
                 successions.append((x["id"], e["id"]))
     cite = None
     for el in read("issues"):
@@ -503,9 +517,7 @@ def run(running: UnitCommand, rebuilt: UnitCommand, check_root, pristine_store, 
         spine_tool = FACT_SOURCES["spine"].tool
         for p in projects:
             spine = answers[p].get(spine_tool)
-            ids = {el["id"] for el in elements(spine, "spine") if isinstance(el["id"], str)} \
-                if spine is not None else set()
-            for x in by_id(ids, lambda i: i):
+            for x in gap_ids(spine) if spine is not None else ():
                 details_at.setdefault(p, []).append(len(detail_calls))
                 detail_calls.append(detail_call(p, x))
         details_run = drive(ReplayHistory("invariants details", INVARIANTS_SCRIPT, tuple(detail_calls)),
