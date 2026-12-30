@@ -1,5 +1,5 @@
 """The request server: one thread per request over the listener the start sequence bound, and route,
-its one fixed route order (S-750).
+its one fixed route order (S-850).
 
 route tries, in order: the two dashboard reads on their raw bytes, the page file, today's body parse,
 the unit contract handed the counts read for /stats and the structure read for /stats/structure, the
@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, unquote, urlparse
 
 from mu_spec.actions import ActionHandler
-from mu_spec.codec import MUTATION_KIND, _dumps, new_log_record, thaw_value
+from mu_spec.calllog import UNROUTED_STATUSES, record_call, server_records, tool_args
+from mu_spec.codec import thaw_value
 from mu_spec.contract import (
     INVALID_JSON,
     METHOD_NOT_ALLOWED,
@@ -51,10 +52,6 @@ JSON_TYPE = "application/json"
 STRUCTURE_PATH = "/stats/structure"   # the one count route answered from Served.structure
 NO_DASHBOARD = {"error": "no dashboard"}   # 404, the running unit's answer when the page file is absent
 
-# the running unit's server.handle change line for a POST no route takes
-UNROUTED = "unrouted"
-LOG_CLIP = 2048
-UNKNOWN_ACTOR = "unknown"
 LOGGED_METHOD = "POST"
 _METHODS = ("GET", "POST")
 
@@ -109,40 +106,11 @@ def _query(target: str) -> dict[str, str]:
     return {k: v[0] for k, v in parse_qs(query).items()}
 
 
-def _clip(value: object) -> object:
-    """The running unit's server._clip: the value, or its JSON text cut at LOG_CLIP with '...' after."""
-    text = _dumps(value, ensure_ascii=False, default=str).decode("utf-8")
-    return value if len(text) <= LOG_CLIP else text[:LOG_CLIP] + "..."
-
-
-def _log_unrouted(served: Served, target: str, args: Mapping[str, object], status: int,
-                  result: Mapping[str, object], now: object) -> None:
-    """The running unit's change line for a POST no route takes; a failed append is swallowed."""
-    claimed = args.get("actor")
-    who = claimed.strip() if isinstance(claimed, str) and claimed.strip() else UNKNOWN_ACTOR
-    project: str | None = None
-    for source in (args, result):
-        if isinstance(source.get("project"), str):
-            project = source["project"]  # type: ignore[assignment]
-            break
-    facts = {
-        "route": UNROUTED,
-        "path": target,
-        "actor": who,
-        "status": status,
-        "body": _clip(dict(args)),
-        "result": _clip(dict(result)),
-    }
-    try:
-        served.runtime.store.append_log(new_log_record(MUTATION_KIND, project or None, [], facts, now))  # type: ignore[arg-type]
-    except OSError:
-        pass
-
-
-def _unrouted(served: Served, method: str, target: str, args: Mapping[str, object], status: int,
-              value: Mapping[str, object], now: object) -> Reply:
-    if method == LOGGED_METHOD:
-        _log_unrouted(served, target, args, status, value, now)
+def _unrouted(served: Served, method: str, path: str, args: Mapping[str, object], status: int,
+              value: Mapping[str, object], x_actor: str | None) -> Reply:
+    """A 404 or 405 the router answers itself; a POST so answered leaves its one unrouted line."""
+    if method == LOGGED_METHOD and status in UNROUTED_STATUSES:
+        record_call(served.runtime, None, method, path, args, x_actor, status, value, served.runtime.clock.now())
     return _json(status, value)
 
 
@@ -192,16 +160,16 @@ def route(served: Served, method: str, target: str, body: bytes, received_at: fl
         args = parsed
 
     # 4. the unit contract; the time is read here, once per request
-    now = runtime.clock.now()
     try:
-        c = answer(runtime.prompts, counts_for(served, path), method, path, now.timestamp())
+        c = answer(runtime.prompts, counts_for(served, path), method, path, runtime.clock.now().timestamp())
     except Exception:  # noqa: BLE001
         return CLOSED
     if c is not None:
         if c.status is None:
             return CLOSED
-        if method == LOGGED_METHOD and c.status in (404, 405):
-            _log_unrouted(served, target, args, c.status, json.loads(c.body), now)
+        if method == LOGGED_METHOD and c.status in UNROUTED_STATUSES:
+            record_call(runtime, None, method, path, args, x_actor, c.status, json.loads(c.body),
+                        runtime.clock.now())
         return Reply(c.status, c.content_type, c.body)
 
     # 5. the person-only actions, before the tools
@@ -221,17 +189,21 @@ def route(served: Served, method: str, target: str, body: bytes, received_at: fl
     # 6. the tools, through the catalogue
     f = find_tool(method, path)
     if f is not None:
-        given = _query(target) if method == "GET" else args
+        name = f[0].schema.name
+        # a GET tool's inputs come from its query, as the running unit reads them
+        call = tool_args(_query(target) if method == "GET" else args, f[1])
         try:
-            o = dispatch(runtime, f[0].schema.name, {**given, **f[1]})
+            o = dispatch(runtime, name, call)
         except Exception:  # noqa: BLE001 -- e.g. auto_ship's delegated cut whose cut-log append fails
             return CLOSED
+        if method == LOGGED_METHOD and server_records(name, call):
+            record_call(runtime, name, method, path, call, x_actor, o.status, o.body, runtime.clock.now())
         return outcome_reply(o)
     if _taken_otherwise(method, path):
-        return _unrouted(served, method, target, args, 405, METHOD_NOT_ALLOWED, now)
+        return _unrouted(served, method, path, args, 405, METHOD_NOT_ALLOWED, x_actor)
 
     # 7. not found
-    return _unrouted(served, method, target, args, 404, NOT_FOUND, now)
+    return _unrouted(served, method, path, args, 404, NOT_FOUND, x_actor)
 
 
 class _Server(http.server.ThreadingHTTPServer):
