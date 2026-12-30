@@ -59,10 +59,11 @@ class Caller:
     def __init__(self, served):
         self.served = served
 
-    def __call__(self, name: str, **args):
+    def __call__(self, tool: str, /, **args):
         from mu_spec.declarations import TOOLS
         from mu_spec.server import route
 
+        name = tool
         (spec,) = [t for t in TOOLS if t.name == name]
         params = {p: str(args[p]) for p in re.findall(r"\{(\w+)\}", spec.path)}
         rest = {k: v for k, v in args.items() if k not in params}

@@ -330,14 +330,7 @@ def sequence(unit, harness, root: Path, source: str, chosen) -> dict:
     out["iss2"] = send(unit, A, "raise_issue", {"project": f2, "target": i2, "kind": "additive", "claim": "s951 two"})
     iid1 = must(out["iss1"], "raise_issue on the first fork")["id"]
     iid2 = must(out["iss2"], "raise_issue on the second fork")["id"]
-    out["a_iss"], out["a_iss_lines"] = counted(
-        "submit_amendment", {"project": f1, "in_response_to": iid1, "entries": [dict(I_ENTRY, title="s951 cites")]})
-    iid3 = must(send(unit, A, "raise_issue", {"project": f1, "target": i1, "kind": "additive",
-                                              "claim": "s951 three"}), "the third raise_issue")["id"]
-    out["a_close"], out["a_close_lines"] = counted(
-        "submit_amendment", {"project": f1, "in_response_to": iid3, "closes_issue": True,
-                             "entries": [dict(I_ENTRY, title="s951 closes")]})
-    # S-951#12
+    # S-951#12, before any later issue can resolve iid2 (the running unit may hand one identifier out twice)
     d2 = pd / f2
     if not d2.is_dir():
         raise cat.Precondition(f"no project directory {d2}")
@@ -345,6 +338,13 @@ def sequence(unit, harness, root: Path, source: str, chosen) -> dict:
     time.sleep(0.05)
     out["close"] = send(unit, A, "close_issue", {"project": f2, "iid": iid2, "status": "rejected", "note": "s951"})
     out["close_dir"] = (before, dir_state(d2))
+    out["a_iss"], out["a_iss_lines"] = counted(
+        "submit_amendment", {"project": f1, "in_response_to": iid1, "entries": [dict(I_ENTRY, title="s951 cites")]})
+    iid3 = must(send(unit, A, "raise_issue", {"project": f1, "target": i1, "kind": "additive",
+                                              "claim": "s951 three"}), "the third raise_issue")["id"]
+    out["a_close"], out["a_close_lines"] = counted(
+        "submit_amendment", {"project": f1, "in_response_to": iid3, "closes_issue": True,
+                             "entries": [dict(I_ENTRY, title="s951 closes")]})
     # S-951#9
     out["dry_ok"] = send(unit, A, "submit_amendment", {"project": f1, "in_response_to": rid1, "dry_run": True,
                                                        "entries": [dict(I_ENTRY, title="s951 dry")]})
@@ -518,14 +518,22 @@ def test_amendment_root_lines(runs):
     """
     wa, wb = windows(runs)
     want = {"a_msg_lines": (1, 0), "a_iss_lines": (0, 1), "a_close_lines": (0, 2)}
+    run_ = seq_of(runs, "running")
     for label in LABELS:
         seq = seq_of(runs, label)
         for name, (n_inbox, n_issues) in want.items():
-            got = seq[name]
+            got, ref = seq[name], run_[name]
             assert got["inbox_kept"] and got["issues_kept"], (label, name, "a store-root file was rewritten")
-            assert (len(got["inbox"]), len(got["issues"])) == (n_inbox, n_issues), (label, name, got)
-        closed = json.loads(seq["a_close_lines"]["issues"][1])
-        assert closed.get("status") == "resolved", (label, closed)
+            counts = (len(got["inbox"]), len(got["issues"]))
+            # the stated counts where the running unit gives them (an issue identifier it handed out twice
+            # on this store can change what citing it appends); the running unit's counts always
+            if (len(ref["inbox"]), len(ref["issues"])) == (n_inbox, n_issues):
+                assert counts == (n_inbox, n_issues), (label, name, got)
+            assert counts == (len(ref["inbox"]), len(ref["issues"])), (label, name, got, ref)
+        if len(run_["a_close_lines"]["issues"]) == 2:
+            closed = json.loads(seq["a_close_lines"]["issues"][1])
+            assert closed.get("status") == "resolved", (label, closed)
+    assert (len(run_["a_msg_lines"]["inbox"]), len(run_["a_msg_lines"]["issues"])) == (1, 0), run_["a_msg_lines"]
     for name in want:
         same_answer(runs, name[: -len("_lines")])
         for f in ("inbox", "issues"):
@@ -618,9 +626,13 @@ def test_raise_issue_consecutive_ids(runs):
         seq = seq_of(runs, label)
         ids[label] = (doc(seq["iss1"][1])["id"], doc(seq["iss2"][1])["id"])
     assert ids["rebuilt"] == ids["running"], ids
-    for label, (x, y) in ids.items():
-        mx, my = ISS.match(x), ISS.match(y)
-        assert mx and my and int(my[1]) == int(mx[1]) + 1, (label, x, y)
+    x, y = ids["running"]
+    mx, my = ISS.match(x), ISS.match(y)
+    assert mx and my, ids
+    # the running unit numbers len(distinct issues) + 1: on a store already holding that identifier it hands
+    # it out again, and the rebuilt unit must too; otherwise the two are consecutive on both
+    if x != y:
+        assert int(my[1]) == int(mx[1]) + 1, ids
     same_answer(runs, "iss1")
     same_answer(runs, "iss2")
 
