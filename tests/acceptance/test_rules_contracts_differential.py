@@ -1,4 +1,4 @@
-"""submit_amendment dry runs carry would_ship as the running unit's preview does (T-1049).
+"""submit_amendment dry runs carry would_ship as the running unit's preview does (T-1050).
 
 A differential test: neither unit is imported by this process. The harness is the acceptance convention
 of tests/acceptance/test_refusal_catalogue.py: the inputs from S-782's acceptance_inputs fixture, failing
@@ -13,8 +13,8 @@ and, the copy restored, on the rebuilt unit, every answer compared call for call
 test_replayed_store_equals_running_unit. The 'cd-none' fork is seeded with an intent amendment citing its
 own initiate request, so no preview citing that request originates.
 
-The choice rests on the store's precondition that (c)'s would_ship is null exactly when the graph after
-(c) is unsound: (c) admitted with would_ship null is taken as the soundness gate answering.
+(a) restates S0 preserving its interface: title and edges unchanged, ' (moved)' appended to its body, so
+the graph stays sound and only S0's contract text moves.
 """
 
 import re
@@ -35,17 +35,18 @@ from tests.acceptance.test_replay_identical import text_differs
 ACTOR = "contracts-diff"
 NONE = "cd-none"
 SEED = {"entries": [{"layer": "I", "title": "cd seed"}]}
-WOULD_SHIP_FIELDS = ["key", "number", "ship"]  # S-950's, mirrored: this process imports no mu_spec module
+WOULD_SHIP_FIELDS = ["key", "number", "ship"]  # S-954's, mirrored: this process imports no mu_spec module
 SHIP_KINDS = ("edit", "follow_up")
 S_ID = re.compile(r"^S-\d+$")
 A_ID = re.compile(r"^A-\d+$")
 TRIES = 40  # the choice's dry runs per project, at most
 SLICES = 3  # how many of get_spine's distinct slices a supersession tries
-EXHAUSTED = f"no movable shipped contract in {TRIES} tries"
+EXHAUSTED = f"{TRIES} dry runs spent"
 
 
 class Exhausted(Precondition):
-    """The store's precondition failure: the choice spent its dry runs; never a rebuild verdict."""
+    """A project's dry runs are spent, or the choice found nothing: a store precondition failure, never a
+    rebuild verdict."""
 
 
 class Recorder(Unit):
@@ -144,8 +145,9 @@ class Project:
 
     def a(self, s0: str) -> tuple[int, bytes]:
         e = self.E(s0)
-        return self.superseding(s0, {"layer": "S", "title": e["title"] + " (moved)", "derives_from": e["derives_from"],
-                                     "body": "A changed contract for this unit.", "supersedes": s0})
+        return self.superseding(s0, {"layer": "S", "supersedes": s0, "preserves_interface": True,
+                                     "title": e["title"], "derives_from": e["derives_from"],
+                                     "depends_on": e["depends_on"], "body": e["body"] + " (moved)"})
 
     def b(self) -> tuple[int, bytes]:
         return self.preview({"entries": [{"layer": "I", "title": "contracts untouched"}]})
@@ -164,14 +166,15 @@ class Project:
 
 
 def choose(harness: Harness, tried: dict) -> tuple[str, str, str]:
-    """(P, S0, req), with the slices tried left in tried: over the acceptance projects in sorted() order and
-    each live unit of get_units(P) carrying a spec entry (S0 its first), req the first id of P's list_requests
+    """(P, S0, req), with the slices tried left in tried: over the acceptance projects in sorted() order, each
+    live unit of get_units(P) and each 'S-' entry S0 of it in order, req the first id of P's list_requests
     whose (a) is admitted; the first where (a)'s would_ship is non-empty and (c) is admitted with would_ship
     null. On the running unit alone, nothing kept, each dry run a try, at most TRIES per P; a P whose tries
-    are spent is left for the next."""
+    are spent is left for the next. None found fails naming the (P, S0) pairs tried."""
     unit = started(harness, "running")
     unit.keep = False
     unit.limit = TRIES
+    pairs: list[tuple[str, str]] = []  # the (P, S0) pairs tried, in order
     seen: list[str] = []  # per candidate, what its dry runs answered, for the failure
 
     def outcome(answer: tuple[int, bytes]) -> str:
@@ -183,19 +186,19 @@ def choose(harness: Harness, tried: dict) -> tuple[str, str, str]:
         for p in unit.projects():
             unit.dry_runs = 0  # the budget is per project
             try:
-                found = choose_in(unit, p, tried, seen, outcome)
+                found = choose_in(unit, p, tried, pairs, seen, outcome)
             except Exhausted:
-                seen.append(f"{p}: {TRIES} dry runs spent")
+                seen.append(f"{p}: {EXHAUSTED}")
                 continue
             if found is not None:
                 return p, found[0], found[1]
     finally:
         harness.stop()
-    raise Exhausted(f"store precondition: {EXHAUSTED} on the running unit (no candidate in any project); "
-                    f"tried {seen!r}")
+    raise Exhausted(f"store precondition: no movable shipped contract on the running unit; "
+                    f"(P, S0) pairs tried {pairs!r}; answers {seen!r}")
 
 
-def choose_in(unit: Recorder, p: str, tried: dict, seen: list[str], outcome) -> tuple[str, str] | None:
+def choose_in(unit: Recorder, p: str, tried: dict, pairs: list, seen: list[str], outcome) -> tuple[str, str] | None:
     """(S0, req) in one project P, or None when it has none; raises Exhausted once P's dry runs are spent."""
     units = decode(unit.ok("get_units", {"project": p}))
     live = units.get("live") if isinstance(units, dict) else None
@@ -203,11 +206,10 @@ def choose_in(unit: Recorder, p: str, tried: dict, seen: list[str], outcome) -> 
     members = members if isinstance(members, list) else []
     requests = request_ids(decode(unit.ok("list_requests", {"project": p})))
     project = Project(unit, p, "", tried)
-    for member in members:
-        entries = member.get("entries", []) if isinstance(member, dict) else []
-        s0 = next((e for e in entries if isinstance(e, str) and S_ID.match(e)), None)
-        if s0 is None:
-            continue
+    specs = [e for member in members if isinstance(member, dict)
+             for e in member.get("entries", []) if isinstance(e, str) and S_ID.match(e)]
+    for s0 in specs:
+        pairs.append((p, s0))
         answer = None
         for req in requests:
             project.req = req
@@ -285,9 +287,10 @@ def test_would_ship_matches_running_unit(acceptance_inputs, tmp_path, record_pro
     # 3. preconditions on the running unit
     for name in ("none_b", "none_c", "p_a", "p_b", "p_c"):
         assert run[name][0] == 200, f"running unit: preview {name} answered {run[name][0]}: {run[name][1]!r}"
-    none_b = decode(run["none_b"][1])
-    assert isinstance(none_b, dict) and "would_ship" in none_b and none_b["would_ship"] == [], \
-        f"{NONE}: (b)'s would_ship is not []: {none_b!r}"
+    for name in ("none_b", "none_c"):
+        doc = decode(run[name][1])
+        assert isinstance(doc, dict) and "would_ship" in doc and doc["would_ship"] == [], \
+            f"{NONE}: ({name[-1]})'s would_ship is not []: {doc!r}"
     p_a = decode(run["p_a"][1]).get("would_ship")
     assert isinstance(p_a, list) and p_a, f"{source}: (a)'s would_ship is not a non-empty list: {p_a!r}"
     for item in p_a:
