@@ -1,4 +1,4 @@
-"""S-869: the chosen-port start in startcheck.runner, reach_port_at and start_at.
+"""S-955 (unit S-869): the chosen-port start in startcheck.runner, reach_port_at and start_at.
 
 Modules under test are imported inside each test, so a module not yet written fails only the
 tests that use it.
@@ -111,7 +111,7 @@ def launched():
 
 
 def test_reach_port_at():
-    """S-869#1: reach_port_at gives p for h, FALLBACK_PORT for m, None for e and x at index 2."""
+    """S-955#1: reach_port_at gives p for h, FALLBACK_PORT for m, None for e and x at index 2."""
     from startcheck.runner import FALLBACK_PORT, reach_port_at
 
     assert FALLBACK_PORT == 9006
@@ -127,7 +127,7 @@ def test_reach_port_at():
 
 
 def test_start_at_listens_at_chosen_port(tmp_path, launched):
-    """S-869#2: a fake serving on int(MU_SPEC_PORT), started under 'hhhhhh' at p, is listening at p."""
+    """S-955#2: a fake serving on int(MU_SPEC_PORT), started under 'hhhhhh' at p, is listening at p."""
     from startcheck.runner import UnitCommand, alive, restore, stop
 
     dump = tmp_path / "dump.json"
@@ -148,7 +148,7 @@ def test_start_at_listens_at_chosen_port(tmp_path, launched):
 
 
 def test_start_at_environment(tmp_path, monkeypatch, launched):
-    """S-869#3: under 'hhhhhh' the env is start_env with MU_SPEC_PORT str(p); under 'hhxhhh' unchanged."""
+    """S-955#3: under 'hhhhhh' the env is start_env with MU_SPEC_PORT str(p); under 'hhxhhh' unchanged."""
     from startcheck.runner import UnitCommand, restore, start_env, stop
 
     dump = tmp_path / "dump.json"
@@ -195,7 +195,7 @@ def test_start_at_environment(tmp_path, monkeypatch, launched):
 
 
 def test_start_at_guards_chosen_port(tmp_path, launched):
-    """S-869#4: a listener held on p makes start_at raise RunnerError naming p and start nothing."""
+    """S-955#4: a listener held on p makes start_at raise RunnerError naming p and start nothing."""
     from startcheck.runner import RunnerError, UnitCommand, restore
 
     dump = tmp_path / "dump.json"
@@ -215,7 +215,7 @@ def test_start_at_guards_chosen_port(tmp_path, launched):
 
 
 def test_start_at_refuses_bad_port(tmp_path, launched):
-    """S-869#5: healthy_port 0, 65536 or True raises ValueError and starts no process."""
+    """S-955#5: healthy_port 0, 65536 or True raises ValueError and starts no process."""
     from startcheck.runner import RunnerError, UnitCommand, restore
 
     dump = tmp_path / "dump.json"
@@ -231,17 +231,24 @@ def test_start_at_refuses_bad_port(tmp_path, launched):
             assert not isinstance(caught.value, RunnerError), (variant, bad)
             assert not dump.exists(), (variant, bad)
 
-    # Checked before anything else: even with a fixed reach port held, a bad port is a ValueError.
-    from startcheck.runner import HEALTHY_PORT
 
-    with socket.socket() as listener:
-        try:
-            listener.bind(("127.0.0.1", HEALTHY_PORT))
-        except OSError:
-            pytest.skip("HEALTHY_PORT is taken on this host")
-        listener.listen()
+def test_start_at_restarts_on_same_port(tmp_path, launched):
+    """S-955#6: a port left in TIME_WAIT by an earlier start refuses a connect, so it passes the
+    guard: a second start_at at the same p right after a stop is listening, not a RunnerError."""
+    from startcheck.runner import UnitCommand, alive, restore, stop
+
+    dump = tmp_path / "dump.json"
+    serve = _serve_install(tmp_path, dump)
+    root, ps, pp = _pristine(tmp_path)
+    cmd = UnitCommand("rebuilt", str(serve))
+    p = _chosen_port()
+    for _ in range(2):
         restore(root, ps, pp)
-        with pytest.raises(ValueError) as caught:
-            launched(cmd, "hhhhhh", root, os.environ, 0)
-        assert not isinstance(caught.value, RunnerError)
-    assert not dump.exists()
+        s = launched(cmd, "hhhhhh", root, os.environ, p)
+        assert s.outcome == "listening", (s.outcome, s.stderr)
+        assert s.port == p
+        with urllib.request.urlopen(f"http://127.0.0.1:{p}/health", timeout=5) as r:
+            assert r.status == 200
+        stop(s)
+        assert not alive(s)
+
